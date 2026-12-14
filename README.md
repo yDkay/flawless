@@ -6,7 +6,10 @@ Flawless is a [Claude Code](https://code.claude.com) plugin for testers and deve
 
 See a full run, from the ticket to the fix, in 85 seconds:
 
-https://github.com/user-attachments/assets/4c4da027-ed84-49cd-b8cd-d1d48fe5990e
+
+
+https://github.com/user-attachments/assets/a999b331-6518-4631-9c3d-17f6a63311f6
+
 
 
 **`bug-video`**
