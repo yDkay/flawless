@@ -69,25 +69,27 @@ self_test() {
     if [ "$c" != "$code" ]; then echo "FAIL $name (exit $c, want $code: $got)"; fail=1; return; fi
     case "$got" in *"$text"*) echo "ok   $name";; *) echo "FAIL $name ('$got' lacks '$text')"; fail=1;; esac
   }
-  check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+  # check: a name, then 0 when the test before it held (the script runs under set -e, so a test
+  # that fails on its own line would end the self-test unreported)
+  check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
   fill() { mkdir -p "$1/traces" "$1/.playwright-cli/traces"; : > "$1/traces/item-1.zip"; : > "$1/traces/item-2.zip"; : > "$1/.playwright-cli/traces/raw"; }
   fill "$run"
   out="$t/elsewhere/run-x"; fill "$out"
   want "a folder outside the QA home is refused" 2 "not inside the QA home" "$out" --all
-  check "  and nothing in it is deleted" '[ -f "$out/traces/item-1.zip" ] && [ -f "$out/.playwright-cli/traces/raw" ]'
+  [ -f "$out/traces/item-1.zip" ] && [ -f "$out/.playwright-cli/traces/raw" ] && st=0 || st=1; check "  and nothing in it is deleted" "$st"
   ln -s "$t/elsewhere/run-x" "$QA_HOME/shop/tickets/T-1/runs/linked"
   want "a link inside the QA home to a folder outside is refused" 2 "not inside the QA home" "$QA_HOME/shop/tickets/T-1/runs/linked" --all
-  check "  and nothing behind it is deleted" '[ -f "$out/traces/item-1.zip" ]'
+  [ -f "$out/traces/item-1.zip" ] && st=0 || st=1; check "  and nothing behind it is deleted" "$st"
   want "the QA home itself is refused" 2 "not inside the QA home" "$QA_HOME" --all
   want "a dotted path out of the QA home is refused" 2 "not inside the QA home" "$QA_HOME/shop/../../elsewhere/run-x" --all
   inner="$QA_HOME/shop/tickets/T-1/runs/run-def"; mkdir -p "$inner/.playwright-cli"; mkdir -p "$t/elsewhere/raw/traces"; : > "$t/elsewhere/raw/traces/keep"
   rmdir "$inner/.playwright-cli"; ln -s "$t/elsewhere/raw" "$inner/.playwright-cli"
   want "a .playwright-cli linked out of the QA home is refused" 2 "not inside the QA home" "$inner" --all
-  check "  and the files behind it stay" '[ -f "$t/elsewhere/raw/traces/keep" ]'
+  [ -f "$t/elsewhere/raw/traces/keep" ] && st=0 || st=1; check "  and the files behind it stay" "$st"
   want "a dry run inside the QA home deletes nothing" 0 "would delete: $run/traces/item-2.zip" --dry-run "$run" item-1
-  check "  and both zips stay" '[ -f "$run/traces/item-2.zip" ]'
+  [ -f "$run/traces/item-2.zip" ] && st=0 || st=1; check "  and both zips stay" "$st"
   want "keeping one trace inside the QA home" 0 "deleted: $run/traces/item-2.zip" "$run" item-1
-  check "  keeps it, and the working copy goes" '[ -f "$run/traces/item-1.zip" ] && [ ! -e "$run/.playwright-cli/traces" ]'
+  [ -f "$run/traces/item-1.zip" ] && [ ! -e "$run/.playwright-cli/traces" ] && st=0 || st=1; check "  keeps it, and the working copy goes" "$st"
   want "a misspelled name deletes nothing" 2 "nothing deleted" "$run" item-9
   want "--all inside the QA home" 0 "deleted: $run/traces" "$run" --all
   want "a folder that does not exist" 0 "no traces under" "$QA_HOME/shop/none"

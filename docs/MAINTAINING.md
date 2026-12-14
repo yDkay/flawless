@@ -6,12 +6,12 @@
 .claude-plugin/marketplace.json   the marketplace: lists the one plugin, with source "./plugins/flawless"
 plugins/flawless/                 the plugin folder: the only part of the repo anyone installs, so the rest stays out of every download
   .claude-plugin/plugin.json      the plugin's manifest
+  .claude-plugin/icon.png         the plugin's icon for the directory listing, 1024 px, rendered from assets/icon.svg
   README.md                       written by sync.mjs from the README.md at the repo root: the plugin directory shows it as the listing
-  assets/icon.svg                 the plugin's icon
   addons.json                     what Flawless writes on purpose for optional add-ons (Add-ons, below)
   agents/lead.md                  the step lead type of heavy-test, flawless:lead: the session's model and a one-hour prompt cache (DESIGN.md)
   skills/<skill>/SKILL.md         one self-contained folder per skill
-assets/                           the README's demo videos, outside the plugin folder
+assets/                           the README's demo videos and the icon's source (icon.svg), outside the plugin folder
 shared/                           the one source of every file more than one skill uses
   manifest.json, manifest.d/*.json   which skills get a copy of which shared file
   starter-helpers/                setup's starter page helpers, one generic kept helper per file

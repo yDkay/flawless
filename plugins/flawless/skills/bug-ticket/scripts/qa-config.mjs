@@ -961,12 +961,12 @@ async function cmdWhere(loc, cfg) {
   return 0;
 }
 
-function cmdGet(cfg, key) {
-  if (!key) { console.log(json(cfg)); return 0; }
+function cmdGet(cfg, keyPath) {
+  if (!keyPath) { console.log(json(cfg)); return 0; }
   let v = cfg;
-  for (const part of key.split('.')) {
+  for (const part of keyPath.split('.')) {
     if (v !== null && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, part)) v = v[part];
-    else { console.error(`no key ${key} in the resolved config`); return 1; }
+    else { console.error(`no key ${keyPath} in the resolved config`); return 1; }
   }
   console.log(json(v === undefined ? null : v));
   return 0;

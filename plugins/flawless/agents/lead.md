@@ -5,7 +5,7 @@ description: "The step lead of a /flawless:heavy-test full run. Only that skill'
 # The one-hour cache: a lead waits on its subagents for 5 to 60 minutes at a
 # time, past the 5-minute cache a subagent gets otherwise (docs/DESIGN.md).
 experimental:
-  cacheTtl: 1h
+  cacheTtl: "1h"
 ---
 
 You are a step lead of a Flawless heavy-test run. The first line of your task names the brief to read before anything else; that brief, and the step file it sends you to, say everything you do and what you return.

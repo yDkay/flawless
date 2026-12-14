@@ -4,6 +4,13 @@ What changed in each version of Flawless, newest first. To get a new version, se
 
 Entries start with version 1.0.0.
 
+## 1.0.1 (2026-12-14)
+
+**Fixed**
+
+- The plugin has a square PNG icon, which the plugin directory needs for its listing.
+- Small changes for the plugin directory's safety scan, none of which changes what a run does: a self-test's stand-in app uses a localhost address, a config lookup no longer calls its variable `key`, one self-test no longer uses `eval`, and the step lead's cache setting is in quotes.
+
 ## 1.0.0 (2026-12-14)
 
 The first public release.

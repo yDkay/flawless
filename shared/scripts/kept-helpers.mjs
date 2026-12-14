@@ -261,7 +261,7 @@ function closure(known, names) {
 // What the check needs from the project config, through the loader: the base URL, the ready page of
 // the user it signs in as, and the seeded users' ids.
 function appInfo(cwd, user) {
-  const get = (key) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', key], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const get = (keyPath) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', keyPath], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   const baseURL = get('app.baseURL');
   const users = get('users');
   const id = user || users.default;
@@ -1052,7 +1052,7 @@ export function visitUsers(info) {
 }
 
 function projectInfo(cwd) {
-  const get = (key) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', key], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const get = (keyPath) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', keyPath], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   const users = get('users');
   const list = users.list || [];
   const ready = get('app.ready');
@@ -1435,7 +1435,7 @@ const a = process.argv.slice(2); const i = a.indexOf('--filename');
 fs.appendFileSync(${JSON.stringify(path.join(run, 'pw.calls'))}, a.filter((x) => !x.startsWith('-s=')).join(' ') + '\\n');
 if (i < 0) process.exit(0);
 if (fs.readFileSync(a[i + 1], 'utf8').includes('window.alert(')) process.exit(0);
-let url = 'http://app.test/';
+let url = 'http://localhost:3000/';
 const counts = ${JSON.stringify(counts)};
 const page = {
   url: () => url,
@@ -1453,7 +1453,7 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       fs.chmodSync(path.join(run, 'pw'), 0o755);
     };
     fakePw({ team: 4 });
-    const app = { baseURL: 'http://app.test', user: 'owner', ready: { path: '/', waitFor: 'text=Signed in', goneText: null, timeoutMs: 5000 }, ids: ['owner'] };
+    const app = { baseURL: 'http://localhost:3000', user: 'owner', ready: { path: '/', waitFor: 'text=Signed in', goneText: null, timeoutMs: 5000 }, ids: ['owner'] };
     const opts = { library, app, cwd: repo, login: () => null, ids: ['owner'] };
     const lines = check(run, opts);
     expect('check: a helper whose check returns is ok', lines.find((l) => l.startsWith('ok pageTitle')), 'ok pageTitle: Team Expenses');
@@ -1642,7 +1642,7 @@ const i = a.indexOf('--filename');
 if (i < 0) process.exit(0);
 const user = fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8') : 'nobody';
 const site = ${JSON.stringify(site)}[user] || {};
-const base = 'http://app.test';
+const base = 'http://localhost:3000';
 let url = base + '/';
 const pathOf = (u) => u.replace(base, '') || '/';
 const blank = { path: '/', title: '', heading: null, tables: 0, forms: 0, tabs: 0, signIn: false, markers: [], ids: {}, links: [] };
@@ -1667,7 +1667,7 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
 `);
     fs.chmodSync(path.join(wwork, 'pw'), 0o755);
     const winfo = {
-      baseURL: 'http://app.test', def: 'member@test', ids: ['member@test', 'admin@test', 'viewer@test'],
+      baseURL: 'http://localhost:3000', def: 'member@test', ids: ['member@test', 'admin@test', 'viewer@test'],
       list: [{ id: 'member@test', role: 'member' }, { id: 'other@test', role: 'member' }, { id: 'admin@test', role: 'admin' }, { id: 'viewer@test', role: 'viewer' }],
       readyOf: () => ({ path: '/', waitFor: 'text=Home', timeoutMs: 5000 }),
     };
