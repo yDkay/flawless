@@ -1,0 +1,87 @@
+{
+  "_comment": "Engine files owned by the heavy-test builder: the scripts and the references its leads and browser subagents read (lead brief, runtime knowledge, run and reviewer briefs, the premise check, models, the stack, hosts, and the run and audit phases), plus the shared clip runner, and the page that draws a clip's frame, which the heavy-test re-test uses to replay and record bug clips. Other skills that use an engine file add themselves in their own manifest.d file.",
+  "scripts/qa-wait.sh": [
+    "heavy-test"
+  ],
+  "scripts/state.sh": [
+    "heavy-test"
+  ],
+  "scripts/prune-traces.sh": [
+    "heavy-test"
+  ],
+  "scripts/fetch-media.mjs": [
+    "heavy-test"
+  ],
+  "scripts/change-history.sh": [
+    "heavy-test"
+  ],
+  "scripts/writing-check.py": [
+    "heavy-test"
+  ],
+  "scripts/clip-runner.mjs": [
+    "heavy-test"
+  ],
+  "scripts/clip-frame.html": [
+    "heavy-test"
+  ],
+  "scripts/attribute.mjs": [
+    "heavy-test"
+  ],
+  "scripts/sample.mjs": [
+    "heavy-test"
+  ],
+  "scripts/stage-ledger.sh": [
+    "heavy-test"
+  ],
+  "scripts/returns.sh": [
+    "heavy-test"
+  ],
+  "scripts/pw-wrapper.sh": [
+    "heavy-test"
+  ],
+  "scripts/local-guard.cjs": [
+    "heavy-test"
+  ],
+  "scripts/tree-id.mjs": [
+    "heavy-test"
+  ],
+  "references/lead-brief.md": [
+    "heavy-test"
+  ],
+  "references/local-qa.md": [
+    "heavy-test"
+  ],
+  "references/run-brief.md": [
+    "heavy-test"
+  ],
+  "references/reviewer-brief.md": [
+    "heavy-test"
+  ],
+  "references/premise-check.md": [
+    "heavy-test"
+  ],
+  "references/models.md": [
+    "heavy-test"
+  ],
+  "references/stack.md": [
+    "heavy-test"
+  ],
+  "references/hosts.md": [
+    "heavy-test"
+  ],
+  "references/phase-2-run.md": [
+    "heavy-test"
+  ],
+  "references/phase-3-audit.md": [
+    "heavy-test"
+  ],
+  "scripts/browser.mjs": [
+    "heavy-test"
+  ],
+  "scripts/make-pw.sh": [
+    "heavy-test"
+  ],
+  "references/subagents.md": [
+    "heavy-test"
+  ]
+}

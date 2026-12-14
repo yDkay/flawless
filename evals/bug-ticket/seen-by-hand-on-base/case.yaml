@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: bug-ticket-seen-by-hand-on-base
+context:
+  scaffold_script: scaffold.sh

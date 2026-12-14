@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuse a commit when a shared copy drifted from its source or a staged file names something private.
+root=$(git rev-parse --show-toplevel) || exit 1
+node "$root/tools/sync.mjs" --check || exit 1
+node "$root/tools/leak-check.mjs" --staged || exit 1

@@ -1,0 +1,3 @@
+{
+  "scripts/diff-size.sh": ["lite-test", "test"]
+}

@@ -1,0 +1,9 @@
+{
+  "_comment": "The what-matters page: its contract and the script that matches a change to area notes, checks the page's shape, approves a draft and adds up the gain. onboarding writes the page; heavy-test, lite-test and test read it, and bug-report reads its Must hold rules alone. onboarding also takes the loader, the base ref rule, the returns reader and the writing check.",
+  "references/what-matters.md": ["onboarding", "heavy-test", "lite-test", "test", "bug-report"],
+  "scripts/what-matters.mjs": ["onboarding", "heavy-test", "lite-test", "test", "bug-report"],
+  "scripts/qa-config.mjs": ["onboarding"],
+  "scripts/base-ref.sh": ["onboarding"],
+  "scripts/returns.sh": ["onboarding"],
+  "scripts/writing-check.py": ["onboarding"]
+}

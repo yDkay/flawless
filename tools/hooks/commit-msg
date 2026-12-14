@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse a commit message that names something private.
+root=$(git rev-parse --show-toplevel) || exit 1
+node "$root/tools/leak-check.mjs" --message "$1" || exit 1

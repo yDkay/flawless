@@ -1,0 +1,5 @@
+{
+  "_comment": "Owned by the reports builder. comment-formats.md is the one spec of the pass comment, the bug comment, the bugfix prompt and the severity scale; writing-check.py is owned by the heavy-test builder and listed here only for the three report skills.",
+  "references/comment-formats.md": ["pass-report", "bug-report", "bugfix-prompt", "heavy-test", "lite-test"],
+  "scripts/writing-check.py": ["pass-report", "bug-report", "bugfix-prompt"]
+}

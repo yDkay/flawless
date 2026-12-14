@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// Read-only survey of a checkout for /flawless:setup: what a project config can be built from.
+// It reads files and asks git and a few tools; it writes nothing, starts nothing, and never prints
+// the value of an environment variable (names only). Run it from inside the checkout:
+//
+//   node explore.mjs            prints one JSON object
+//
+// Needs Node 20 or newer, as Playwright 1.63 does. Uses the loader next to it (qa-config.mjs) for the Playwright lookup.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { locate, findPlaywright, browserCap, normalizeRemote, codeHostFromRemote, QA_HOME, DEFAULTS } from './qa-config.mjs';
+
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'coverage', 'vendor', 'tmp', '.next', '.nuxt', '.turbo', '.cache', 'target', '__pycache__', '.venv', 'venv']);
+
+function run(cmd, args, opts = {}) {
+  try {
+    return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: opts.timeout || 10000, cwd: opts.cwd });
+  } catch {
+    return null;
+  }
+}
+
+function readJSON(p) {
+  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
+}
+
+function rel(root, p) {
+  return path.relative(root, p) || '.';
+}
+
+// Every file under root up to a depth, skipping build and dependency folders.
+function walk(root, maxDepth, keep, limit = 400) {
+  const out = [];
+  const go = (dir, depth) => {
+    if (out.length >= limit) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= limit) return;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        // Skip dependency and build folders, hidden folders, and nested checkouts (a worktree or a submodule has its own .git).
+        if (SKIP_DIRS.has(e.name) || (e.name.startsWith('.') && !['.github', '.devcontainer'].includes(e.name)) || depth >= maxDepth) continue;
+        if (existsSync(path.join(full, '.git'))) continue;
+        go(full, depth + 1);
+      } else if (keep(full, e.name)) out.push(full);
+    }
+  };
+  go(root, 0);
+  return out;
+}
+
+function tokens(lines) {
+  const keys = new Map();
+  let hashes = 0;
+  for (const l of lines) {
+    for (const m of l.matchAll(/\b([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})\b/g)) {
+      const k = m[1].toUpperCase();
+      if (/^(V|UTF|ES|SHA|ISO|RFC|WIP|FIX|FEAT)$/.test(k)) continue;
+      keys.set(k, (keys.get(k) || 0) + 1);
+    }
+    if (/#\d+/.test(l)) hashes++;
+  }
+  return { keyPrefixes: [...keys.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => `${k} (${n})`), hashNumbers: hashes };
+}
+
+async function answering(port) {
+  try {
+    const r = await fetch(`http://localhost:${port}/`, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
+    return r.status;
+  } catch {
+    return null;
+  }
+}
+
+const root = run('git', ['rev-parse', '--show-toplevel'])?.trim() || null;
+if (!root) {
+  console.log(JSON.stringify({ error: 'not inside a git checkout; run /flawless:setup from inside the repo under test' }, null, 2));
+  process.exit(3);
+}
+
+const out = { repoRoot: root };
+
+// The existing config, if any.
+try {
+  const loc = await locate();
+  out.existingConfig = { file: loc.file, source: loc.source };
+} catch (e) {
+  out.existingConfig = e && e.kind === 'many' ? { problem: 'more than one home config matches', detail: e.message } : e && e.kind === 'broken' ? { problem: 'a config exists but does not load', detail: e.message } : null;
+}
+
+// Git: remotes, default branch, ticket-like tokens in branch names and commit subjects.
+const remotes = {};
+for (const line of (run('git', ['remote', '-v'], { cwd: root }) || '').split('\n')) {
+  const m = /^(\S+)\s+(\S+)\s+\(fetch\)/.exec(line);
+  if (m) remotes[m[1]] = m[2];
+}
+const firstRemote = remotes.origin ? 'origin' : Object.keys(remotes)[0] || null;
+const head = firstRemote ? run('git', ['symbolic-ref', '--short', `refs/remotes/${firstRemote}/HEAD`], { cwd: root })?.trim() : null;
+const branches = (run('git', ['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'], { cwd: root }) || '').split('\n').filter(Boolean);
+const subjects = (run('git', ['log', '-60', '--format=%s'], { cwd: root }) || '').split('\n').filter(Boolean);
+out.git = {
+  currentBranch: run('git', ['branch', '--show-current'], { cwd: root })?.trim() || null,
+  remotes: Object.fromEntries(Object.entries(remotes).map(([k, v]) => [k, normalizeRemote(v)])),
+  remoteForConfig: firstRemote,
+  codeHost: firstRemote ? codeHostFromRemote(remotes[firstRemote]) : 'none',
+  defaultBranch: head ? head.replace(`${firstRemote}/`, '') : null,
+  ticketTokens: { branches: tokens(branches), commitSubjects: tokens(subjects) },
+};
+
+// Package managers and scripts.
+const pkgFiles = walk(root, 2, (f, n) => n === 'package.json');
+const devScript = /^(dev|start|serve|server|up|tui|stack|e2e|test:e2e|seed|db:seed|db:setup|setup|bootstrap|docker|compose)(:|$)/;
+const rootPkg = readJSON(path.join(root, 'package.json')) || {};
+const pkgNode = [
+  rootPkg.volta && typeof rootPkg.volta.node === 'string' ? `package.json volta.node: ${rootPkg.volta.node}` : null,
+  rootPkg.engines && typeof rootPkg.engines.node === 'string' ? `package.json engines.node: ${rootPkg.engines.node}` : null,
+].filter(Boolean);
+out.node = {
+  version: process.version,
+  wanted: ['.nvmrc', '.node-version'].map((f) => path.join(root, f)).filter(existsSync).map((f) => `${path.basename(f)}: ${readFileSync(f, 'utf8').trim()}`).concat(pkgNode),
+  lockfiles: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'].filter((f) => existsSync(path.join(root, f))),
+  dependenciesInstalled: existsSync(path.join(root, 'node_modules')),
+  packages: pkgFiles.slice(0, 40).map((f) => {
+    const j = readJSON(f) || {};
+    const scripts = Object.fromEntries(Object.entries(j.scripts || {}).filter(([k]) => f === path.join(root, 'package.json') || devScript.test(k)));
+    return { file: rel(root, f), name: j.name || null, packageManager: j.packageManager || undefined, engines: j.engines || undefined, workspaces: j.workspaces || undefined, scripts };
+  }).filter((p) => p.file === 'package.json' || Object.keys(p.scripts).length),
+};
+const toolVersions = path.join(root, '.tool-versions');
+if (existsSync(toolVersions)) out.node.wanted.push(`.tool-versions: ${readFileSync(toolVersions, 'utf8').split('\n').filter((l) => /^(nodejs|node|ruby|python|golang|java)\b/.test(l)).join('; ')}`);
+
+// Other stacks and task runners.
+const markers = ['Gemfile', 'Procfile', 'Procfile.dev', 'bin/dev', 'manage.py', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'composer.json', 'mix.exs', 'pom.xml', 'build.gradle', 'Makefile', 'justfile', 'Taskfile.yml', 'turbo.json', 'nx.json', 'devbox.json', 'Tiltfile'];
+out.otherStack = markers.filter((m) => existsSync(path.join(root, m)));
+const makefile = path.join(root, 'Makefile');
+if (existsSync(makefile)) out.makeTargets = [...readFileSync(makefile, 'utf8').matchAll(/^([A-Za-z][\w.-]*):(?!=)/gm)].map((m) => m[1]).slice(0, 30);
+for (const p of ['Procfile', 'Procfile.dev']) {
+  const f = path.join(root, p);
+  if (existsSync(f)) (out.procfiles ||= {})[p] = readFileSync(f, 'utf8').split('\n').filter(Boolean).slice(0, 12);
+}
+
+// Containers: compose files, their services and published ports.
+const composeFiles = walk(root, 2, (f, n) => /^(docker-)?compose(\.[\w-]+)?\.ya?ml$/.test(n));
+out.compose = composeFiles.map((f) => {
+  const text = readFileSync(f, 'utf8');
+  const services = [];
+  let inServices = false;
+  for (const line of text.split('\n')) {
+    if (/^services:\s*$/.test(line)) { inServices = true; continue; }
+    if (inServices && /^\S/.test(line)) inServices = false;
+    const m = inServices && /^  ([\w.-]+):\s*$/.exec(line);
+    if (m) services.push(m[1]);
+  }
+  const ports = [...text.matchAll(/["']?(?:[\d.]+:)?(\d{2,5}):(\d{2,5})["']?/g)].map((m) => Number(m[1])).filter((p) => p >= 80);
+  return { file: rel(root, f), services, ports: [...new Set(ports)].slice(0, 20) };
+});
+out.docker = composeFiles.length ? (run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 8000 }) ? 'running' : 'not running or not installed') : 'no compose files';
+
+// Environment files: which exist, and the variable names of the templates (never a value).
+const envFiles = readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n));
+out.env = {
+  files: envFiles,
+  dotEnvPresent: envFiles.includes('.env'),
+  templateNames: Object.fromEntries(envFiles.filter((n) => /example|sample|template|dist|defaults/i.test(n)).map((n) => {
+    const names = readFileSync(path.join(root, n), 'utf8').split('\n').map((l) => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(l)).filter(Boolean).map((m) => m[1]);
+    return [n, names.filter((k) => /PORT|URL|HOST|ORIGIN|DB_|DATABASE|POSTGRES|MYSQL|MONGO|REDIS|SEED|TEST|E2E|AUTH|LOGIN|SESSION|NODE_ENV|APP_ENV|RAILS_ENV/i.test(k)).slice(0, 60)];
+  })),
+};
+
+// Test env files anywhere in the tree (.env.test, .env.e2e, cypress.env.json, and their examples) can hold
+// secrets next to a test user: their key names only, never a value, and never scanned for emails.
+const secretFileRe = /(^|\/)(\.env(\.[^/]*)?|cypress\.env(\.[^/]*)?\.json)$/i;
+const testEnvRe = /(^|\/)(\.env\.(test|e2e)(\.example)?|cypress\.env(\.example)?\.json)$/i;
+out.env.testFiles = Object.fromEntries(walk(root, 6, (f) => testEnvRe.test(rel(root, f)), 2000).slice(0, 20).map((f) => {
+  let names = [];
+  try {
+    const text = readFileSync(f, 'utf8');
+    if (/\.json$/i.test(f)) {
+      const j = JSON.parse(text);
+      names = j && typeof j === 'object' && !Array.isArray(j) ? Object.keys(j) : [];
+    } else {
+      names = text.split('\n').map((l) => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(l)).filter(Boolean).map((m) => m[1]);
+    }
+  } catch { names = []; }
+  return [rel(root, f), names.slice(0, 60)];
+}));
+
+// Seed and fixture files, and sign-in helpers of the repo's own end-to-end suite.
+const seedRe = /(^|[/._-])(seeds?|seeders?|seed[-_]?data|fixtures?|factories|test[-_]?users?|demo[-_]?data)([/._-]|$)/i;
+// The lists below keep the first 40 seed files, 25 helpers and 40 emails in directory order; the
+// counts and the emailsCapped flag say when something was left out.
+const seedFilesAll = walk(root, 6, (f) => seedRe.test(rel(root, f)) && !secretFileRe.test(rel(root, f)) && !/(^|\/)migrations?\//i.test(rel(root, f)) && !/\.(png|jpe?g|gif|pdf|zip|mp4|webm|lock)$/i.test(f), 2000);
+const seedFiles = seedFilesAll.slice(0, 40);
+const e2eRe = /(^|\/)(e2e|playwright|cypress|integration|acceptance|tests?|spec)(\/|$)/i;
+const authRe = /(login|log-in|signin|sign-in|auth|session|fake-?user|test-?user)/i;
+const e2eHelpersAll = walk(root, 7, (f, n) => e2eRe.test(rel(root, f)) && authRe.test(n) && /\.(m?[jt]sx?|rb|py)$/.test(n) && !/[._-](spec|test)\.[^.]+$/.test(n), 3000);
+const e2eHelpers = e2eHelpersAll.slice(0, 25);
+const emails = new Set();
+for (const f of [...seedFiles, ...e2eHelpers]) {
+  let text = '';
+  try { if (statSync(f).size < 2_000_000) text = readFileSync(f, 'utf8'); } catch { continue; }
+  for (const m of text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g)) {
+    if (emails.size < 40 && !/\.(png|jpe?g|svg|gif)$/i.test(m[0]) && !/@(types|babel|vitejs|playwright|testing-library|storybook)/.test(m[0])) emails.add(m[0]);
+  }
+}
+out.seeds = {
+  files: seedFiles.map((f) => rel(root, f)),
+  filesFound: seedFilesAll.length,
+  e2eSignInHelpers: e2eHelpers.map((f) => rel(root, f)),
+  helpersFound: e2eHelpersAll.length,
+  emailsInThoseFiles: [...emails],
+  emailsCapped: emails.size >= 40,
+};
+
+// Playwright: the repo's own install, else the shared runtime; and its browser build.
+const pw = findPlaywright({ browser: { ...DEFAULTS.browser } }, root);
+out.playwright = pw ? { dir: pw.dir, version: pw.version, source: pw.source, cli: pw.cli } : { found: false, runtimeFolder: path.join(QA_HOME, '.runtime') };
+if (pw) {
+  const cliJs = path.join(pw.dir, 'cli.js');
+  const dry = existsSync(cliJs) ? run(process.execPath, [cliJs, 'install', '--dry-run', 'chromium'], { timeout: 20000 }) : null;
+  const locations = dry ? [...dry.matchAll(/Install location:\s+(\S+)/g)].map((m) => m[1]).filter((l) => /chromium/i.test(l)) : [];
+  out.playwright.chromiumBuilds = locations.map((l) => ({ path: l, present: existsSync(l) }));
+}
+const pwConfigs = walk(root, 3, (f, n) => /^playwright(\.[\w-]+)?\.config\.[cm]?[jt]s$/.test(n) || /^cypress\.config\.[cm]?[jt]s$/.test(n));
+out.e2eConfigs = pwConfigs.map((f) => rel(root, f));
+
+// The file a start script runs (`node --watch server.js`, `web: python app.py`) often sets the port
+// itself: the numbers on its lines that name a port or call listen. One read per file, at most eight.
+// A line names a port when one of its words, split at _ and at camelCase, is port or ports (PORT,
+// SERVER_PORT, httpPort, port:), so import, export, support, report and transport never count.
+const namesPort = (l) => /\.listen\s*\(/.test(l)
+  || (l.match(/[A-Za-z0-9]+/g) || []).some((w) => w.split(/(?<=[a-z0-9])(?=[A-Z])/).some((p) => /^ports?$/i.test(p)));
+const startCommands = [];
+for (const p of out.node.packages) {
+  for (const [k, cmd] of Object.entries(p.scripts)) if (/^(start|dev|serve|server)(:|$)/.test(k)) startCommands.push([path.dirname(path.join(root, p.file)), cmd]);
+}
+for (const lines of Object.values(out.procfiles || {})) for (const l of lines) startCommands.push([root, l.replace(/^[\w-]+:\s*/, '')]);
+const startFiles = new Set();
+for (const [dir, cmd] of startCommands) {
+  for (const m of cmd.matchAll(/(?:^|\s)([\w./-]+\.(?:[cm]?[jt]sx?|py|rb))(?=\s|$)/g)) startFiles.add(path.resolve(dir, m[1]));
+}
+out.startFilePorts = [...startFiles].filter((f) => f.startsWith(root + path.sep)).slice(0, 8).map((f) => {
+  let text = '';
+  try { if (statSync(f).size < 500_000) text = readFileSync(f, 'utf8'); } catch { return null; }
+  const ports = new Set();
+  for (const l of text.split('\n')) if (namesPort(l)) for (const m of l.matchAll(/\b(\d{4,5})\b/g)) ports.add(Number(m[1]));
+  return { file: rel(root, f), ports: [...ports].filter((n) => n >= 1024 && n < 65536).slice(0, 5) };
+}).filter((x) => x && x.ports.length);
+
+// Local ports that answer right now: from the start script's file first, then common dev ports, then
+// those in scripts, compose files and Procfiles.
+const candidates = new Set([...out.startFilePorts.flatMap((s) => s.ports), 3000, 3001, 4000, 4200, 5000, 5173, 8000, 8080, 8888]);
+const texts = [JSON.stringify(out.node.packages), JSON.stringify(out.compose), JSON.stringify(out.procfiles || {})];
+for (const t of texts) for (const m of t.matchAll(/(?:localhost|127\.0\.0\.1|port[=: ]+|-p\s*)(?::)?(\d{4,5})/gi)) candidates.add(Number(m[1]));
+for (const c of out.compose) for (const p of c.ports) candidates.add(p);
+const ports = [...candidates].filter((p) => p >= 1024 && p < 65536).slice(0, 30);
+const answers = await Promise.all(ports.map(answering));
+out.answeringNow = ports.map((p, i) => (answers[i] !== null ? { port: p, status: answers[i] } : null)).filter(Boolean);
+
+// Tools and the machine.
+out.tools = {
+  gh: run('gh', ['--version']) ? (run('gh', ['auth', 'status'], { timeout: 8000 }) !== null ? 'signed in' : 'installed, not signed in (or no network)') : 'not installed',
+  glab: run('glab', ['--version']) ? 'installed' : 'not installed',
+  perl: run('perl', ['-v']) ? 'present' : 'missing',
+  python3: run('python3', ['--version'])?.trim() || 'missing',
+  claude: run('claude', ['--version'])?.trim() || 'not on PATH',
+};
+out.machine = { platform: process.platform, ...browserCap(DEFAULTS.browser) };
+out.qaHome = { folder: QA_HOME, projects: existsSync(QA_HOME) ? readdirSync(QA_HOME).filter((d) => !d.startsWith('.') && !d.startsWith('_')) : [] };
+
+console.log(JSON.stringify(out, null, 2));

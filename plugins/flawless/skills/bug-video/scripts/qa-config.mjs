@@ -1,0 +1,1845 @@
+#!/usr/bin/env node
+// Generated from shared/scripts/qa-config.mjs by tools/sync.mjs. Edit the source, not this copy.
+// The Flawless plugin's project config loader. It finds this checkout's qa.config.mjs, applies the
+// defaults, checks it, and runs its health checks, smoke check and sign-in. No dependencies;
+// Node 20 for smoke and login (Playwright 1.63 needs it); 18 for the other commands. Run it from
+// inside the checkout under test. references/config.md is the contract.
+//
+//   node qa-config.mjs where                         the paths it uses, as JSON
+//   node qa-config.mjs get [key.path]                the resolved config, or one key, as JSON
+//   node qa-config.mjs check                         validate the config
+//   node qa-config.mjs browsers [--json]             the browser cap for this machine
+//   node qa-config.mjs health                        run every health check
+//   node qa-config.mjs smoke [user]                  sign in headless, wait for the ready signal, run the probe
+//   node qa-config.mjs login [user] --state <file>   sign in and save the browser storage state
+//   node qa-config.mjs served <file> <text>          does the app serve the text the branch added to that file
+//   node qa-config.mjs migrate <base sha> [--dry-run] apply the branch's own pending migrations (app.migrate)
+//   node qa-config.mjs start --log <file> [--asked]  with app.restart, or --asked (the user asked for this start), start the app when nothing of it answers,
+//                                                    or, when it is partly up, apply the home config's app.repairs entry whose checks are the failing ones
+//   node qa-config.mjs approve                       approve this checkout's repo config (.claude/qa/, or QA_CONFIG's), as it is now
+//   node qa-config.mjs tidy [<ticket folder>...]     move what an older version left at a ticket folder's top
+//   node qa-config.mjs --selftest                    the approval, QA_CONFIG, QA_HOME, start, repair, ticket format and old bugBody name cases, in a throwaway checkout
+//
+// A repo config is code that runs when it loads, so the loader never imports one the user has not
+// approved: it reads as no config (exit 3) until `approve` records that exact file's sha256 in
+// ~/qa/.approved-repo-configs. Any change to the file needs a new approval.
+//
+// Environment: QA_CONFIG=<file> uses that config file; QA_HOME=<folder> replaces ~/qa. A QA_CONFIG file
+// inside the checkout, in its superproject, or in another worktree of its repository, is a repo config,
+// since a committed .claude/settings.json env block or an .envrc can set QA_CONFIG. A QA_HOME set there is
+// refused (homeStop): its configs and approvals would be the repo's own files.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const QA_HOME = path.resolve(expandHome(process.env.QA_HOME || '~/qa'));
+const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--dry-run] | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run] | --selftest';
+const APPROVED = path.join(QA_HOME, '.approved-repo-configs');
+const PW_NAMES = ['@playwright/test', 'playwright', 'playwright-core'];
+const PW_CLI_MIN = '1.63.0';
+// Chromium's sandbox for every browser a script launches (this loader, clip-runner.mjs, heavy-test's
+// browser.mjs): Playwright leaves it off unless asked. Off on Linux only, as the Playwright CLI leaves
+// it there for its own Chromium builds, so the scripts' browsers and the CLI's run browsers match.
+const SANDBOX = { chromiumSandbox: process.platform !== 'linux' };
+
+const DEFAULTS = {
+  match: null,
+  audience: 'dev',
+  options: {},
+  app: {
+    healthChecks: [],
+    ready: { path: '/', waitFor: null, goneText: null, timeoutMs: 120000 },
+    probe: null,
+    servesWorkingTree: true,
+    servedMarker: null,
+    repairs: [],
+    migrate: null,
+    restart: false,
+  },
+  users: { default: null, list: [] },
+  browser: { playwright: null, cli: null, memoryPerBrowserGB: 2, reservedGB: 8, min: 2, max: 6, helpers: [], contextOptions: {}, saveIndexedDB: false },
+  git: { remote: 'origin', base: 'main' },
+  tracker: { kind: 'none', ticketPattern: null, parentChild: false, qaUser: null, bugTicket: null },
+  codeHost: { kind: null },
+  data: { belowUiWrites: 'read-only', dbRead: null, sharedDatabase: false },
+};
+
+const KNOWN = {
+  '': ['project', 'match', 'audience', 'options', 'app', 'users', 'login', 'browser', 'git', 'tracker', 'codeHost', 'models', 'data'], // models only to name it as removed (validate)
+  match: ['remote', 'path'],
+  app: ['baseURL', 'start', 'healthChecks', 'ready', 'probe', 'servesWorkingTree', 'servedMarker', 'repairs', 'migrate', 'restart'],
+  'app.ready': ['path', 'waitFor', 'goneText', 'timeoutMs'],
+  'app.migrate': ['pending', 'apply', 'timeoutMs'],
+  'app.restart': ['command', 'timeoutMs', 'starts', 'needs'],
+  users: ['default', 'list'],
+  browser: ['playwright', 'cli', 'memoryPerBrowserGB', 'reservedGB', 'min', 'max', 'helpers', 'contextOptions', 'saveIndexedDB'],
+  git: ['remote', 'base'],
+  tracker: ['kind', 'ticketPattern', 'parentChild', 'qaUser', 'bugTicket'],
+  'tracker.bugTicket': ['learned', 'fields', 'priority', 'title', 'headings'],
+  'tracker.bugTicket.priority': ['field', 'Blocker', 'Serious', 'Minor'],
+  'tracker.bugTicket.headings': ['what', 'steps', 'expected', 'actual', 'severity', 'why', 'where', 'developer', 'prompt'],
+  codeHost: ['kind'],
+  data: ['belowUiWrites', 'dbRead', 'sharedDatabase'],
+};
+
+const OPTION_VALUES = {
+  voice: ['author', 'tester'],
+  verdict: ['review-gate', 'greenlight'],
+  delivery: ['files', 'paste-blocks'],
+  bugBody: ['symptom-only', 'symptom-cause'],
+  bugfixPrompt: ['per-run', 'on-request'],
+  fixChain: ['local', 'handed-over'],
+  passLayout: ['verified-that', 'criteria-groups'],
+  questions: ['premise', 'gate'],
+  questionRoute: ['drafts', 'comment-tail'],
+  preexisting: ['note', 'rerun'],
+  baseBugs: ['task', 'ticket'],
+  retestRecord: ['local-report', 'tracker-thread'],
+  retestNotes: null,
+  retestHead: ['local-head', 'remote-fast-forward'],
+  pageMinors: ['hold', 'mark'],
+  clipLayout: ['side', 'full'],
+};
+
+const TRACKERS = ['github', 'gitlab', 'jira', 'linear', 'none'];
+const CODE_HOSTS = ['github', 'gitlab', 'bitbucket', 'none'];
+
+// ---------- small helpers ----------
+
+function expandHome(p) {
+  if (typeof p !== 'string') return p;
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  return p;
+}
+
+function real(p) {
+  try { return realpathSync(p); } catch { return path.resolve(p); }
+}
+
+function firstLine(e) {
+  return String(e && e.message ? e.message : e).split('\n')[0];
+}
+
+function oneLine(s, max = 300) {
+  const t = String(s || '').trim().split('\n').filter(Boolean).slice(-3).join(' | ').replace(/\s+/g, ' ');
+  return t.length > max ? t.slice(0, max) + '...' : t;
+}
+
+function sh(s) {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+function git(args, cwd) {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function merge(base, over) {
+  if (!isPlainObject(base) || !isPlainObject(over)) return over === undefined ? base : over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = k in base ? merge(base[k], v) : v;
+  return out;
+}
+
+function isLocalHost(host) {
+  const h = String(host || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' || h.endsWith('.localhost');
+}
+
+function isLocalURL(u) {
+  return ['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol) ? isLocalHost(u.hostname) : true;
+}
+
+// Every http(s) URL whose host is not this machine.
+const NON_LOCAL = /^(?:https?|wss?):\/\/(?![^/?#]*@)(?!(?:localhost|127\.0\.0\.1|\[::1\]|[^/?#:]*\.localhost)(?::\d+)?(?:[/?#]|$))|^(?:https?|wss?):\/\/[^/?#]*@/i;
+
+function versionAtLeast(v, min) {
+  const a = String(v || '0').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+  return true;
+}
+
+function json(v) {
+  return JSON.stringify(v, (k, x) => (typeof x === 'function' ? '[function]' : x === undefined ? null : x), 2);
+}
+
+class Stop extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function withTimeout(promise, ms, what) {
+  let t;
+  return Promise.race([
+    promise.finally(() => clearTimeout(t)),
+    new Promise((_, reject) => { t = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)} s`)), ms); }),
+  ]);
+}
+
+// ---------- finding the config ----------
+
+function gitRoot() {
+  return git(['rev-parse', '--show-toplevel'], process.cwd());
+}
+
+function normalizeRemote(s) {
+  return String(s || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+    .replace(/^[^@/]+@/, '')
+    .replace(/^([^/:]+):(?!\d+\/)/, '$1/')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '');
+}
+
+function remoteURL(root, name) {
+  return root ? git(['remote', 'get-url', name || 'origin'], root) : null;
+}
+
+function matchesCheckout(cfg, root) {
+  const m = cfg && cfg.match;
+  if (!isPlainObject(m)) return false;
+  const here = real(root || process.cwd());
+  if (typeof m.path === 'string' && m.path) {
+    const want = real(path.resolve(expandHome(m.path)));
+    if (here === want || here.startsWith(want + path.sep)) return true;
+  }
+  if (typeof m.remote === 'string' && m.remote) {
+    const url = remoteURL(root, cfg.git && cfg.git.remote);
+    if (url && remoteMatches(url, m.remote)) return true;
+  }
+  return false;
+}
+
+// match.remote names the remote by whole path parts from its end ('acme/shop' or
+// 'github.com/acme/shop'), so 'acme/api' never matches a checkout of acme/api-admin.
+function remoteMatches(url, want) {
+  const u = normalizeRemote(url);
+  const w = normalizeRemote(want);
+  return w !== '' && (u === w || u.endsWith(`/${w}`));
+}
+
+function repoConfigFile(root) {
+  return root ? path.join(root, '.claude', 'qa', 'qa.config.mjs') : null;
+}
+
+function sha256(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+// One line per approval: the file's sha256, a tab, its real path.
+function isApproved(file) {
+  let lines;
+  try { lines = readFileSync(APPROVED, 'utf8').split('\n'); } catch { return false; }
+  const want = `${sha256(file)}\t${real(file)}`;
+  return lines.some((l) => l.trim() === want);
+}
+
+async function importConfig(file) {
+  const mod = await import(pathToFileURL(file).href);
+  return mod.default;
+}
+
+function homeDirs() {
+  if (!existsSync(QA_HOME)) return [];
+  return readdirSync(QA_HOME)
+    .filter((d) => !d.startsWith('.') && !d.startsWith('_'))
+    .map((d) => path.join(QA_HOME, d))
+    .filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } });
+}
+
+function isFile(p) {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
+// The file QA_CONFIG names, or null when it is not set. inRepo: the file is the repository's own code,
+// which a committed .claude/settings.json env block or an .envrc can name, so it needs a repo config's
+// approval: its real path is inside this checkout, inside the superproject when this checkout is a
+// submodule, or in another worktree of the same repository (a worktree nested in the main checkout
+// reaches the main checkout's files with ../).
+function envConfig() {
+  if (!process.env.QA_CONFIG) return null;
+  const file = path.resolve(expandHome(process.env.QA_CONFIG));
+  return { file, inRepo: isFile(file) && inRepository(file) };
+}
+
+// git for the check above, without the GIT_* variables, which the same env block could set to hide
+// the repository (GIT_DIR=/nowhere).
+function gitPlain(args, cwd) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  try {
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+// The real path as the disk spells it, so another letter case on a case-insensitive disk compares equal.
+function diskPath(p) {
+  try { return realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
+function commonDir(dir) {
+  const d = gitPlain(['rev-parse', '--git-common-dir'], dir);
+  return d ? diskPath(path.resolve(dir, d)) : null;
+}
+
+// This checkout's root and every superproject above it, and its git common dir, asked once.
+let repoCache;
+function repoContext() {
+  if (repoCache !== undefined) return repoCache;
+  const root = gitPlain(['rev-parse', '--show-toplevel'], process.cwd());
+  if (!root) return (repoCache = null);
+  const tops = [];
+  for (let t = root; t && tops.length < 20; t = gitPlain(['rev-parse', '--show-superproject-working-tree'], t)) tops.push(diskPath(t));
+  return (repoCache = { tops, common: commonDir(root) });
+}
+
+// A file or folder (which may not exist yet) is in this checkout's repository: the checkout, a
+// superproject above it, or another worktree of the same repository (the folder git is asked from is the
+// nearest one that exists).
+function inRepository(p) {
+  const repo = repoContext();
+  if (!repo) return false;
+  const f = diskPath(p);
+  if (repo.tops.some((t) => f === t || f.startsWith(t + path.sep))) return true;
+  let dir = f;
+  while (!(existsSync(dir) && statSync(dir).isDirectory()) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  return repo.common !== null && commonDir(dir) === repo.common;
+}
+
+// A QA_HOME set inside the repository would make the repo's own files read as personal configs and as
+// approvals (a committed .approved-repo-configs approves anything), and put records in the repo, so the
+// loader reads nothing there. The default ~/qa is never refused: the repo cannot set it.
+function homeInRepository() {
+  return Boolean(process.env.QA_HOME) && inRepository(QA_HOME);
+}
+
+function homeStop() {
+  if (!homeInRepository()) return null;
+  return new Stop('broken', `QA_HOME is ${QA_HOME}, inside this checkout's repository: the configs and approvals there would be the repo's own files, so the loader reads none of them. Unset QA_HOME or point it outside the repository (a shell, an .envrc or a .claude/settings.json env block may set it).`);
+}
+
+// Returns { file, source, root, raw } or throws Stop('none' | 'many' | 'broken').
+async function locate() {
+  const refused = homeStop();
+  if (refused) throw refused;
+  const root = gitRoot();
+  const env = envConfig();
+  if (env) {
+    if (!isFile(env.file)) throw new Stop('broken', `QA_CONFIG points at ${env.file}, which ${existsSync(env.file) ? 'is not a file' : 'does not exist'}`);
+    if (!env.inRepo) return { file: env.file, source: 'env', root, raw: await load(env.file) };
+    if (isApproved(env.file)) return { file: env.file, source: 'repo', root, raw: await load(env.file) };
+    throw new Stop('none', `unapproved repo config: ${env.file}\nQA_CONFIG names this file, which is in this checkout's repository, so it is the repo's code that runs when it loads, and it is not loaded until you approve it. No personal config is read while QA_CONFIG is set. Read it first; to load it as it is now, run this script with approve. Or unset QA_CONFIG (a shell, an .envrc or a .claude/settings.json env block may set it).`);
+  }
+  // A personal config wins: the repo's is read only when no home config matches this checkout.
+  const found = [];
+  const skipped = [];
+  for (const dir of homeDirs()) {
+    const file = path.join(dir, 'qa.config.mjs');
+    if (!existsSync(file)) continue;
+    // A set QA_HOME that holds the checkout (QA_HOME=..) would read the repo's own root config as a personal one.
+    if (process.env.QA_HOME && inRepository(dir)) { console.error(`skipped a home folder inside this checkout's repository: ${dir}`); continue; }
+    let raw;
+    try { raw = await importConfig(file); } catch (e) { skipped.push(`${file}: ${firstLine(e)}`); continue; }
+    if (matchesCheckout(raw, root)) found.push({ file, source: 'home', root, raw });
+  }
+  for (const s of skipped) console.error(`skipped a home config that does not load: ${s}`);
+  if (found.length > 1) {
+    throw new Stop('many', `more than one home config matches this checkout:\n${found.map((f) => `  ${f.file}`).join('\n')}\nMake their match settings tell the checkouts apart.`);
+  }
+  if (found.length) return found[0];
+  const repoFile = repoConfigFile(root);
+  if (repoFile && existsSync(repoFile)) {
+    if (isApproved(repoFile)) return { file: repoFile, source: 'repo', root, raw: await load(repoFile) };
+    throw new Stop('none', `unapproved repo config: ${repoFile}\nThis checkout has no personal config, and the repo's config is code that runs when it loads, so it is not loaded until you approve it. Read it first; to load it as it is now, run this script with approve. Or run /flawless:setup to write your own.`);
+  }
+  const where = root ? `a ${QA_HOME}/<project>/qa.config.mjs whose match fits ${root}, or ${path.join(root, '.claude', 'qa', 'qa.config.mjs')}` : `a ${QA_HOME}/<project>/qa.config.mjs whose match fits ${process.cwd()} (this folder is not a git checkout)`;
+  throw new Stop('none', `no qa config for this checkout: looked for ${where}. Run /flawless:setup from inside the checkout.`);
+}
+
+async function load(file) {
+  try {
+    return await importConfig(file);
+  } catch (e) {
+    throw new Stop('broken', `the config at ${file} does not load: ${firstLine(e)}`);
+  }
+}
+
+// ---------- resolving and checking ----------
+
+function codeHostFromRemote(url) {
+  const u = normalizeRemote(url);
+  if (/^github\./.test(u) || u.includes('github.com/')) return 'github';
+  if (/^gitlab\./.test(u) || u.includes('gitlab.')) return 'gitlab';
+  if (/^bitbucket\./.test(u) || u.includes('bitbucket.org/')) return 'bitbucket';
+  return 'none';
+}
+
+function defaultTicketPattern(kind) {
+  return kind === 'github' || kind === 'gitlab' ? '#?\\d+' : '[A-Z][A-Z0-9]+-\\d+';
+}
+
+function resolve(loc) {
+  const raw = isPlainObject(loc.raw) ? loc.raw : {};
+  // A copy of the defaults: merge() keeps the default object of a section the config leaves out, and
+  // the lines below write into the resolved sections.
+  const merged = merge(structuredClone(DEFAULTS), raw);
+  const app = merged.app;
+  const cfg = { project: raw.project, ...merged, app: { baseURL: app.baseURL, start: app.start, ...app }, login: 'login' in raw ? raw.login : undefined };
+  const dir = path.dirname(loc.file);
+  if (typeof cfg.app.baseURL === 'string') cfg.app.baseURL = cfg.app.baseURL.replace(/\/+$/, '');
+  // options.fixBrief is the old name of options.bugfixPrompt: a config written before the rename keeps its value.
+  if (isPlainObject(cfg.options) && 'fixBrief' in cfg.options) {
+    if (!('bugfixPrompt' in cfg.options)) cfg.options.bugfixPrompt = cfg.options.fixBrief;
+    delete cfg.options.fixBrief;
+  }
+  // symptom-cause-fix is the old name of bugBody symptom-cause, from before the qa comment dropped its Fix line.
+  if (isPlainObject(cfg.options) && cfg.options.bugBody === 'symptom-cause-fix') cfg.options.bugBody = 'symptom-cause';
+  if (!cfg.tracker.ticketPattern) cfg.tracker.ticketPattern = defaultTicketPattern(cfg.tracker.kind);
+  if (!cfg.codeHost.kind) cfg.codeHost.kind = codeHostFromRemote(remoteURL(loc.root, cfg.git.remote));
+  if (Array.isArray(cfg.browser.helpers)) {
+    cfg.browser.helpers = cfg.browser.helpers.map((h) => (typeof h === 'string' ? path.resolve(dir, expandHome(h)) : h));
+  }
+  if (typeof cfg.browser.playwright === 'string') cfg.browser.playwright = path.resolve(dir, expandHome(cfg.browser.playwright));
+  return cfg;
+}
+
+function validate(loc, cfg) {
+  const raw = loc.raw;
+  const errors = [];
+  const warnings = [];
+  const err = (m) => errors.push(m);
+  const warn = (m) => warnings.push(m);
+  const str = (v) => typeof v === 'string' && v.length > 0;
+  const fnOrNull = (v) => v === null || v === undefined || typeof v === 'function';
+
+  if (!isPlainObject(raw)) {
+    err('the module must export a plain object as its default export (export default { ... })');
+    return { errors, warnings };
+  }
+  for (const [scope, keys] of Object.entries(KNOWN)) {
+    const obj = scope ? scope.split('.').reduce((o, k) => (o && isPlainObject(o) ? o[k] : undefined), raw) : raw;
+    if (!isPlainObject(obj)) continue;
+    for (const k of Object.keys(obj)) if (!keys.includes(k)) warn(`unknown key ${scope ? scope + '.' : ''}${k} (ignored)`);
+  }
+
+  if (!str(raw.project) || !/^[a-z0-9][a-z0-9_-]*$/.test(raw.project)) err('project: required, a lowercase slug (letters, digits, - and _), the folder under ~/qa/');
+  if (loc.source === 'home') {
+    const folder = path.basename(path.dirname(loc.file));
+    if (str(raw.project) && folder !== raw.project) err(`project: "${raw.project}" but the config sits in ${QA_HOME}/${folder}/; a home config lives in ~/qa/<project>/`);
+    const m = raw.match;
+    if (!isPlainObject(m) || (!str(m.remote) && !str(m.path))) err('match: a home-folder config needs match.remote or match.path to say which checkout it belongs to');
+  }
+  if (raw.match !== undefined && raw.match !== null && !isPlainObject(raw.match)) err('match: must be an object { remote, path }');
+  if (!['dev', 'qa'].includes(cfg.audience)) err(`audience: "${cfg.audience}" must be "dev" or "qa"`);
+  if (!isPlainObject(cfg.options)) err('options: must be an object');
+  else {
+    if (isPlainObject(raw.options) && 'fixBrief' in raw.options) warn('options.fixBrief: renamed to options.bugfixPrompt; read as bugfixPrompt, rename it in the config');
+    if (isPlainObject(raw.options) && raw.options.bugBody === 'symptom-cause-fix') warn('options.bugBody: "symptom-cause-fix" is renamed to "symptom-cause" (the qa bug comment has no Fix line now); read as symptom-cause, rename it in the config');
+    for (const [k, v] of Object.entries(cfg.options)) {
+      if (!(k in OPTION_VALUES)) warn(`options.${k}: not an option of references/audience.md (ignored)`);
+      else if (OPTION_VALUES[k] && !OPTION_VALUES[k].includes(v)) warn(`options.${k}: "${v}" is not one of ${OPTION_VALUES[k].join(', ')}`);
+    }
+    // A qa run shows no fix session cards and writes no path of this machine into its bugfix prompts.
+    if (cfg.audience === 'qa' && cfg.options.fixChain === 'local') err('options.fixChain: "local" does not go with audience "qa". A QA run hands its bugfix prompts over, with no card and no path of this machine. Delete options.fixChain, or set audience to "dev"');
+  }
+
+  // app
+  const app = cfg.app;
+  if (!isPlainObject(raw.app)) err('app: required, an object with at least baseURL and start');
+  if (!str(app.baseURL)) err('app.baseURL: required, a local URL such as http://localhost:3000');
+  else {
+    let u = null;
+    try { u = new URL(app.baseURL); } catch { err(`app.baseURL: "${app.baseURL}" is not a URL`); }
+    if (u) {
+      if (!['http:', 'https:'].includes(u.protocol)) err(`app.baseURL: must be http or https, not ${u.protocol}`);
+      if (!isLocalHost(u.hostname)) err(`app.baseURL: ${u.hostname} is not this machine. The localhost rule allows only localhost, 127.0.0.1, [::1] or a name ending in .localhost, and no option lifts it`);
+      if (u.username || u.password) err('app.baseURL: must not carry a user name or password');
+    }
+  }
+  if (!str(app.start)) err('app.start: required, the command the user runs to start the stack (runs use it only with app.restart)');
+  if (!Array.isArray(app.healthChecks)) err('app.healthChecks: must be a list of { name, command }');
+  else {
+    const names = new Set();
+    app.healthChecks.forEach((c, i) => {
+      if (!isPlainObject(c) || !str(c.name) || !str(c.command)) return err(`app.healthChecks[${i}]: needs a name and a shell command`);
+      if (names.has(c.name)) err(`app.healthChecks: the name "${c.name}" is used twice`);
+      names.add(c.name);
+      if (c.timeoutMs !== undefined && !(Number.isFinite(c.timeoutMs) && c.timeoutMs > 0)) err(`app.healthChecks[${i}].timeoutMs: must be a positive number`);
+    });
+  }
+  checkReady(app.ready, 'app.ready', err);
+  if (!fnOrNull(app.probe)) err('app.probe: must be a function or null');
+  if (typeof app.servesWorkingTree !== 'boolean') err('app.servesWorkingTree: must be true or false');
+  if (!fnOrNull(app.servedMarker)) err('app.servedMarker: must be a function or null');
+  const healthNames = Array.isArray(app.healthChecks) ? app.healthChecks.filter(isPlainObject).map((c) => c.name) : [];
+  if (!Array.isArray(app.repairs)) err('app.repairs: must be a list');
+  else app.repairs.forEach((r, i) => {
+    if (!isPlainObject(r) || !str(r.symptom)) return err(`app.repairs[${i}]: needs a symptom`);
+    if (!str(r.command)) err(`app.repairs[${i}].command: a shell command ('true' for a repair that is only a wait)`);
+    if (!str(r.waitFor)) err(`app.repairs[${i}].waitFor: a shell command that exits 0 once the repair took`);
+    if (!(Number.isFinite(r.boundSeconds) && r.boundSeconds > 0)) err(`app.repairs[${i}].boundSeconds: a positive number of seconds`);
+    if (r.checks !== undefined) {
+      if (!Array.isArray(r.checks) || !r.checks.length || !r.checks.every(str)) err(`app.repairs[${i}].checks: a list of app.healthChecks names, the failing checks this repair brings back`);
+      else for (const n of r.checks) if (!healthNames.includes(n)) err(`app.repairs[${i}].checks: "${n}" is not the name of an app.healthChecks entry`);
+    }
+  });
+  const rs = app.restart;
+  if (!(rs === true || rs === false || isPlainObject(rs))) err('app.restart: true, false, or { command, timeoutMs, starts, needs }');
+  else if (isPlainObject(rs)) {
+    if (rs.command !== undefined && !str(rs.command)) err('app.restart.command: a shell command that starts the app with no terminal window (default: app.start)');
+    if (rs.timeoutMs !== undefined && !(Number.isFinite(rs.timeoutMs) && rs.timeoutMs > 0 && rs.timeoutMs <= 540000)) err('app.restart.timeoutMs: a positive number up to 540000');
+    if (rs.starts !== undefined) {
+      if (!Array.isArray(rs.starts) || !rs.starts.length || !rs.starts.every(str)) err('app.restart.starts: a list of app.healthChecks names, the pieces the restart command starts');
+      else for (const n of rs.starts) if (!healthNames.includes(n)) err(`app.restart.starts: "${n}" is not the name of an app.healthChecks entry`);
+    }
+    if (rs.needs !== undefined) {
+      if (!Array.isArray(rs.needs) || !rs.needs.every(str)) err('app.restart.needs: a list of app.healthChecks names, the pieces the restart command needs up and does not start');
+      else if (!Array.isArray(rs.starts)) err('app.restart.needs: only with app.restart.starts');
+      else for (const n of rs.needs) {
+        if (!healthNames.includes(n)) err(`app.restart.needs: "${n}" is not the name of an app.healthChecks entry`);
+        else if (rs.starts.includes(n)) err(`app.restart.needs: "${n}" is in app.restart.starts too`);
+      }
+    }
+  }
+  if (app.migrate !== null && app.migrate !== undefined) {
+    const m = app.migrate;
+    if (!isPlainObject(m)) err('app.migrate: an object { pending, apply }, or null');
+    else {
+      if (!str(m.pending)) err('app.migrate.pending: a shell command that prints, one per line, the migrations the branch adds that the database has not recorded');
+      if (!str(m.apply)) err('app.migrate.apply: a shell command that applies the migrations named as its arguments, printing APPLIED <name> or FAILED <name>: <why>');
+      if (m.timeoutMs !== undefined && !(Number.isFinite(m.timeoutMs) && m.timeoutMs > 0)) err('app.migrate.timeoutMs: must be a positive number');
+      if (cfg.data.belowUiWrites !== 'sandbox') warn('app.migrate: set, but data.belowUiWrites is "read-only", so runs never apply a migration');
+    }
+  }
+
+  // users and login
+  if (!('login' in raw)) err('login: required, a function that signs in as a seeded test user, or null when the app has no sign-in');
+  else if (!(raw.login === null || typeof raw.login === 'function')) err('login: must be a function or null');
+  const users = cfg.users;
+  if (!isPlainObject(users)) err('users: must be an object { default, list }');
+  else {
+    if (!(users.default === null || str(users.default))) err('users.default: a user id string, or null');
+    if (!Array.isArray(users.list)) err('users.list: must be a list of { id, role, note }');
+    else {
+      const ids = new Set();
+      users.list.forEach((u, i) => {
+        if (!isPlainObject(u) || !str(u.id)) return err(`users.list[${i}]: needs an id string`);
+        if (ids.has(u.id)) err(`users.list: the id "${u.id}" is listed twice`);
+        ids.add(u.id);
+        if (u.ready !== undefined) checkReady(merge(app.ready, u.ready), `users.list[${i}].ready`, err);
+      });
+      if (str(users.default) && users.list.length && !ids.has(users.default)) warn(`users.default "${users.default}" is not in users.list`);
+    }
+    if (typeof raw.login === 'function' && !str(users.default)) warn('users.default: not set, so smoke and login sign in with no user unless one is named');
+  }
+
+  // browser
+  const b = cfg.browser;
+  if (!isPlainObject(b)) err('browser: must be an object');
+  else {
+    if (!(b.playwright === null || str(b.playwright))) err('browser.playwright: a path to a Playwright package, or null');
+    else if (b.playwright && !playwrightAt(b.playwright)) err(`browser.playwright: no Playwright package at ${b.playwright}`);
+    if (!(b.cli === null || str(b.cli))) err('browser.cli: a command, or null');
+    for (const k of ['memoryPerBrowserGB', 'reservedGB']) if (!(Number.isFinite(b[k]) && b[k] >= 0)) err(`browser.${k}: must be a number`);
+    if (!(b.memoryPerBrowserGB > 0)) err('browser.memoryPerBrowserGB: must be above 0');
+    if (!Number.isInteger(b.min) || b.min < 1) err('browser.min: a whole number, 1 or more');
+    if (!Number.isInteger(b.max) || b.max < b.min) err('browser.max: a whole number, at least browser.min');
+    if (!Array.isArray(b.helpers)) err('browser.helpers: must be a list of script paths');
+    else b.helpers.forEach((h) => { if (!str(h) || !existsSync(h)) err(`browser.helpers: ${h} does not exist (paths are relative to the config file)`); });
+    if (!isPlainObject(b.contextOptions)) err('browser.contextOptions: must be an object of Playwright context options');
+    else if (hasFunction(b.contextOptions)) err('browser.contextOptions: JSON values only (it is also written into the Playwright CLI config)');
+    if (typeof b.saveIndexedDB !== 'boolean') err('browser.saveIndexedDB: true or false');
+  }
+
+  // git, tracker, code host
+  if (!str(cfg.git.remote)) err('git.remote: a remote name such as origin');
+  if (!str(cfg.git.base)) err('git.base: the branch to compare against, such as main');
+  else if (loc.root && !git(['rev-parse', '--verify', '--quiet', `${cfg.git.remote}/${cfg.git.base}`], loc.root) && !git(['rev-parse', '--verify', '--quiet', cfg.git.base], loc.root)) {
+    warn(`git.base: neither ${cfg.git.remote}/${cfg.git.base} nor ${cfg.git.base} exists in this checkout`);
+  }
+  if (!TRACKERS.includes(cfg.tracker.kind)) err(`tracker.kind: "${cfg.tracker.kind}" must be one of ${TRACKERS.join(', ')}`);
+  try { new RegExp(cfg.tracker.ticketPattern); } catch { err(`tracker.ticketPattern: "${cfg.tracker.ticketPattern}" is not a valid regular expression`); }
+  if (typeof cfg.tracker.parentChild !== 'boolean') err('tracker.parentChild: must be true or false');
+  if (!(cfg.tracker.qaUser === null || str(cfg.tracker.qaUser))) err('tracker.qaUser: a name or account id, or null');
+  if (cfg.audience === 'qa' && !cfg.tracker.qaUser && cfg.tracker.kind !== 'none') warn('tracker.qaUser: not set; a qa-audience re-test reads the QA comments by this name');
+  // How the team writes a bug ticket, which /flawless:bug-ticket proposes from the team's own tickets and
+  // writes here on the user's yes (references/bug-ticket.md, in the skills that write ticket drafts).
+  const bt = cfg.tracker.bugTicket;
+  if (bt !== null && bt !== undefined) {
+    const line = (v) => str(v) && !/[\r\n]/.test(v);
+    if (!isPlainObject(bt)) err('tracker.bugTicket: an object { learned, fields, priority, title, headings }, or null');
+    else {
+      if (bt.learned !== undefined && !(typeof bt.learned === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(bt.learned))) err('tracker.bugTicket.learned: the day the format was read from the tracker, as YYYY-MM-DD');
+      if (bt.fields !== undefined) {
+        if (!isPlainObject(bt.fields)) err('tracker.bugTicket.fields: an object of tracker field names and the value every bug ticket gets, such as { Type: "Bug" }');
+        else for (const [k, v] of Object.entries(bt.fields)) if (!line(k) || !line(v)) err(`tracker.bugTicket.fields.${k}: a one-line text`);
+      }
+      if (bt.priority !== undefined && bt.priority !== null) {
+        if (!isPlainObject(bt.priority)) err('tracker.bugTicket.priority: an object { field, Blocker, Serious, Minor }, or null when the team sets no priority');
+        else {
+          for (const k of ['Blocker', 'Serious', 'Minor']) if (!line(bt.priority[k])) err(`tracker.bugTicket.priority.${k}: the tracker's word for a ${k} bug`);
+          if (bt.priority.field !== undefined && !line(bt.priority.field)) err('tracker.bugTicket.priority.field: the name of the tracker field, such as Priority');
+        }
+      }
+      if (bt.title !== undefined && !(line(bt.title) && bt.title.includes('{title}'))) err('tracker.bugTicket.title: how a title is written, with {title} where the sentence goes, such as "[Bug] {title}"');
+      if (bt.headings !== undefined) {
+        if (!isPlainObject(bt.headings)) err('tracker.bugTicket.headings: an object that renames parts of the description, such as { steps: "How to reproduce" }');
+        else {
+          const seen = new Set();
+          for (const [k, v] of Object.entries(bt.headings)) {
+            if (!line(v)) { err(`tracker.bugTicket.headings.${k}: a one-line heading`); continue; }
+            if (seen.has(v.toLowerCase())) err(`tracker.bugTicket.headings: the heading "${v}" is used twice`);
+            seen.add(v.toLowerCase());
+          }
+        }
+      }
+    }
+  }
+  if (!CODE_HOSTS.includes(cfg.codeHost.kind)) err(`codeHost.kind: "${cfg.codeHost.kind}" must be one of ${CODE_HOSTS.join(', ')}`);
+
+  // models and data. Every subagent runs on the session's model, so the models key is gone; a config
+  // that still has it fails until the key is deleted, so no run silently ignores a routing the user set.
+  if ('models' in raw) err('models: removed (every subagent now runs on the session\'s model). Delete this key, or run /flawless:setup again for a personal config');
+  if (!['read-only', 'sandbox'].includes(cfg.data.belowUiWrites)) err('data.belowUiWrites: "read-only" or "sandbox"');
+  if (!(cfg.data.dbRead === null || str(cfg.data.dbRead))) err('data.dbRead: a shell command prefix, or null');
+  if (typeof cfg.data.sharedDatabase !== 'boolean') err('data.sharedDatabase: true or false');
+
+  // the browser install (a warning: the config itself is fine without it)
+  const pw = findPlaywright(cfg, loc.root);
+  if (!pw) warn(`no Playwright found (the config's browser.playwright, the repo's node_modules, ${QA_HOME}/.runtime): smoke and login cannot start a browser; /flawless:setup can install one into ${QA_HOME}/.runtime`);
+  else if (!versionAtLeast(pw.version, PW_CLI_MIN)) warn(`Playwright ${pw.version} at ${pw.dir} has no "playwright cli"; skills that drive the CLI need ${PW_CLI_MIN} or newer`);
+  return { errors, warnings };
+}
+
+function checkReady(r, where, err) {
+  if (!isPlainObject(r)) return err(`${where}: must be an object { path, waitFor, goneText, timeoutMs }`);
+  if (typeof r.path !== 'string' || !r.path.startsWith('/')) err(`${where}.path: a path starting with /`);
+  if (!(r.waitFor === null || (typeof r.waitFor === 'string' && r.waitFor))) err(`${where}.waitFor: a selector, or null`);
+  if (!(r.goneText === null || (typeof r.goneText === 'string' && r.goneText))) err(`${where}.goneText: a text, or null`);
+  if (!(Number.isFinite(r.timeoutMs) && r.timeoutMs > 0)) err(`${where}.timeoutMs: a positive number of milliseconds`);
+}
+
+function hasFunction(v) {
+  if (typeof v === 'function') return true;
+  if (Array.isArray(v)) return v.some(hasFunction);
+  if (v && typeof v === 'object') return Object.values(v).some(hasFunction);
+  return false;
+}
+
+// ---------- Playwright ----------
+
+function playwrightAt(dir) {
+  const pj = path.join(dir, 'package.json');
+  if (existsSync(pj)) {
+    try {
+      const j = JSON.parse(readFileSync(pj, 'utf8'));
+      if (PW_NAMES.includes(j.name)) return { dir, name: j.name, version: j.version };
+    } catch { /* not a package */ }
+  }
+  for (const n of PW_NAMES) {
+    const p = path.join(dir, 'node_modules', n, 'package.json');
+    if (existsSync(p)) return playwrightAt(path.dirname(p));
+  }
+  return null;
+}
+
+function inNodeModules(dir) {
+  for (const n of PW_NAMES.slice(0, 2)) {
+    const p = path.join(dir, 'node_modules', n);
+    if (existsSync(path.join(p, 'package.json'))) return playwrightAt(p);
+  }
+  return null;
+}
+
+// The repo's own install: its root node_modules, else the newest one in a workspace folder (two levels down).
+function repoPlaywright(root) {
+  if (!root) return null;
+  const top = inNodeModules(root);
+  if (top) return top;
+  const skip = (d) => d === 'node_modules' || d.startsWith('.');
+  const hits = [];
+  const dirs = (p) => { try { return readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory() && !skip(e.name)).map((e) => path.join(p, e.name)); } catch { return []; } };
+  for (const a of dirs(root)) {
+    const ha = inNodeModules(a);
+    if (ha) hits.push(ha);
+    for (const b of dirs(a)) { const hb = inNodeModules(b); if (hb) hits.push(hb); }
+  }
+  hits.sort((x, y) => (versionAtLeast(x.version, y.version) ? -1 : 1));
+  return hits[0] || null;
+}
+
+function findPlaywright(cfg, root) {
+  let pw = null;
+  let source = null;
+  if (cfg && cfg.browser && typeof cfg.browser.playwright === 'string') { pw = playwrightAt(cfg.browser.playwright); source = 'config'; }
+  if (!pw) { pw = repoPlaywright(root); source = 'repo'; }
+  // Never the .runtime of a QA_HOME in the repository (setup's explore.mjs calls this without locate).
+  if (!pw && !homeInRepository()) { pw = inNodeModules(path.join(QA_HOME, '.runtime')); source = 'runtime'; }
+  if (!pw) return null;
+  const cli = cfg && typeof cfg.browser.cli === 'string' && cfg.browser.cli ? cfg.browser.cli : cliFor(pw);
+  return { ...pw, source, cli };
+}
+
+function cliFor(pw) {
+  const nm = pw.name.startsWith('@') ? path.dirname(path.dirname(pw.dir)) : path.dirname(pw.dir);
+  const bin = path.join(nm, '.bin', 'playwright');
+  if (existsSync(bin)) return `${sh(bin)} cli`;
+  const js = path.join(pw.dir, 'cli.js');
+  return existsSync(js) ? `node ${sh(js)} cli` : null;
+}
+
+// Installs this Playwright's Chromium build through its own CLI, never a package launcher.
+function installFor(pw) {
+  return `node ${sh(path.join(pw.dir, 'cli.js'))} install chromium`;
+}
+
+async function importPlaywright(pw) {
+  const entry = ['index.mjs', 'index.js'].map((f) => path.join(pw.dir, f)).find(existsSync);
+  if (!entry) throw new Error(`no entry file in ${pw.dir}`);
+  const mod = await import(pathToFileURL(entry).href);
+  const chromium = mod.chromium || (mod.default && mod.default.chromium);
+  if (!chromium) throw new Error(`${pw.dir} exports no chromium`);
+  return chromium;
+}
+
+function browserCap(b) {
+  const machineGB = Math.floor(os.totalmem() / 2 ** 30);
+  const raw = Math.floor((machineGB - b.reservedGB) / b.memoryPerBrowserGB);
+  const cap = Math.min(b.max, Math.max(b.min, raw));
+  return { cap, machineGB, memoryPerBrowserGB: b.memoryPerBrowserGB, reservedGB: b.reservedGB, min: b.min, max: b.max };
+}
+
+// ---------- running things ----------
+
+function runShell(command, { cwd, timeoutMs, env }) {
+  return new Promise((done) => {
+    let out = '';
+    let stdout = '';
+    let timedOut = false;
+    const child = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const add = (d) => { out += d; if (out.length > 20000) out = out.slice(-20000); };
+    child.stdout.on('data', (d) => { add(d); stdout += d; if (stdout.length > 20000) stdout = stdout.slice(-20000); });
+    child.stderr.on('data', add);
+    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); done({ code: 127, out: firstLine(e), stdout: '', timedOut }); });
+    child.on('close', (code) => { clearTimeout(timer); done({ code: timedOut ? 124 : code, out, stdout, timedOut }); });
+  });
+}
+
+async function httpAnswer(url, ms) {
+  try {
+    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(ms) });
+    return { status: r.status };
+  } catch (e) {
+    const cause = e && e.cause ? e.cause.code || firstLine(e.cause) : null;
+    return { error: e && e.name === 'TimeoutError' ? `no answer in ${Math.round(ms / 1000)} s` : cause || firstLine(e) };
+  }
+}
+
+function shellEnv(cfg, root) {
+  return { QA_BASE_URL: cfg.app.baseURL, QA_REPO_ROOT: root || '' };
+}
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const dropHeaders = (headers, names) => Object.fromEntries(Object.entries(headers || {}).filter(([k]) => !names.includes(k.toLowerCase())));
+
+// A request context that refuses any URL off this machine, the first one and every redirect's. Without
+// resolve, a string URL is checked as resolved against baseURL and handed to Playwright as given; with
+// resolve (the clip runner joins a path to the app's URL as written), the URL resolve returns is the one
+// checked and sent. Playwright would follow a redirect without asking, so each call goes out with
+// maxRedirects 0 and the guard follows the redirects itself, checking each Location before the next hop
+// is sent, the way Playwright does: at most the call's maxRedirects (20 when not given; 0 returns the
+// redirect itself), the cookie header dropped (the context's cookies go on each hop), a POST after a
+// 301 or 302, and anything but GET or HEAD after a 303, sent on as a GET with no body and no content
+// headers, and the authorization header dropped when the origin changes. A redirect off this machine
+// is refused before anything is sent to it, and noted as the violation.
+function guardRequest(req, baseURL, state, resolve = null) {
+  const methods = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'fetch']);
+  const refuse = (host, what) => {
+    state.violation = state.violation || host;
+    if (state.signal) state.signal();
+    return new Error(`the localhost rule refuses ${what} to ${host}`);
+  };
+  return new Proxy(req, {
+    get(t, p) {
+      const v = Reflect.get(t, p, t);
+      if (typeof v !== 'function') return v;
+      if (!methods.has(p)) return v.bind(t);
+      return async (url, options = {}) => {
+        let target;
+        try {
+          target = typeof url === 'string' ? new URL(resolve ? resolve(url) : url, baseURL + '/') : new URL(url.url());
+        } catch {
+          throw new Error(`the localhost rule refuses a request it cannot read as a URL: ${url}`);
+        }
+        if (!isLocalURL(target)) throw refuse(target.host, 'a request');
+        const opts = options && typeof options === 'object' ? options : {};
+        const limit = opts.maxRedirects === undefined ? 20 : opts.maxRedirects;
+        let res = await v.call(t, typeof url === 'string' && resolve ? target.href : url, { ...opts, maxRedirects: 0 });
+        if (limit === 0) return res;
+        // What the next hop sends: the call's method, headers and body, as Playwright would carry them.
+        const fromRequest = typeof url === 'object' && url && typeof url.method === 'function';
+        let method = String(p === 'fetch' ? opts.method || (fromRequest ? url.method() : 'GET') : p).toUpperCase();
+        let headers = { ...(fromRequest ? url.headers() : {}), ...(opts.headers || {}) };
+        let body = {};
+        for (const k of ['data', 'form', 'multipart']) if (opts[k] !== undefined) body[k] = opts[k];
+        if (fromRequest && !Object.keys(body).length && url.postDataBuffer()) body = { data: url.postDataBuffer() };
+        let from = target;
+        for (let hops = 0; REDIRECTS.has(res.status()); hops++) {
+          const location = res.headers().location;
+          if (!location) break;
+          let next;
+          try { next = new URL(location, from); } catch { throw new Error(`the redirect from ${from.href} names a URL that cannot be read: ${location}`); }
+          if (!isLocalURL(next)) throw refuse(next.host, 'a redirect');
+          if (hops >= limit) throw new Error('Max redirect count exceeded');
+          const status = res.status();
+          await res.dispose().catch(() => {});
+          headers = dropHeaders(headers, ['cookie', 'host']);
+          if (((status === 301 || status === 302) && method === 'POST') || (status === 303 && !['GET', 'HEAD'].includes(method))) {
+            method = 'GET';
+            body = {};
+            headers = dropHeaders(headers, ['content-encoding', 'content-language', 'content-length', 'content-location', 'content-type']);
+          }
+          if (next.origin !== from.origin) headers = dropHeaders(headers, ['authorization']);
+          const { params, data, form, multipart, method: _m, headers: _h, ...rest } = opts;
+          res = await t.fetch(next.href, { ...rest, ...body, method, headers, maxRedirects: 0 });
+          from = next;
+        }
+        return res;
+      };
+    },
+  });
+}
+
+function guardPage(page, ctxProxy, baseURL, state) {
+  const request = guardRequest(page.request, baseURL, state);
+  return new Proxy(page, {
+    get(t, p) {
+      if (p === 'request') return request;
+      if (p === 'context') return () => ctxProxy;
+      const v = Reflect.get(t, p, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+}
+
+function guardContext(context, baseURL, state) {
+  const request = guardRequest(context.request, baseURL, state);
+  const proxy = new Proxy(context, {
+    get(t, p) {
+      if (p === 'request') return request;
+      if (p === 'newPage') return async (...a) => guardPage(await t.newPage(...a), proxy, baseURL, state);
+      const v = Reflect.get(t, p, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  return proxy;
+}
+
+// Keeps a browser context on this machine. A page navigation that heads off it is refused when the
+// request can be stopped, and always noted (a redirect's later hops never reach a route handler); a
+// request helper call to another host is refused. Returns the guarded context and the state that holds
+// the first host refused (state.violation) and a promise that settles when one is (state.away).
+async function keepLocal(context, baseURL) {
+  const state = { violation: null };
+  state.away = new Promise((done) => { state.signal = done; });
+  const offMachine = (req) => {
+    let u;
+    try { u = new URL(req.url()); } catch { return false; }
+    if (!req.isNavigationRequest() || isLocalURL(u)) return false;
+    // A popup's first navigation comes before its frame exists, and frame() throws: that is a main
+    // frame too.
+    let sub = false;
+    try { sub = !!req.frame().parentFrame(); } catch { sub = false; }
+    if (sub) return false;
+    state.violation = state.violation || u.host;
+    state.signal();
+    return true;
+  };
+  context.on('request', offMachine);
+  await context.route(NON_LOCAL, (route) => (offMachine(route.request()) ? route.abort('blockedbyclient') : route.continue()));
+  return { ctx: guardContext(context, baseURL, state), state };
+}
+
+// The path of a page URL under the app's base URL, query and hash dropped and no trailing slash
+// ('/' for the base itself), or the whole URL when the page is not under the base. Both are parsed,
+// so the browser's own spelling (a lowercase host, no default port) matches the config's.
+function pathUnder(url, baseURL) {
+  let u;
+  let b;
+  try { u = new URL(url); b = new URL(baseURL); } catch { return url; }
+  const bp = b.pathname.replace(/\/+$/, '');
+  if (u.origin !== b.origin || (bp && u.pathname !== bp && !u.pathname.startsWith(`${bp}/`))) return url;
+  return u.pathname.slice(bp.length).replace(/\/+$/, '') || '/';
+}
+
+function readyFor(cfg, user) {
+  const entry = (cfg.users.list || []).find((u) => u && u.id === user);
+  return merge(cfg.app.ready, entry && isPlainObject(entry.ready) ? entry.ready : {});
+}
+
+// Opens a headless browser and signs in. Throws Stop('browser' | 'signin', message).
+async function signIn(cfg, root, user) {
+  const pw = findPlaywright(cfg, root);
+  if (!pw) throw new Stop('browser', `no Playwright found (the config's browser.playwright, the repo's node_modules, ${QA_HOME}/.runtime). /flawless:setup can install one into ${QA_HOME}/.runtime.`);
+  let chromium;
+  try { chromium = await importPlaywright(pw); } catch (e) { throw new Stop('browser', `Playwright at ${pw.dir} does not load: ${firstLine(e)}`); }
+
+  const answer = await httpAnswer(cfg.app.baseURL, 30000);
+  if (answer.error) throw new Stop('signin', `the app is not answering at ${cfg.app.baseURL} (${answer.error}). Start it with: ${cfg.app.start}`);
+
+  let browser;
+  try {
+    browser = await chromium.launch({ ...SANDBOX, headless: true });
+  } catch (e) {
+    const missing = /Executable doesn't exist|browserType\.launch: .*install/i.test(String(e.message));
+    throw new Stop('browser', missing
+      ? `Playwright ${pw.version} has no Chromium build on this machine: ${installFor(pw)}`
+      : `Chromium did not start: ${firstLine(e)}`);
+  }
+  try {
+    const context = await browser.newContext({ ...cfg.browser.contextOptions, baseURL: cfg.app.baseURL });
+    for (const h of cfg.browser.helpers) await context.addInitScript({ path: h });
+    const { ctx, state } = await keepLocal(context, cfg.app.baseURL);
+    const raw = await context.newPage();
+    const page = guardPage(raw, ctx, cfg.app.baseURL, state);
+    let who = 'no sign-in';
+    if (typeof cfg.login === 'function') {
+      try {
+        const r = await withTimeout(Promise.resolve(cfg.login({ context: ctx, page, user, baseURL: cfg.app.baseURL, repoRoot: root })), 90000, 'the sign-in');
+        who = typeof r === 'string' && r ? r : String(user);
+      } catch (e) {
+        if (state.violation) throw new Stop('signin', `the sign-in tried to leave this machine (${state.violation}); the localhost rule refuses it`);
+        throw new Stop('signin', `the sign-in failed${user ? ` for ${user}` : ''}: ${firstLine(e)}`);
+      }
+      if (state.violation) throw new Stop('signin', `the sign-in tried to leave this machine (${state.violation}); the localhost rule refuses it`);
+    }
+    return { browser, context, rawPage: raw, page, ctx, who, state };
+  } catch (e) {
+    await browser.close().catch(() => {});
+    throw e;
+  }
+}
+
+// ---------- commands ----------
+
+async function cmdWhere(loc, cfg) {
+  const pw = findPlaywright(cfg, loc.root);
+  const notes = path.join(path.dirname(loc.file), 'notes.md');
+  console.log(json({
+    config: loc.file,
+    notes: existsSync(notes) ? notes : null,
+    home: typeof cfg.project === 'string' ? path.join(QA_HOME, cfg.project) : null,
+    project: cfg.project ?? null,
+    pageHelpers: typeof cfg.project === 'string' ? path.join(QA_HOME, cfg.project, 'helpers', 'page') : null,
+    repoRoot: loc.root,
+    playwright: pw ? pw.dir : null,
+    cli: pw ? pw.cli : null,
+    source: loc.source,
+    playwrightVersion: pw ? pw.version : null,
+    helpers: cfg.browser.helpers,
+  }));
+  return 0;
+}
+
+function cmdGet(cfg, key) {
+  if (!key) { console.log(json(cfg)); return 0; }
+  let v = cfg;
+  for (const part of key.split('.')) {
+    if (v !== null && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, part)) v = v[part];
+    else { console.error(`no key ${key} in the resolved config`); return 1; }
+  }
+  console.log(json(v === undefined ? null : v));
+  return 0;
+}
+
+// One result per health check: { name, ok, why }.
+async function healthResults(cfg, root) {
+  const checks = cfg.app.healthChecks.length ? cfg.app.healthChecks : null;
+  if (!checks) {
+    const a = await httpAnswer(cfg.app.baseURL, 10000);
+    const ok = !a.error && a.status >= 200 && a.status < 400;
+    return [{ name: 'app', ok, why: ok ? '' : a.error ? `nothing answers at ${cfg.app.baseURL} (${a.error})` : `${cfg.app.baseURL} answered ${a.status}` }];
+  }
+  const results = await Promise.all(checks.map((c) => runShell(c.command, { cwd: root || process.cwd(), timeoutMs: c.timeoutMs || 20000, env: shellEnv(cfg, root) })));
+  return checks.map((c, i) => {
+    const r = results[i];
+    if (r.code === 0) return { name: c.name, ok: true, why: '' };
+    return { name: c.name, ok: false, why: r.timedOut ? `timed out after ${Math.round((c.timeoutMs || 20000) / 1000)} s` : oneLine(r.out) || `exit ${r.code}` };
+  });
+}
+
+async function cmdHealth(cfg, root) {
+  const results = await healthResults(cfg, root);
+  for (const r of results) console.log(r.ok ? `ok ${r.name}` : `FAIL ${r.name}: ${r.why}`);
+  return results.every((r) => r.ok) ? 0 : 2;
+}
+
+// Starts the app, only with app.restart (the user's standing yes) or --asked (the user asked for this one
+// start, as /flawless:test's stack word does), and only when nothing of it answers: a piece still up
+// holds its port, so a partly up stack stays the user's. With app.restart.starts, "it" is the checks that
+// list names, the pieces the command starts; every other check (a database in a container, say) must
+// already pass, since the command would not bring it up. app.restart.needs narrows "every other check"
+// to the ones it names: a check in neither list (files the command builds, fresh or stale while the app
+// is down) decides nothing, and only has to pass at the end. The command gets its own process group and
+// outlives this call; the caller names it, and how to stop it, in its report. A start command that exits 0
+// (one that starts the pieces in the background) is waited on like any other.
+//
+// A partly up app is still never started over, and nothing is stopped. But when the first entry of
+// app.repairs whose checks (as a set) are exactly the failing checks exists, start applies that one repair
+// in place: its command from the repo root, then its waitFor until boundSeconds is up, then the health
+// checks again; REPAIRED (exit 0) when every check passes, else the PARTLY UP line with the reason (exit 4).
+// Never a second repair in one call. Only a home or env config's repair: a repo config's runs only on the
+// user's yes (references/stack.md, Who repairs), so start names it and runs nothing. A repair without
+// checks is the runs' to match by its symptom, never start's.
+async function cmdStart(cfg, root, logFile, asked, source) {
+  const rs = cfg.app.restart;
+  if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
+  const before = await healthResults(cfg, root);
+  const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
+  if (before.every((r) => r.ok)) { console.log('UP already: nothing started'); return 0; }
+  const starts = isPlainObject(rs) && Array.isArray(rs.starts) ? rs.starts : null;
+  const mine = starts ? before.filter((r) => starts.includes(r.name)) : before;
+  const needs = starts && Array.isArray(rs.needs) ? rs.needs : null;
+  const others = !starts ? [] : before.filter((r) => (needs ? needs.includes(r.name) : !starts.includes(r.name)));
+  if (mine.some((r) => r.ok)) return repairPartly(cfg, root, before, source);
+  if (others.some((r) => !r.ok)) { console.log(`NOT STARTED: ${down(others)} down, which the restart command needs and does not start (app.restart.${needs ? 'needs' : 'starts'}); nothing started`); return 4; }
+  const command = (isPlainObject(rs) && rs.command) || cfg.app.start;
+  const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
+  const log = path.resolve(logFile);
+  mkdirSync(path.dirname(log), { recursive: true });
+  const fd = openSync(log, 'a');
+  const child = spawn('sh', ['-c', command], { cwd: root || process.cwd(), env: { ...process.env, ...shellEnv(cfg, root) }, detached: true, stdio: ['ignore', fd, fd] });
+  closeSync(fd);
+  let exited = null;
+  child.on('exit', (code, signal) => { exited = signal || code; });
+  child.on('error', (e) => { exited = firstLine(e); });
+  child.unref();
+  console.log(`STARTED pid ${child.pid}: ${command} (log ${log})`);
+  const lastLine = () => { try { return oneLine(readFileSync(log, 'utf8').trim().split('\n').pop()) || '(empty log)'; } catch { return '(no log)'; } };
+  const since = Date.now();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const secs = Math.round((Date.now() - since) / 1000);
+    if (exited !== null && exited !== 0) { console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
+    const now = await healthResults(cfg, root);
+    if (now.every((r) => r.ok)) { console.log(`UP after ${secs} s; stop it with: kill -TERM -${child.pid}`); return 0; }
+    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down), left running; stop it with: kill -TERM -${child.pid}`); return 2; }
+  }
+}
+
+// The repair half of start, for an app that is partly up (cmdStart, above). The command gets 60 s and the
+// wait at most 480 s, so the whole call fits one 600 s Bash call with the health checks around them.
+async function repairPartly(cfg, root, before, source) {
+  const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
+  const failing = new Set(before.filter((r) => !r.ok).map((r) => r.name));
+  const partly = `PARTLY UP: ${down(before)} down while the rest runs`;
+  const i = cfg.app.repairs.findIndex((r) => Array.isArray(r.checks) && new Set(r.checks).size === failing.size && r.checks.every((n) => failing.has(n)));
+  if (i < 0) { console.log(`${partly}; nothing started`); return 4; }
+  const repair = cfg.app.repairs[i];
+  const name = `app.repairs[${i}]`;
+  const command = oneLine(repair.command);
+  if (source === 'repo') { console.log(`${partly}; ${name} (${command}) would bring it back, but a repo config's repair runs only on the user's yes; nothing started or run`); return 4; }
+  const cwd = root || process.cwd();
+  const env = shellEnv(cfg, root);
+  const since = Date.now();
+  const secs = () => Math.round((Date.now() - since) / 1000);
+  const ran = await runShell(repair.command, { cwd, timeoutMs: 60000, env });
+  if (ran.code !== 0) { console.log(`${partly}; ${name} (${command}) ${ran.timedOut ? 'timed out after 60 s' : `exited ${ran.code}: ${oneLine(ran.out) || '(no output)'}`}; nothing started or stopped`); return 4; }
+  const bound = Math.min(repair.boundSeconds, 480) * 1000;
+  const waitStart = Date.now();
+  let took = false;
+  for (;;) {
+    const left = bound - (Date.now() - waitStart);
+    if (left <= 0) break;
+    const w = await runShell(repair.waitFor, { cwd, timeoutMs: Math.max(1000, left), env });
+    if (w.code === 0) { took = true; break; }
+    if (bound - (Date.now() - waitStart) <= 2000) break;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  if (!took) { console.log(`${partly}; ${name} (${command}) ran, but its waitFor did not pass in ${Math.round(bound / 1000)} s; nothing started or stopped`); return 4; }
+  const after = await healthResults(cfg, root);
+  if (after.every((r) => r.ok)) { console.log(`REPAIRED after ${secs()} s: ${[...failing].join(', ')} back with ${name}: ${command}; nothing started or stopped`); return 0; }
+  console.log(`PARTLY UP: ${down(after)} down while the rest runs; ${name} (${command}) ran and its waitFor passed, but ${down(after)} still fails; nothing started or stopped`);
+  return 4;
+}
+
+async function cmdSmoke(cfg, root, userArg) {
+  const user = userArg || cfg.users.default || null;
+  const ready = readyFor(cfg, user);
+  const hard = setTimeout(() => { console.error('smoke failed: the whole check ran past its own time limit'); process.exit(3); }, ready.timeoutMs + 240000);
+  hard.unref();
+  let s;
+  try {
+    s = await signIn(cfg, root, user);
+  } catch (e) {
+    console.error(`smoke failed: ${firstLine(e)}`);
+    return e instanceof Stop && e.kind === 'browser' ? 1 : 2;
+  }
+  const { browser, rawPage, page, ctx, who, state } = s;
+  try {
+    const failedRequests = [];
+    rawPage.on('response', (r) => { if (r.status() >= 400 && failedRequests.length < 3) failedRequests.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+    const t0 = Date.now();
+    const url = cfg.app.baseURL + ready.path;
+    try {
+      await rawPage.goto(url, { waitUntil: ready.waitFor || ready.goneText ? 'commit' : 'domcontentloaded', timeout: ready.timeoutMs });
+    } catch (e) {
+      const msg = firstLine(e);
+      if (/Timeout/i.test(msg)) { console.error(`smoke failed: ${who}: ${url} did not load in ${Math.round(ready.timeoutMs / 1000)} s`); return 3; }
+      console.error(`smoke failed: ${who}: ${url} did not open: ${msg}`);
+      return 2;
+    }
+    const left = () => Math.max(1000, ready.timeoutMs - (Date.now() - t0));
+    const orAway = (p) => Promise.race([p, state.away.then(() => { throw new Error('left this machine'); })]);
+    let notReady = null;
+    if (ready.waitFor && !state.violation) {
+      await orAway(rawPage.locator(ready.waitFor).first().waitFor({ state: 'attached', timeout: left() })).catch(() => { notReady = `"${ready.waitFor}" never appeared`; });
+    }
+    if (!notReady && ready.goneText && !state.violation) {
+      await orAway(rawPage.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), ready.goneText, { timeout: left() }))
+        .catch(() => { notReady = `"${ready.goneText}" was still on the page`; });
+    }
+    if (state.violation) { console.error(`smoke failed: ${who}: the page tried to leave this machine for ${state.violation} (blocked); the sign-in did not hold or the app sent it away`); return 2; }
+    if (notReady) {
+      const why = failedRequests.length ? `; first failed requests: ${failedRequests.join(', ')}` : '';
+      console.error(`smoke failed: ${who}: the page at ${rawPage.url()} was not ready after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`);
+      return 3;
+    }
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    // lite-test's sign-in takes only the ready path itself as the login evidence, so a page the app
+    // sent on to another path is named here, where setup sees it, not first in a run.
+    const landed = pathUnder(rawPage.url(), cfg.app.baseURL);
+    const wanted = pathUnder(cfg.app.baseURL + ready.path, cfg.app.baseURL);
+    const moved = landed === wanted ? '' : `; note: the page ended on ${landed}, not ${wanted}, and lite-test's sign-in needs the ready path itself (set ready.path to the signed-in page)`;
+    let probe = 'no probe';
+    if (typeof cfg.app.probe === 'function') {
+      let r;
+      try {
+        r = await withTimeout(Promise.resolve(cfg.app.probe({ request: page.request, page, context: ctx, baseURL: cfg.app.baseURL, user, repoRoot: root })), 60000, 'the probe');
+      } catch (e) {
+        r = firstLine(e);
+      }
+      if (typeof r === 'string' || !r) {
+        console.error(`smoke failed: ${who}: ${ready.path} ready in ${secs} s, but the probe failed${typeof r === 'string' && r ? `: ${r}` : ''}`);
+        return 4;
+      }
+      probe = 'probe ok';
+    }
+    console.log(`ok: ${who}: ${ready.path} ready in ${secs} s; ${probe}${moved}`);
+    return 0;
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function cmdLogin(cfg, root, userArg, file) {
+  const user = userArg || cfg.users.default || null;
+  let s;
+  try {
+    s = await signIn(cfg, root, user);
+  } catch (e) {
+    console.error(`login failed: ${firstLine(e)}`);
+    return e instanceof Stop && e.kind === 'browser' ? 1 : 2;
+  }
+  try {
+    const out = path.resolve(expandHome(file));
+    mkdirSync(path.dirname(out), { recursive: true });
+    // The state holds a live session: written owner-only from the first byte. An older file is
+    // tightened before it is overwritten, since a write keeps the mode an existing file has.
+    // IndexedDB only when the config asks (browser.saveIndexedDB): some sign-ins keep their session
+    // there (Firebase Auth by default), but Playwright saves a value that is not plain data (a
+    // CryptoKey) as an empty object, which would replace the app's own key in every restored browser.
+    const storage = await s.context.storageState(cfg.browser.saveIndexedDB ? { indexedDB: true } : {});
+    if (existsSync(out)) chmodSync(out, 0o600);
+    writeFileSync(out, `${JSON.stringify(storage, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(out, 0o600);
+    console.log(`Signed in: ${s.who}`);
+    console.log(`Storage state saved: ${out}${cfg.browser.saveIndexedDB ? ' (with IndexedDB)' : ''}`);
+    return 0;
+  } catch (e) {
+    console.error(`login failed: the storage state was not saved: ${firstLine(e)}`);
+    return 2;
+  } finally {
+    await s.browser.close().catch(() => {});
+  }
+}
+
+// The file locate reads as the repo config: the one QA_CONFIG names when it is in the repository, else
+// .claude/qa/qa.config.mjs.
+function cmdApprove() {
+  const refused = homeStop();
+  if (refused) { console.error(refused.message); return 1; }
+  const root = gitRoot();
+  const env = envConfig();
+  if (env && !env.inRepo) {
+    const why = !existsSync(env.file) ? 'which does not exist' : !isFile(env.file) ? 'which is not a file' : "which is outside this checkout's repository and loads without an approval";
+    console.error(`no repo config to approve: QA_CONFIG names ${env.file}, ${why}`);
+    return 3;
+  }
+  const file = env ? env.file : repoConfigFile(root);
+  if (!file || !existsSync(file)) { console.error(`no repo config to approve: looked for ${file || '.claude/qa/qa.config.mjs in a git checkout'}`); return 3; }
+  const hash = sha256(file);
+  if (!isApproved(file)) {
+    mkdirSync(QA_HOME, { recursive: true });
+    appendFileSync(APPROVED, `${hash}\t${real(file)}\n`, { mode: 0o600 });
+  }
+  console.log(`approved: ${file} (sha256 ${hash.slice(0, 12)}); a change to the file needs a new approval`);
+  return 0;
+}
+
+async function cmdServed(cfg, root, file, text) {
+  if (typeof cfg.app.servedMarker !== 'function') { console.log('no served marker: the config has no app.servedMarker'); return 2; }
+  let command;
+  try { command = await cfg.app.servedMarker({ file, text, baseURL: cfg.app.baseURL, repoRoot: root }); } catch (e) { console.error(`served: app.servedMarker threw: ${firstLine(e)}`); return 2; }
+  if (!command) { console.log(`no served marker for ${file}`); return 2; }
+  const r = await runShell(command, { cwd: root || process.cwd(), timeoutMs: 30000, env: shellEnv(cfg, root) });
+  if (r.code === 0) { console.log(`served: yes (${file})`); return 0; }
+  console.log(`served: no (${file})${r.timedOut ? ', the check timed out' : ''}`);
+  return 1;
+}
+
+// Applies the migrations this branch adds that the database has not recorded, with the config's own two
+// commands (app.migrate), so a run never pauses to ask for them. Only when data.belowUiWrites allows
+// writes; a repo config reaches here only once approved (locate). One apply at a time per project (a lock
+// folder), and every outcome lands in <project home>/migrations.log.
+// Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
+// not tell or did not finish, an environment problem and never the branch's. 3: no app.migrate. 4: some are
+// pending but data.belowUiWrites is read-only. 5: the config is unusable.
+async function cmdMigrate(cfg, loc, base, dryRun) {
+  const m = cfg.app.migrate;
+  if (!m) { console.log('no app.migrate in the config: this project\'s migrations are not a run\'s to apply'); return 3; }
+  const root = loc.root || process.cwd();
+  const env = { ...shellEnv(cfg, loc.root), QA_BASE: base };
+  // Bounded so the whole command fits one 600 s Bash call: 90 s here, 60 s for the lock, 300 s to apply.
+  const p = await runShell(m.pending, { cwd: root, timeoutMs: 90000, env });
+  if (p.code !== 0) { console.log(`UNKNOWN the pending command ${p.timedOut ? 'timed out' : `exited ${p.code}`}: ${oneLine(p.out)}`); return 2; }
+  // names come from stdout only, so a warning on stderr never reads as a migration
+  const names = p.stdout.split('\n').map((s) => s.trim()).filter((s) => s && !/\s/.test(s));
+  if (!names.length) { console.log('none pending'); return 0; }
+  if (dryRun) { for (const n of names) console.log(`PENDING ${n}`); return 0; }
+  if (cfg.data.belowUiWrites !== 'sandbox') { for (const n of names) console.log(`NOT APPLIED ${n} (data.belowUiWrites is read-only)`); return 4; }
+
+  const home = path.join(QA_HOME, typeof cfg.project === 'string' ? cfg.project : 'unknown');
+  mkdirSync(home, { recursive: true });
+  const lock = path.join(home, '.migrate.lock');
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if (!e || e.code !== 'EEXIST') { console.log(`UNKNOWN cannot make the lock ${lock}: ${firstLine(e)}; nothing applied`); return 2; }
+    }
+    let stale = false;
+    try { stale = Date.now() - statSync(lock).mtimeMs > 30 * 60000; } catch { continue; } // gone since: take it now
+    if (stale) { try { rmdirSync(lock); continue; } catch { /* not empty: wait as for a held lock */ } }
+    if (Date.now() > deadline) { console.log(`UNKNOWN another apply holds ${lock} (a second run on this project, or a lock left behind); nothing applied`); return 2; }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  try {
+    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env });
+    const lines = r.out.split('\n').map((s) => s.trim());
+    const applied = new Set(lines.filter((s) => s.startsWith('APPLIED ')).map((s) => s.slice(8).trim()));
+    const failed = lines.filter((s) => s.startsWith('FAILED '));
+    const head = git(['rev-parse', '--short', 'HEAD'], root) || 'unknown';
+    const when = new Date().toISOString();
+    const log = names.map((n) => {
+      const f = failed.find((s) => s.slice(7).startsWith(`${n}:`) || s.slice(7) === n);
+      return `${when}\t${head}\t${applied.has(n) ? 'applied' : f ? 'failed' : 'not applied'}\t${n}${f ? `\t${oneLine(f.slice(7 + n.length).replace(/^:\s*/, ''))}` : ''}`;
+    });
+    appendFileSync(path.join(home, 'migrations.log'), log.join('\n') + '\n');
+    for (const n of names) if (applied.has(n)) console.log(`APPLIED ${n}`);
+    for (const f of failed) console.log(f);
+    if (failed.length) return 1;
+    if (r.code === 0 && names.every((n) => applied.has(n))) return 0;
+    const missing = names.filter((n) => !applied.has(n));
+    console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.join(', ')} not applied: ${oneLine(r.out)}`);
+    return 2;
+  } finally {
+    try { rmdirSync(lock); } catch { /* gone */ }
+  }
+}
+
+// ---------- tidy ----------
+
+// A ticket folder holds only these folders (references/config.md, Where it lives). An older version of the
+// plugin wrote its records, bugfix prompts and replay command at the folder's top; tidy moves them in, never over a
+// file that is there already, and never deletes.
+const TICKET_DIRS = ['reports', 'bugfix-prompts', 'repros', 'runs', 'media', 'superseded'];
+const TOP_FILES = [
+  { re: /^(?:report|lite-report|lite-round|bugs|pass)-.+\.md$/, dir: 'reports' },
+  { re: /^(?:lite-)?(?:briefs?|bugfix-prompts?)-.+\.md$/, dir: 'bugfix-prompts' },
+];
+// Bugfix prompts were called fix briefs before: briefs/, brief-<sha>-g1.md, the index briefs-<sha>.md, and their
+// lite- forms. tidy moves them to bugfix-prompts/ under the new names.
+const OLD_PROMPT_DIR = 'briefs';
+const promptName = (name) => name.replace(/^(lite-)?brief(s?)-/, '$1bugfix-prompt$2-');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// This machine's paths to files tidy moved, inside the ticket's own .md files: a record's bugfix prompt line or an
+// old bugfix prompt's replay line then still names a file that exists. Only the ticket's reports, bugfix prompts and the top
+// of each run folder are read; a path already under its new folder never matches again.
+function rewritePaths(ticket, moved, dryRun) {
+  if (!moved.length) return [];
+  const prefixes = [ticket];
+  const home = os.homedir();
+  if (ticket.startsWith(`${home}/`)) prefixes.push(`~${ticket.slice(home.length)}`);
+  const swaps = [];
+  for (const prefix of prefixes) {
+    for (const { from, to } of moved) swaps.push([new RegExp(`${escapeRegExp(`${prefix}/${from}`)}(?![\\w.-])`, 'g'), `${prefix}/${to}`]);
+  }
+  const files = [];
+  const mdIn = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)) : []);
+  files.push(...mdIn(path.join(ticket, 'reports')), ...mdIn(path.join(ticket, 'bugfix-prompts')));
+  const runs = path.join(ticket, 'runs');
+  if (existsSync(runs)) {
+    for (const r of readdirSync(runs)) if (statSync(path.join(runs, r)).isDirectory()) files.push(...mdIn(path.join(runs, r)));
+  }
+  const changed = [];
+  for (const f of files) {
+    const before = readFileSync(f, 'utf8');
+    let after = before;
+    for (const [re, to] of swaps) after = after.replace(re, to);
+    if (after === before) continue;
+    if (!dryRun) writeFileSync(f, after);
+    changed.push(path.relative(ticket, f));
+  }
+  return changed;
+}
+
+function tidyOne(folder, dryRun) {
+  const ticket = path.resolve(expandHome(folder));
+  if (path.basename(path.dirname(ticket)) !== 'tickets') {
+    console.log(`not a ticket folder: ${ticket}. A ticket folder is <home>/tickets/<TICKET>.`);
+    return 64;
+  }
+  if (!existsSync(ticket)) { console.log(`TIDY: ${ticket}: nothing there yet`); return 0; }
+  const verb = dryRun ? 'would move' : 'moved';
+  const moved = [];
+  // Where a path to each moved name now points: the file's new place, or, for the old replay command
+  // retired into superseded/, the one installed again in repros/.
+  const pointers = [];
+  const left = [];
+  let failed = 0;
+  const move = (from, to) => {
+    const src = path.join(ticket, from);
+    const dst = path.join(ticket, to);
+    if (existsSync(dst)) { left.push(`${from} (${to} is there already)`); return false; }
+    try {
+      if (!dryRun) { mkdirSync(path.dirname(dst), { recursive: true }); renameSync(src, dst); }
+      console.log(`${verb} ${from} -> ${to}`);
+      moved.push({ from, to });
+      if (!to.startsWith('superseded/')) pointers.push({ from, to });
+      return true;
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${from}: ${firstLine(e)}`);
+      return false;
+    }
+  };
+
+  const top = readdirSync(ticket);
+  for (const name of top) {
+    const rule = TOP_FILES.find((r) => r.re.test(name));
+    if (rule && statSync(path.join(ticket, name)).isFile()) move(name, `${rule.dir}/${rule.dir === 'bugfix-prompts' ? promptName(name) : name}`);
+  }
+
+  // An old briefs/ folder: each file moves to bugfix-prompts/ under its new name, and the folder goes once empty.
+  const oldDir = path.join(ticket, OLD_PROMPT_DIR);
+  if (top.includes(OLD_PROMPT_DIR) && statSync(oldDir).isDirectory()) {
+    for (const name of readdirSync(oldDir)) move(`${OLD_PROMPT_DIR}/${name}`, `bugfix-prompts/${promptName(name)}`);
+    if (!dryRun && !readdirSync(oldDir).length) rmdirSync(oldDir);
+  }
+
+  // The replay command: an old one at the top runs the old layout, so it is retired and installed again in
+  // repros/, by a copy of this loader that sits beside the replay command's own files. Any other copy leaves
+  // it, with its groups.json, for one that does.
+  const oldKit = ['replay', '.replay'].filter((n) => top.includes(n));
+  const canInstall = ['replay.mjs', 'clip-runner.mjs'].every((f) => existsSync(path.join(HERE, f)));
+  if (oldKit.length && !canInstall) {
+    left.push(`${[...oldKit, ...(top.includes('groups.json') ? ['groups.json'] : [])].join(', ')} (the replay command moves with the next skill that installs it)`);
+  } else {
+    if (oldKit.length) {
+      let dir = `superseded/${stamp()}`;
+      for (let n = 2; existsSync(path.join(ticket, dir)); n++) dir = `superseded/${stamp()}-${n}`;
+      for (const n of oldKit) move(n, `${dir}/${n}`);
+    }
+    if (top.includes('groups.json')) move('groups.json', 'repros/groups.json');
+    if (oldKit.length && dryRun) {
+      console.log(`would install the replay command again: ${path.join(ticket, 'repros', 'replay')}`);
+      for (const n of oldKit) pointers.push({ from: n, to: `repros/${n}` });
+    } else if (oldKit.length && !failed) {
+      const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
+      if (r.status === 0) {
+        console.log(`installed the replay command again: ${path.join(ticket, 'repros', 'replay')}`);
+        for (const n of oldKit) pointers.push({ from: n, to: `repros/${n}` });
+      } else {
+        failed++;
+        console.log(`FAIL the replay command was not installed again (exit ${r.status}): ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`);
+      }
+    }
+  }
+
+  // An older groups.json names its set's index by file name, so it follows the index's new name.
+  const groups = path.join(ticket, 'repros', 'groups.json');
+  if (existsSync(groups)) {
+    try {
+      const g = JSON.parse(readFileSync(groups, 'utf8'));
+      if (typeof g.index === 'string' && promptName(g.index) !== g.index) {
+        console.log(`${dryRun ? 'would rename' : 'renamed'} the index in repros/groups.json: ${g.index} -> ${promptName(g.index)}`);
+        if (!dryRun) { g.index = promptName(g.index); writeFileSync(groups, `${JSON.stringify(g, null, 2)}\n`); }
+      }
+    } catch (e) {
+      failed++;
+      console.log(`FAIL repros/groups.json: ${firstLine(e)}`);
+    }
+  }
+
+  const known = new Set([...TICKET_DIRS, OLD_PROMPT_DIR, ...moved.map((m) => m.from), 'replay', '.replay', 'groups.json', '.DS_Store']);
+  const strangers = top.filter((n) => !known.has(n) && !TOP_FILES.some((r) => r.re.test(n)));
+  if (strangers.length) left.push(`${strangers.join(', ')} (not a file this plugin writes)`);
+  for (const l of left) console.log(`left at the top: ${l}`);
+
+  const rewritten = rewritePaths(ticket, pointers, dryRun);
+  if (rewritten.length) console.log(`${dryRun ? 'would rewrite' : 'rewrote'} this machine's paths in ${rewritten.length} file${rewritten.length > 1 ? 's' : ''}: ${rewritten.join(', ')}`);
+  console.log(`TIDY: ${ticket}: ${moved.length ? `${moved.length} ${dryRun ? 'to move' : 'moved'}` : 'already tidy'}${failed ? `, ${failed} failed` : ''}`);
+  return failed ? 1 : 0;
+}
+
+async function cmdTidy(folders, dryRun) {
+  const refused = homeStop();
+  if (refused) throw refused;
+  let targets = folders;
+  if (!targets.length) {
+    const loc = await locate();
+    const cfg = resolve(loc);
+    if (typeof cfg.project !== 'string') { console.error('tidy: the config names no project'); return 1; }
+    const tickets = path.join(QA_HOME, cfg.project, 'tickets');
+    targets = existsSync(tickets) ? readdirSync(tickets).filter((n) => !n.startsWith('.') && statSync(path.join(tickets, n)).isDirectory()).map((n) => path.join(tickets, n)) : [];
+    if (!targets.length) { console.log(`TIDY: no ticket folders in ${tickets}`); return 0; }
+  }
+  let code = 0;
+  for (const t of targets) code = Math.max(code, tidyOne(t, dryRun));
+  return code;
+}
+
+// ---------- self-test ----------
+
+// The approval, QA_CONFIG and QA_HOME cases: each one runs this file's where, approve, tidy, health or
+// browsers in a throwaway QA home and checkout (with a worktree and two levels of submodule nested in it). Every config appends its project to a
+// marker file when it loads, so a case also sees which config code ran. The caller's GIT_* variables (a
+// git hook sets GIT_DIR) are left out, so nothing lands in the caller's repository.
+async function cmdSelftest() {
+  const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && k !== 'QA_CONFIG'));
+  const tmp = real(mkdtempSync(path.join(os.tmpdir(), 'qa-config-selftest-')));
+  const qaHome = path.join(tmp, 'qa');
+  const checkout = path.join(tmp, 'checkout');
+  const ran = path.join(tmp, 'ran');
+  const self = fileURLToPath(import.meta.url);
+  const put = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
+  const config = (project) => `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(ran)}, ${JSON.stringify(`${project}\n`)});
+export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stringify(checkout)} }, app: { baseURL: 'http://localhost:3000', start: 'none' }, login: null };
+`;
+  // No hooks and no signing from the user's git config: the commit only gives the worktree a head.
+  const g = (cwd, ...a) => spawnSync('git', ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'commit.gpgsign=false', '-c', 'user.name=selftest', '-c', 'user.email=selftest@example.test', ...a], { cwd, env: base, encoding: 'utf8' });
+  const sub = path.join(checkout, 'sub');
+  mkdirSync(qaHome, { recursive: true });
+  mkdirSync(sub, { recursive: true });
+  g(checkout, 'init', '-q');
+  g(checkout, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  const worktree = path.join(checkout, '.claude', 'worktrees', 'wt');
+  g(checkout, 'worktree', 'add', '-q', '--detach', worktree);
+  g(sub, 'init', '-q');
+  g(sub, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  const subsub = path.join(sub, 'subsub');
+  mkdirSync(subsub, { recursive: true });
+  g(subsub, 'init', '-q');
+  g(subsub, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  g(sub, '-c', 'advice.addEmbeddedRepo=false', 'add', 'subsub');
+  g(checkout, '-c', 'advice.addEmbeddedRepo=false', 'add', 'sub');
+  const repoFile = path.join(checkout, '.claude', 'qa', 'qa.config.mjs');
+  const otherFile = path.join(checkout, 'tools', 'qa.mjs');
+  const outside = path.join(tmp, 'outside', 'qa.config.mjs');
+  const link = path.join(tmp, 'link.mjs');
+  put(repoFile, config('repo'));
+  put(otherFile, config('other'));
+  put(outside, config('outside'));
+  symlinkSync(otherFile, link);
+  if (!existsSync(worktree) || !existsSync(path.join(sub, '.git'))) { console.log(`FAIL setup: git could not add a worktree or a submodule in ${checkout}`); console.log('SELFTEST: FAILED'); return 1; }
+
+  let good = true;
+  const run = (name, args, { cwd = checkout, qaConfig = null, extra = {}, code = 0, has = [], source = null, runs = '' } = {}) => {
+    rmSync(ran, { force: true });
+    const env = { ...base, QA_HOME: qaHome, ...extra };
+    if (qaConfig) env.QA_CONFIG = qaConfig;
+    const r = spawnSync(process.execPath, [self, ...args], { cwd, env, encoding: 'utf8' });
+    const out = `${r.stdout}${r.stderr}`;
+    const loaded = existsSync(ran) ? readFileSync(ran, 'utf8').trim().split('\n').join(', ') : '';
+    const problems = [];
+    if (r.status !== code) problems.push(`exit ${r.status} (wanted ${code})`);
+    for (const s of has) if (!out.includes(s)) problems.push(`missing ${JSON.stringify(s)}`);
+    if (source && !out.includes(`"source": "${source}"`)) problems.push(`source is not ${source}`);
+    if (loaded !== runs) problems.push(`config code that ran: ${loaded || 'none'} (wanted ${runs || 'none'})`);
+    if (!problems.length) { console.log(`ok ${name}`); return out; }
+    good = false;
+    console.log(`FAIL ${name}: ${problems.join('; ')}\n${out.trim().split('\n').map((l) => `    ${l}`).join('\n')}`);
+    return out;
+  };
+
+  run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
+  run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });
+  run('QA_CONFIG naming another file in the checkout, relative', ['where'], { qaConfig: 'tools/qa.mjs', code: 3, has: [`unapproved repo config: ${otherFile}`] });
+  run('QA_CONFIG naming a link outside the checkout to a file in it', ['where'], { qaConfig: link, code: 3, has: [`unapproved repo config: ${link}`] });
+  run('QA_CONFIG naming the main checkout\'s file from a nested worktree', ['where'], { cwd: worktree, qaConfig: '../../../tools/qa.mjs', code: 3, has: [`unapproved repo config: ${otherFile}`] });
+  run('QA_CONFIG naming the superproject\'s file from a submodule', ['where'], { cwd: sub, qaConfig: '../tools/qa.mjs', code: 3, has: [`unapproved repo config: ${otherFile}`] });
+  run('GIT_DIR set elsewhere does not hide the repository', ['where'], { qaConfig: otherFile, extra: { GIT_DIR: path.join(tmp, 'nowhere') }, code: 3, has: ['unapproved repo config:'] });
+  const upper = path.join(tmp, 'CHECKOUT', 'tools', 'qa.mjs');
+  if (existsSync(upper)) run('QA_CONFIG in another letter case, on a disk that ignores case', ['where'], { qaConfig: upper, code: 3, has: [`unapproved repo config: ${upper}`] });
+  else console.log('ok QA_CONFIG in another letter case: not needed, this disk tells case apart');
+  run('QA_CONFIG naming a folder', ['where'], { qaConfig: path.join(checkout, 'tools'), code: 1, has: ['which is not a file'] });
+  run('approve of a folder', ['approve'], { qaConfig: path.join(checkout, 'tools'), code: 3, has: ['which is not a file'] });
+  run('browsers does not load an unapproved QA_CONFIG file', ['browsers'], { qaConfig: otherFile });
+  run('approve approves the QA_CONFIG file without loading it', ['approve'], { qaConfig: otherFile, has: [`approved: ${otherFile}`] });
+  run('the approved QA_CONFIG file loads as a repo config', ['where'], { qaConfig: otherFile, source: 'repo', runs: 'other' });
+  run('through the link too', ['where'], { qaConfig: link, source: 'repo', runs: 'other' });
+  run('and from the nested worktree', ['where'], { cwd: worktree, qaConfig: '../../../tools/qa.mjs', source: 'repo', runs: 'other' });
+  writeFileSync(otherFile, `${readFileSync(otherFile, 'utf8')}// changed\n`);
+  run('a change to the QA_CONFIG file needs a new approval', ['where'], { qaConfig: otherFile, code: 3, has: ['unapproved repo config:'] });
+  run('a QA_CONFIG file outside the repository loads as env', ['where'], { qaConfig: outside, source: 'env', runs: 'outside' });
+  run('approve has nothing to approve for it', ['approve'], { qaConfig: outside, code: 3, has: ['loads without an approval'] });
+  run('a QA_CONFIG file that does not exist', ['where'], { qaConfig: path.join(tmp, 'missing.mjs'), code: 1, has: ['which does not exist'] });
+  run('approve with no QA_CONFIG approves .claude/qa/qa.config.mjs', ['approve'], { has: [`approved: ${repoFile}`] });
+  run('which then loads as a repo config', ['where'], { source: 'repo', runs: 'repo' });
+  put(path.join(qaHome, 'home', 'qa.config.mjs'), config('home'));
+  run('a matching home config wins over the repo config', ['where'], { source: 'home', runs: 'home' });
+  run('an unapproved QA_CONFIG file in the checkout still wins over it, unloaded', ['where'], { qaConfig: otherFile, code: 3, has: ['No personal config is read while QA_CONFIG is set'] });
+
+  // A QA_HOME in the repository, holding a config that matches this checkout and an approval of the
+  // QA_CONFIG file as it is now: neither may count.
+  const inHome = path.join(checkout, '.qa');
+  const later = path.join(checkout, 'later', 'qa');
+  put(path.join(inHome, 'team', 'qa.config.mjs'), config('team'));
+  put(path.join(inHome, '.approved-repo-configs'), `${sha256(otherFile)}\t${real(otherFile)}\n`);
+  const refused = ['QA_HOME is', "inside this checkout's repository"];
+  run('a QA_HOME inside the checkout is refused, its configs unread', ['where'], { extra: { QA_HOME: inHome }, code: 1, has: refused });
+  run('a relative one too', ['where'], { extra: { QA_HOME: '.qa' }, code: 1, has: refused });
+  run('its approvals unread too', ['where'], { qaConfig: otherFile, extra: { QA_HOME: inHome }, code: 1, has: refused });
+  run('a QA_HOME in the main checkout, from a nested worktree', ['where'], { cwd: worktree, extra: { QA_HOME: '../../../.qa' }, code: 1, has: refused });
+  run('a QA_HOME in the checkout that does not exist yet', ['where'], { extra: { QA_HOME: later }, code: 1, has: refused });
+  run('health refuses it as no usable config', ['health'], { extra: { QA_HOME: inHome }, code: 5, has: refused });
+  run('approve refuses it', ['approve'], { extra: { QA_HOME: later }, code: 1, has: refused });
+  if (existsSync(later)) { good = false; console.log(`FAIL approve wrote ${later}`); } else console.log('ok and writes nothing there');
+  run('tidy refuses it', ['tidy', path.join(inHome, 'team', 'tickets', 'T-1')], { extra: { QA_HOME: inHome }, code: 1, has: refused });
+  run('browsers falls back to the defaults without reading it', ['browsers'], { extra: { QA_HOME: inHome } });
+  const homeLink = path.join(tmp, 'home-link');
+  symlinkSync(inHome, homeLink);
+  run('a QA_HOME outside the repository that links into it', ['where'], { extra: { QA_HOME: homeLink }, code: 1, has: refused });
+  run('a QA_HOME not made yet, in the main checkout, from a nested worktree', ['where'], { cwd: worktree, extra: { QA_HOME: '../../../newdir/qa' }, code: 1, has: refused });
+  run('a QA_HOME in the top checkout, from a submodule of a submodule', ['where'], { cwd: subsub, extra: { QA_HOME: '../../.qa' }, code: 1, has: refused });
+  // QA_HOME at the checkout's parent: the checkout is one of its folders, so the repo's own root config
+  // would read as a personal one. It is skipped; the matching config beside the checkout still loads.
+  put(path.join(checkout, 'qa.config.mjs'), config('root'));
+  const skippedRoot = [`skipped a home folder inside this checkout's repository: ${checkout}`];
+  run('a QA_HOME holding the checkout skips the repo\'s root config', ['where'], { extra: { QA_HOME: tmp }, source: 'home', runs: 'outside', has: skippedRoot });
+  run('QA_HOME=.. too', ['where'], { extra: { QA_HOME: '..' }, source: 'home', runs: 'outside', has: skippedRoot });
+
+  // start: a home config whose two health checks are files, so a start can be seen to bring them up.
+  const startCo = path.join(tmp, 'start-checkout');
+  mkdirSync(startCo, { recursive: true });
+  g(startCo, 'init', '-q');
+  g(startCo, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  const upA = path.join(tmp, 'start-up-a');
+  const upB = path.join(tmp, 'start-up-b');
+  const modes = {
+    off: false,
+    on: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000 },
+    dies: { command: 'echo broke; exit 7', timeoutMs: 20000 },
+    slow: { command: 'exec sleep 60', timeoutMs: 2000 },
+    some: { command: `sleep 1; touch ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'] },
+    badstarts: { starts: ['b', 'nope'] },
+    built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
+    badneeds: { starts: ['b'], needs: ['b'] },
+    bad: 'npm start',
+  };
+  const checks = [{ name: 'a', command: `test -f ${sh(upA)}` }, { name: 'b', command: `test -f ${sh(upB)}` }];
+  // app.repairs for a partly up app, picked by another variable. In fixes, the first entry names another
+  // check than the failing one, so the second, which names b, is the one start applies.
+  const fixB = { symptom: 'b is down', checks: ['b'], command: `touch ${sh(upB)}`, waitFor: `test -f ${sh(upB)}`, boundSeconds: 5 };
+  const repairSets = {
+    none: [],
+    fixes: [{ ...fixB, checks: ['a'] }, fixB],
+    other: [{ ...fixB, checks: ['a'] }, { ...fixB, checks: ['a', 'b'] }],
+    nowait: [{ ...fixB, command: 'true', waitFor: 'false', boundSeconds: 1 }],
+    nohelp: [{ ...fixB, command: 'true', waitFor: 'true' }],
+    badchecks: [{ ...fixB, checks: ['b', 'nope'] }],
+  };
+  // The team's bug ticket format (tracker.bugTicket) rides in the same config, picked by another variable.
+  const ticketFormats = {
+    none: null,
+    good: { learned: '2026-11-12', fields: { Type: 'Bug', Labels: 'qa' }, priority: { Blocker: 'Highest', Serious: 'High', Minor: 'Low' }, title: '[Bug] {title}', headings: { steps: 'How to reproduce' } },
+    bad: { learned: 'last week', priority: { Blocker: 'Highest' }, title: 'Bug', headings: { steps: 'Steps', what: 'steps' } },
+  };
+  const startConfig = `const modes = ${JSON.stringify(modes)};
+const ticketFormats = ${JSON.stringify(ticketFormats)};
+const repairSets = ${JSON.stringify(repairSets)};
+export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', restart: modes[process.env.QA_SELFTEST_START || 'off'], healthChecks: ${JSON.stringify(checks)}, repairs: repairSets[process.env.QA_SELFTEST_REPAIRS || 'none'] }, tracker: { kind: 'jira', bugTicket: ticketFormats[process.env.QA_SELFTEST_TICKET || 'none'] }, options: process.env.QA_SELFTEST_BUGBODY ? { bugBody: process.env.QA_SELFTEST_BUGBODY } : {}, login: null };
+`;
+  put(path.join(qaHome, 'start', 'qa.config.mjs'), startConfig);
+  // The same config as a repo config: a QA_CONFIG file inside the start checkout, approved.
+  const startRepoFile = path.join(startCo, 'tools', 'qa.mjs');
+  put(startRepoFile, startConfig);
+  const startLog = path.join(tmp, 'start.log');
+  const as = (mode) => ({ cwd: startCo, extra: { QA_SELFTEST_START: mode }, runs: 'home' }); // every home config loads to read its match
+  const stopGroup = (out) => { const m = /kill -TERM -(\d+)/.exec(out || ''); if (m) try { process.kill(-Number(m[1]), 'SIGTERM'); } catch { /* gone */ } };
+  run('start needs --log', ['start'], { cwd: startCo, code: 64 });
+  run('start with app.restart off starts nothing', ['start', '--log', startLog], { ...as('off'), code: 3, has: ['app.restart is off'] });
+  run('start --asked runs app.start with app.restart off', ['start', '--asked', '--log', startLog], { ...as('off'), code: 2, has: ['STARTED pid', ': none (log', 'EXITED 127'] });
+  stopGroup(run('start brings up an app that nothing of answers', ['start', '--log', startLog], { ...as('on'), has: ['STARTED pid', 'UP after'] }));
+  run('start leaves an app that is up alone', ['start', '--log', startLog], { ...as('on'), has: ['UP already'] });
+  rmSync(upB, { force: true });
+  run('start leaves a partly up app to the user', ['start', '--log', startLog], { ...as('on'), code: 4, has: ['PARTLY UP: b'] });
+  const repairAs = (set) => ({ cwd: startCo, extra: { QA_SELFTEST_START: 'on', QA_SELFTEST_REPAIRS: set }, runs: 'home' });
+  const stillDown = (name) => { if (!existsSync(upB)) { console.log(`ok ${name}: b is still down`); return; } good = false; console.log(`FAIL ${name}: b came up`); rmSync(upB, { force: true }); };
+  run('start ignores repairs whose checks are not the failing ones', ['start', '--log', startLog], { ...repairAs('other'), code: 4, has: ['PARTLY UP: b down while the rest runs; nothing started\n'] });
+  stillDown('start ignores repairs whose checks are not the failing ones');
+  run('start says when a repair\'s waitFor does not pass', ['start', '--log', startLog], { ...repairAs('nowait'), code: 4, has: ['PARTLY UP: b down while the rest runs; app.repairs[0] (true) ran, but its waitFor did not pass in 1 s'] });
+  run('start says when a repair does not bring the check back', ['start', '--log', startLog], { ...repairAs('nohelp'), code: 4, has: ['app.repairs[0] (true) ran and its waitFor passed, but b still fails'] });
+  run('approve the start checkout\'s repo config', ['approve'], { cwd: startCo, qaConfig: startRepoFile, has: [`approved: ${startRepoFile}`] });
+  run('start runs no repair of a repo config', ['start', '--log', startLog], { cwd: startCo, qaConfig: startRepoFile, extra: { QA_SELFTEST_START: 'on', QA_SELFTEST_REPAIRS: 'fixes' }, code: 4, has: ['PARTLY UP: b down while the rest runs; app.repairs[1] (touch', "a repo config's repair runs only on the user's yes; nothing started or run"] });
+  stillDown('start runs no repair of a repo config');
+  run('start brings a partly up app back with the repair that names the down check', ['start', '--log', startLog], { ...repairAs('fixes'), has: ['REPAIRED after', 's: b back with app.repairs[1]: touch', 'nothing started or stopped'] });
+  rmSync(upB, { force: true });
+  run('check accepts app.repairs checks', ['check'], { ...repairAs('fixes'), has: ['valid:'] });
+  run('check refuses an app.repairs checks name that is no health check', ['check'], { ...repairAs('badchecks'), code: 1, has: ['app.repairs[0].checks: "nope" is not the name of an app.healthChecks entry'] });
+  rmSync(upA, { force: true });
+  run('start reports a command that exits non-zero', ['start', '--log', startLog], { ...as('dies'), code: 2, has: ['EXITED 7', 'broke'] });
+  stopGroup(run('start reports an app not up in time, left running', ['start', '--log', startLog], { ...as('slow'), code: 2, has: ['NOT UP after', 'kill -TERM -'] }));
+  run('start leaves a piece its command does not start to the user', ['start', '--log', startLog], { ...as('some'), code: 4, has: ['NOT STARTED: a down'] });
+  stopGroup(run('start goes ahead when the down piece is not in app.restart.needs', ['start', '--log', startLog], { ...as('built'), has: ['STARTED pid', 'UP after'] }));
+  rmSync(upB, { force: true });
+  stopGroup(run('start brings up the pieces app.restart.starts names while the rest runs', ['start', '--log', startLog], { ...as('some'), has: ['STARTED pid', 'UP after'] }));
+  rmSync(upB, { force: true });
+  rmSync(upA, { force: true });
+  run('check accepts app.restart as an object', ['check'], { ...as('on'), has: ['valid:'] });
+  run('check accepts app.restart.starts', ['check'], { ...as('some'), has: ['valid:'] });
+  run('check refuses an app.restart.starts name that is no health check', ['check'], { ...as('badstarts'), code: 1, has: ['app.restart.starts: "nope" is not the name of an app.healthChecks entry'] });
+  run('check refuses an app.restart.needs name that app.restart.starts holds', ['check'], { ...as('badneeds'), code: 1, has: ['app.restart.needs: "b" is in app.restart.starts too'] });
+  run('check refuses a bare command string', ['check'], { ...as('bad'), code: 1, has: ['app.restart: true, false, or { command, timeoutMs, starts, needs }'] });
+  const ticketAs = (format) => ({ cwd: startCo, extra: { QA_SELFTEST_TICKET: format }, runs: 'home' });
+  run('check accepts a bug ticket format', ['check'], { ...ticketAs('good'), has: ['valid:'] });
+  run('get prints the bug ticket format', ['get', 'tracker.bugTicket.headings.steps'], { ...ticketAs('good'), has: ['"How to reproduce"'] });
+  run('check refuses a broken bug ticket format', ['check'], { ...ticketAs('bad'), code: 1, has: ['tracker.bugTicket.learned:', 'tracker.bugTicket.priority.Serious:', 'tracker.bugTicket.title:', 'the heading "steps" is used twice'] });
+  // bugBody symptom-cause-fix is the old name of symptom-cause: a config that still says it loads, read as the new name.
+  const bodyAs = (value) => ({ cwd: startCo, extra: { QA_SELFTEST_BUGBODY: value }, runs: 'home' });
+  run('get reads the old bugBody symptom-cause-fix as symptom-cause', ['get', 'options.bugBody'], { ...bodyAs('symptom-cause-fix'), has: ['"symptom-cause"'] });
+  run('check accepts the old bugBody name and says it is renamed', ['check'], { ...bodyAs('symptom-cause-fix'), has: ['valid:', 'options.bugBody: "symptom-cause-fix" is renamed to "symptom-cause"'] });
+  const newName = run('check accepts bugBody symptom-cause', ['check'], { ...bodyAs('symptom-cause'), has: ['valid:'] });
+  if (newName.includes('options.bugBody')) { good = false; console.log(`FAIL check warns about bugBody symptom-cause:\n${newName.trim()}`); }
+  else console.log('ok check gives no warning about bugBody symptom-cause');
+
+  // The request guard follows redirects itself and checks each hop before it is sent. A stand-in for
+  // Playwright's request context records what would have been sent; nothing is.
+  const app = 'http://localhost:3000';
+  const routes = {
+    [`${app}/a`]: [302, '/b'], [`${app}/b`]: [307, 'http://127.0.0.1:3001/c'], 'http://127.0.0.1:3001/c': [200],
+    [`${app}/out`]: [302, 'https://example.com/x'], [`${app}/dotted`]: [302, 'http://localhost.:3000/sink'],
+    [`${app}/loop`]: [302, '/loop'], [`${app}/see-other`]: [303, '/done'], [`${app}/keep`]: [308, '/done'], [`${app}/done`]: [200],
+  };
+  let sent = [];
+  const send = (method) => async (u, o = {}) => {
+    const href = new URL(u, `${app}/`).href;
+    sent.push({ href, method: method || (o.method || 'GET').toUpperCase(), o });
+    const [status, location] = routes[href] || [404];
+    return { status: () => status, headers: () => (location ? { location } : {}), url: () => href, dispose: async () => {} };
+  };
+  const fakeRequest = { get: send('GET'), post: send('POST'), fetch: send(null), dispose: async () => {} };
+  const guarded = () => { sent = []; const st = { violation: null }; return { st, req: guardRequest(fakeRequest, app, st) }; };
+  const same = (name, ok, detail) => { if (ok) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${detail}`); } };
+  const outcome = async (p) => { try { return { res: await p }; } catch (e) { return { error: e.message }; } };
+  {
+    const { st, req } = guarded();
+    const { res, error } = await outcome(req.get('/a', { headers: { Authorization: 'Bearer t', Cookie: 'a=1' } }));
+    same('a redirect chain on this machine is followed', !error && res.status() === 200 && res.url() === 'http://127.0.0.1:3001/c' && sent.length === 3 && !st.violation, error || sent.map((s) => s.href).join(' > '));
+    same('every hop goes out with maxRedirects 0', sent.every((s) => s.o.maxRedirects === 0), JSON.stringify(sent.map((s) => s.o.maxRedirects)));
+    same('the cookie header is dropped on a hop', sent.slice(1).every((s) => !Object.keys(s.o.headers || {}).some((k) => k.toLowerCase() === 'cookie')), JSON.stringify(sent[1]?.o.headers));
+    same('authorization stays on the same origin and is dropped on another', (sent[1]?.o.headers || {}).Authorization === 'Bearer t' && !('Authorization' in (sent[2]?.o.headers || {})), JSON.stringify(sent.map((s) => s.o.headers)));
+  }
+  {
+    const { st, req } = guarded();
+    const { error } = await outcome(req.get('/out'));
+    same('a redirect off this machine is refused before it is sent', !!error && sent.length === 1 && st.violation === 'example.com', `${error}; sent ${sent.map((s) => s.href).join(', ')}; violation ${st.violation}`);
+  }
+  {
+    const { st, req } = guarded();
+    const { error } = await outcome(req.get('/dotted'));
+    same('a redirect to a host spelling the rule refuses is refused', !!error && sent.length === 1 && st.violation === 'localhost.:3000', `${error}; violation ${st.violation}`);
+  }
+  {
+    const { st, req } = guarded();
+    const { error } = await outcome(req.get('https://example.com/direct'));
+    same('a request off this machine is refused with nothing sent', !!error && sent.length === 0 && st.violation === 'example.com', `${error}; sent ${sent.length}`);
+  }
+  {
+    const { req } = guarded();
+    const { error } = await outcome(req.get('/loop'));
+    same('a redirect loop stops at 20 redirects', error === 'Max redirect count exceeded' && sent.length === 21, `${error}; sent ${sent.length}`);
+    const second = guarded();
+    const capped = await outcome(second.req.get('/loop', { maxRedirects: 2 }));
+    same("the call's own maxRedirects is the limit", capped.error === 'Max redirect count exceeded' && sent.length === 3, `${capped.error}; sent ${sent.length}`);
+  }
+  {
+    const { req } = guarded();
+    const { res, error } = await outcome(req.get('/out', { maxRedirects: 0 }));
+    same('maxRedirects 0 returns the redirect itself and follows nothing', !error && res.status() === 302 && sent.length === 1, `${error}; sent ${sent.length}`);
+  }
+  {
+    const { req } = guarded();
+    const { res, error } = await outcome(req.post('/see-other', { data: { a: 1 }, headers: { 'Content-Type': 'application/json' } }));
+    same('a POST answered 303 goes on as a GET with no body or content type', !error && res.status() === 200 && sent[1]?.method === 'GET' && sent[1].o.data === undefined && !('Content-Type' in (sent[1].o.headers || {})), `${error}; ${JSON.stringify(sent[1])}`);
+  }
+  {
+    const { req } = guarded();
+    const { res, error } = await outcome(req.post('/keep', { data: { a: 1 } }));
+    same('a POST answered 308 goes on as a POST with its body', !error && res.status() === 200 && sent[1]?.method === 'POST' && sent[1].o.data?.a === 1, `${error}; ${JSON.stringify(sent[1])}`);
+  }
+  {
+    const { req } = guarded();
+    const { res, error } = await outcome(req.get('/done'));
+    same('a local request with no redirect is sent once', !error && res.status() === 200 && sent.length === 1, `${error}; sent ${sent.length}`);
+  }
+
+  if (good) rmSync(tmp, { recursive: true, force: true });
+  else console.log(`the self-test's files are kept in ${tmp}`);
+  console.log(`SELFTEST: ${good ? 'ok' : 'FAILED'}`);
+  return good ? 0 : 1;
+}
+
+// ---------- main ----------
+
+const CONFIG_EXIT = {
+  where: { none: 3, many: 4, broken: 1 },
+  get: { none: 3, many: 4, broken: 1 },
+  check: { none: 3, many: 4, broken: 1 },
+  health: { none: 5, many: 5, broken: 5 },
+  smoke: { none: 5, many: 5, broken: 5 },
+  login: { none: 5, many: 5, broken: 5 },
+  served: { none: 5, many: 5, broken: 5 },
+  migrate: { none: 5, many: 5, broken: 5 },
+  start: { none: 5, many: 5, broken: 5 },
+};
+
+async function main(argv) {
+  const [cmd, ...rest] = argv;
+  // served takes no flags: its text is what the branch added, and may start with -- (a CSS custom
+  // property), so every word after it is an argument.
+  const plain = cmd === 'served';
+  const flags = plain ? [] : rest.filter((a) => a.startsWith('--'));
+  const args = [];
+  let stateFile = null;
+  let logFile = null;
+  for (let i = 0; i < rest.length; i++) {
+    if (!plain && rest[i] === '--state') { stateFile = rest[++i] || null; continue; }
+    if (!plain && rest[i] === '--log') { logFile = rest[++i] || null; continue; }
+    if (plain || !rest[i].startsWith('--')) args.push(rest[i]);
+  }
+
+  if (cmd === '--selftest') return cmdSelftest();
+  if (cmd === 'browsers') {
+    let b = DEFAULTS.browser;
+    try { const loc = await locate(); b = resolve(loc).browser; } catch { /* no config: the defaults */ }
+    const c = browserCap(merge(DEFAULTS.browser, isPlainObject(b) ? b : {}));
+    console.log(flags.includes('--json') ? json(c) : String(c.cap));
+    return 0;
+  }
+  if (cmd === 'approve') return cmdApprove();
+  if (cmd === 'tidy') {
+    try {
+      return await cmdTidy(args, flags.includes('--dry-run'));
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      console.error(e.message);
+      return { none: 3, many: 4, broken: 1 }[e.kind];
+    }
+  }
+  if (!CONFIG_EXIT[cmd]) { console.error(USAGE); return 64; }
+  if (cmd === 'login' && !stateFile) { console.error('usage: qa-config.mjs login [user] --state <file>'); return 64; }
+  if (cmd === 'served' && args.length < 2) { console.error('usage: qa-config.mjs served <file> <text>'); return 64; }
+  if (cmd === 'migrate' && !/^[0-9a-f]{7,40}$/.test(args[0] || '')) { console.error('usage: qa-config.mjs migrate <base sha> [--dry-run]'); return 64; }
+  if (cmd === 'start' && !logFile) { console.error('usage: qa-config.mjs start --log <file> [--asked]'); return 64; }
+
+  let loc;
+  try {
+    loc = await locate();
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    console.error(e.message);
+    return CONFIG_EXIT[cmd][e.kind];
+  }
+  const cfg = resolve(loc);
+  if (cmd === 'where') return cmdWhere(loc, cfg);
+  if (cmd === 'get') return cmdGet(cfg, args[0]);
+
+  const { errors, warnings } = validate(loc, cfg);
+  if (cmd === 'check') {
+    for (const w of warnings) console.log(`warn: ${w}`);
+    if (errors.length) { for (const e of errors) console.log(e); return 1; }
+    console.log(`valid: ${loc.file}`);
+    return 0;
+  }
+  if (errors.length) {
+    console.error(`the config at ${loc.file} has problems; run the check command to list them. First: ${errors[0]}`);
+    return 5;
+  }
+  if (cmd === 'health' || cmd === 'smoke') {
+    const code = cmd === 'health' ? await cmdHealth(cfg, loc.root) : await cmdSmoke(cfg, loc.root, args[0]);
+    // The ground check's own record (references/stack.md): the heavy-test skill's state.sh accepts a free
+    // `stack:` HOLD only when the newest line here, under 30 minutes old, is a failed check.
+    if (process.env.QA_GROUND_LOG) {
+      try { appendFileSync(process.env.QA_GROUND_LOG, `${new Date().toISOString()} ${cmd} exit ${code}\n`); } catch { /* the check itself stands */ }
+    }
+    return code;
+  }
+  if (cmd === 'login') return cmdLogin(cfg, loc.root, args[0], stateFile);
+  if (cmd === 'served') return cmdServed(cfg, loc.root, args[0], args.slice(1).join(' '));
+  if (cmd === 'migrate') return cmdMigrate(cfg, loc, args[0], flags.includes('--dry-run'));
+  if (cmd === 'start') return cmdStart(cfg, loc.root, logFile, flags.includes('--asked'), loc.source);
+  return 64;
+}
+
+export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX };
+
+const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
+if (isMain) {
+  main(process.argv.slice(2)).then(
+    (code) => { process.exitCode = code; },
+    (e) => { console.error(`qa-config: ${e && e.stack ? e.stack : e}`); process.exitCode = 1; },
+  );
+}

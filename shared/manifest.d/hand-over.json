@@ -1,0 +1,5 @@
+{
+  "_comment": "The one rule for handing a file over to the user (the file card, and the copy line the user runs), and the script that line runs: the skills that deliver a hand-over file, and the ticket's home that hands them over again.",
+  "references/hand-over.md": ["test", "heavy-test", "lite-test", "bugfix-prompt", "bug-video", "pass-video"],
+  "scripts/copy-file.sh": ["test", "heavy-test", "lite-test", "bugfix-prompt", "bug-video", "pass-video"]
+}

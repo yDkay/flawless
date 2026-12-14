@@ -1,0 +1,4 @@
+{
+  "_comment": "The script builder's module mode, which pastes the project's kept page helpers (and a run's lib/ helpers) into clip and replay scripts: the three skills that write those scripts and ship no builder of their own. heavy-test and lite-test get it from run-helpers.json; the loader it reads the library path from is listed in config.json.",
+  "scripts/page-script.mjs": ["bug-video", "pass-video", "bugfix-prompt"]
+}

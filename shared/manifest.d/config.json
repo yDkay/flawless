@@ -1,0 +1,4 @@
+{
+  "_comment": "The project config loader, one copy in every Flawless skill.",
+  "scripts/qa-config.mjs": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test"]
+}

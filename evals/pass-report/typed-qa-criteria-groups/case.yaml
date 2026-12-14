@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pass-report-typed-qa-criteria-groups
+context:
+  scaffold_script: scaffold.sh

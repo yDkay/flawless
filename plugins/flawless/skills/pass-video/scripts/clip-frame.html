@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flawless clip frame</title>
+<!--
+  The frame of a clip. The clip runner (clip-runner.mjs, beside this file) records the page clean, with only
+  the pointer and the click marks on it, and keeps a log of what happened and when: the steps, the checks,
+  the page addresses, the signed-in user, the clicks and typing, and the problems the page reported. This
+  page plays that recording inside a frame drawn from the log, and the runner records this page in turn.
+  Nothing here reads the network: the runner writes the log into the script tag below and names the
+  recording as a file on this machine.
+
+  Two layouts, picked by the runner (window.__FRAME.layout):
+    side   the steps in a list beside the page, the timeline under it (the default)
+    full   the page across the whole width, the current step in a strip above it
+
+  Opened with ?t=<seconds|intro|end> it draws one frozen moment, for a still picture.
+-->
+<style>
+  :root {
+    --bg:#0b0f19; --panel:#111827; --line:#1f2937; --tree:#3b4658; --text:#e5e7eb; --mute:#9ca3af; --accent:#f97316;
+    --red:#dc2626; --green:#16a34a; --orange:#c2410c; --nav:#eab308; --click:#3b82f6; --type:#a855f7;
+    --vw:1280px; --vh:720px; --W:1728px; --H:972px;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font:500 16px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; overflow:hidden; }
+  body { position:relative; width:var(--W); height:var(--H); }
+  .abs { position:absolute; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  .pill { display:inline-flex; align-items:center; gap:8px; padding:4px 12px; border-radius:999px; font-weight:800; font-size:13px; letter-spacing:.06em; white-space:nowrap; }
+  .pill .dot { width:8px; height:8px; border-radius:50%; background:currentColor; }
+  .bug .pill { background:rgba(220,38,38,.16); color:#fca5a5; border:1px solid rgba(220,38,38,.5); }
+  .pass .pill { background:rgba(22,163,74,.16); color:#86efac; border:1px solid rgba(22,163,74,.5); }
+
+  /* The browser window: an address bar, who is signed in, the page size, then the recording. */
+  #win { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; box-shadow:0 12px 40px rgba(0,0,0,.45); }
+  #chrome { height:40px; background:#1a2233; display:flex; align-items:center; gap:10px; padding:0 12px; }
+  #chrome .navs { display:flex; gap:10px; color:#6b7280; font-size:17px; line-height:1; }
+  #url { flex:1; min-width:0; height:26px; border-radius:8px; background:var(--bg); border:1px solid #263043; display:flex; align-items:center; padding:0 12px; font-size:14px; white-space:nowrap; overflow:hidden; transition:border-color .2s, box-shadow .2s; }
+  #url .host { color:#64748b; flex:none; }
+  #url .path { color:#f1f5f9; overflow:hidden; text-overflow:ellipsis; }
+  #url.flash { border-color:var(--nav); box-shadow:0 0 0 2px rgba(234,179,8,.25); }
+  .chip { flex:none; height:26px; display:flex; align-items:center; gap:8px; padding:0 10px; border-radius:8px; background:var(--bg); border:1px solid #263043; font-size:13px; color:#cbd5e1; white-space:nowrap; max-width:300px; overflow:hidden; }
+  .chip span:last-child { overflow:hidden; text-overflow:ellipsis; }
+  .avatar { flex:none; width:18px; height:18px; border-radius:50%; background:var(--accent); color:#111; font-size:11px; font-weight:800; display:grid; place-items:center; }
+  .avatar.out { background:transparent; border:1.5px solid #6b7280; }
+  #view { position:relative; width:var(--vw); height:var(--vh); background:#fff; overflow:hidden; }
+  #vid { display:block; width:100%; height:100%; background:#fff; }
+
+  /* Where the check looked: a box on the page, so the verdict never covers the evidence. It carries no
+     label of its own, which could cover what sits next to the place; the verdict says what it marks. */
+  #focus { position:absolute; display:none; border:3px solid var(--red); border-radius:8px; }
+  #focus.red { box-shadow:0 0 0 4000px rgba(11,15,25,.3); }
+  #focus.green { border-color:var(--green); }
+
+  /* Cards over the page: the title card between the parts of a pass clip, and the app's own answer. */
+  #ovl { position:absolute; inset:0; pointer-events:none; }
+  .ovl-back { position:absolute; inset:0; background:rgba(11,15,25,.55); backdrop-filter:blur(4px); }
+  .ovl-card { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:max-content; max-width:74%; min-width:440px; background:#1e3a5f; color:#fff; padding:26px 36px 28px; border-radius:14px; box-shadow:0 10px 40px rgba(0,0,0,.45); }
+  .ovl-card .k { font-size:15px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; opacity:.75; margin-bottom:8px; }
+  .ovl-card .t { font-size:27px; font-weight:700; line-height:1.25; }
+  .ovl-read { position:absolute; right:22px; top:22px; width:min(560px,46%); max-height:calc(100% - 44px); overflow:hidden; background:#0f172a; color:#e5e7eb; border:2px solid #38bdf8; border-radius:12px; padding:16px 18px 18px; box-shadow:0 10px 32px rgba(0,0,0,.45); }
+  .ovl-read .k { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:#7dd3fc; margin-bottom:6px; }
+  .ovl-read .t { font-size:19px; font-weight:700; color:#fff; margin-bottom:10px; }
+  .ovl-read pre { margin:0; white-space:pre-wrap; word-break:break-word; font:500 14px/1.45 ui-monospace,Menlo,monospace; }
+
+  /* The list of steps (side layout). */
+  #side { display:flex; flex-direction:column; gap:12px; }
+  #side h2 { margin:2px 0 0; font-size:12px; letter-spacing:.12em; color:var(--mute); font-weight:700; }
+  #rows { position:relative; flex:1; min-height:0; overflow:hidden; scroll-behavior:smooth; }
+  .still #rows { scroll-behavior:auto; }
+  #rows.cut { -webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%); mask-image:linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%); }
+  .row, .chead { display:flex; gap:10px; align-items:flex-start; padding:7px 10px; border-radius:10px; color:var(--mute); font-size:16px; }
+  .row .n, .chead .n { flex:none; min-width:24px; height:24px; padding:0 4px; border-radius:12px; border:1.5px solid #374151; display:grid; place-items:center; font-size:12px; font-weight:700; margin-top:-1px; }
+  .row.done { color:#cbd5e1; }
+  .row.done .n { background:#1f2937; border-color:#1f2937; color:#86efac; }
+  .row.now { background:rgba(249,115,22,.12); color:#fff; outline:1px solid rgba(249,115,22,.45); outline-offset:-1px; }
+  .row.now .n { background:var(--accent); border-color:var(--accent); color:#111; }
+  .row.check .n { border-style:dashed; }
+  .row.check.now .n { border-style:solid; }
+  .row.pass { color:#bbf7d0; }
+  .row.pass .n { background:var(--green); border:1.5px solid var(--green); color:#fff; }
+  .row.fail { color:#fecaca; }
+  .row.fail .n { background:var(--red); border:1.5px solid var(--red); color:#fff; }
+  .chap { margin-bottom:2px; }
+  .chead { font-weight:600; }
+  .chap.now > .chead { color:#fff; }
+  .chap.now > .chead .n { background:var(--accent); border-color:var(--accent); color:#111; }
+  .chap.done > .chead { color:#cbd5e1; }
+  .chap.ok > .chead .n { background:var(--green); border-color:var(--green); color:#fff; }
+  .chap.bad > .chead .n { background:var(--red); border-color:var(--red); color:#fff; }
+  .chead.claim .n { border-style:dashed; }
+  .chap.now > .chead.claim .n, .chap.ok > .chead.claim .n, .chap.bad > .chead.claim .n { border-style:solid; }
+  /* The steps under a part or a check hang from its dot: a line down from the dot, a branch to each step. */
+  .cbody { display:none; margin:0 0 6px 21px; padding-left:20px; }
+  .chap.open > .cbody { display:block; }
+  .chap.open > .chead { position:relative; }
+  .chap.open > .chead::after { content:''; position:absolute; left:21px; top:33px; bottom:0; width:2px; background:var(--tree); }
+  .cbody:empty { margin-bottom:0; }
+  .chap.open > .chead:has(+ .cbody:empty)::after { display:none; }
+  .cbody .row { position:relative; font-size:15px; padding:5px 10px; }
+  .cbody .row::before { content:''; position:absolute; left:-20px; top:0; bottom:0; width:2px; background:var(--tree); }
+  .cbody .row:last-child::before { bottom:auto; height:8px; }
+  .cbody .row::after { content:''; position:absolute; left:-20px; top:6px; width:25px; height:10px; border-left:2px solid var(--tree); border-bottom:2px solid var(--tree); border-bottom-left-radius:9px; box-sizing:border-box; }
+  #probs { display:none; border:1px solid rgba(220,38,38,.35); background:rgba(220,38,38,.08); border-radius:10px; padding:8px 12px 9px; }
+  #probs.on { display:block; }
+  #probs h3 { margin:0 0 4px; font-size:12px; letter-spacing:.12em; color:#fca5a5; font-weight:700; }
+  #probs div { font-size:13px; color:#fecaca; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #verdict { border-radius:12px; padding:14px 16px 15px; background:var(--line); color:#cbd5e1; }
+  #verdict:empty { display:none; }
+  #verdict .k { font-size:12px; letter-spacing:.12em; font-weight:700; color:var(--mute); margin-bottom:4px; }
+  #verdict .h { font-size:21px; font-weight:800; color:#fff; margin-bottom:6px; }
+  #verdict p { margin:4px 0 0; font-size:15.5px; overflow-wrap:anywhere; }
+  #verdict p.hint { margin-top:10px; font-size:13px; opacity:.85; }
+  #verdict.red { background:var(--red); color:#fff; }
+  #verdict.green { background:var(--green); color:#fff; }
+  #verdict.orange { background:var(--orange); color:#fff; }
+
+  /* The timeline: the steps as numbered parts, a dot per action, a mark per console or network error. */
+  #tl { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:11px 18px 10px; }
+  .tlhead { display:flex; justify-content:space-between; align-items:center; height:20px; margin-bottom:8px; font-size:13px; color:var(--mute); }
+  #time { color:var(--text); }
+  .legend { display:flex; gap:16px; font-size:12px; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
+  .legend i.sq { border-radius:2px; transform:rotate(45deg); }
+  .tlrow { display:flex; align-items:center; gap:12px; }
+  .tlrow + .tlrow { margin-top:6px; }
+  .tlrow .lab { flex:none; width:64px; text-align:right; font-size:12px; color:var(--mute); }
+  #track, .lane { position:relative; flex:1; }
+  #track { height:24px; border-radius:6px; background:var(--bg); border:1px solid var(--line); }
+  .lane { height:18px; }
+  .seg { position:absolute; top:0; bottom:0; border-right:2px solid var(--bg); background:#1f2937; font-size:11px; font-weight:700; color:#6b7280; display:flex; align-items:center; padding-left:6px; overflow:hidden; white-space:nowrap; }
+  .seg:first-child { border-radius:5px 0 0 5px; }
+  .seg.past { background:#374151; color:#e5e7eb; }
+  .seg.intro { background:#0f1522; }
+  .seg.chk.past { background:#4b5563; }
+  .seg.res { border-right:0; border-radius:0 5px 5px 0; }
+  .seg.res.past.red { background:var(--red); color:#fff; }
+  .seg.res.past.green { background:var(--green); color:#fff; }
+  .seg.res.past.orange { background:var(--orange); color:#fff; }
+  .mark { position:absolute; top:4px; width:10px; height:10px; border-radius:50%; margin-left:-5px; opacity:.35; }
+  .mark.past { opacity:1; }
+  .mark.nav { background:var(--nav); } .mark.click { background:var(--click); } .mark.type { background:var(--type); } .mark.ok { background:var(--green); } .mark.nok { background:var(--red); }
+  .mark.bad { background:var(--red); border-radius:2px; transform:rotate(45deg); }
+  #head { position:absolute; top:-4px; width:2px; margin-left:-1px; background:var(--accent); border-radius:1px; z-index:2; }
+
+  /* The strip above the page (full layout): the current step, then the verdict. */
+  #cap { display:none; align-items:center; gap:16px; padding:0 18px; background:var(--panel); }
+  #cap .count { flex:none; color:var(--accent); font-weight:800; font-size:19px; white-space:nowrap; }
+  #cap .main { flex:1; min-width:0; }
+  #cap .l1 { font-size:19px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #cap .l2 { font-size:13px; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px; }
+  #cap .l2 b { color:#fca5a5; font-weight:600; }
+  #cap.red { background:var(--red); } #cap.green { background:var(--green); } #cap.orange { background:var(--orange); }
+  #cap.red .count, #cap.green .count, #cap.orange .count { color:#fff; }
+  #cap.red .l2, #cap.green .l2, #cap.orange .l2 { color:#fff; opacity:.92; }
+  #cap.verdict .l1, #cap.verdict .l2 { font-size:16px; font-weight:500; opacity:1; margin-top:1px; }
+
+  /* The title card, the clip's first frame. */
+  #intro { position:absolute; inset:0; z-index:9; background:var(--bg); display:grid; place-items:center; transition:opacity .35s; }
+  #intro.gone { opacity:0; }
+  #intro .box { width:72%; }
+  #intro h1 { font-size:44px; line-height:1.15; margin:18px 0 16px; font-weight:800; }
+  #intro .meta { color:var(--mute); font-size:18px; }
+  #intro ol { display:none; margin:22px 0 0; padding-left:28px; color:#cbd5e1; font-size:19px; line-height:1.5; }
+
+  /* ---------- side: the steps beside the page ---------- */
+  .side #top { left:16px; right:16px; top:0; height:56px; display:flex; align-items:center; gap:14px; }
+  .side #top .title { flex:1; min-width:0; font-size:20px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .side #top .meta { flex:none; color:var(--mute); font-size:13px; }
+  .side #win { left:16px; top:56px; }
+  .side #side { left:calc(var(--vw) + 34px); right:16px; top:56px; height:calc(var(--vh) + 42px); }
+  .side #tl { left:16px; right:16px; top:calc(var(--vh) + 110px); bottom:12px; }
+
+  /* ---------- full: the page across the whole width ---------- */
+  .full #top, .full #side { display:none; }
+  .full #cap { display:flex; left:0; top:0; width:100%; height:72px; }
+  .full #win { left:calc((var(--W) - var(--vw)) / 2); top:72px; border:0; border-radius:0; box-shadow:none; }
+  .full #chrome { height:44px; }
+  .full #tl { left:0; right:0; top:calc(var(--vh) + 116px); bottom:0; border:0; border-radius:0; padding:6px 18px 5px; }
+  .full .tlhead { height:16px; margin-bottom:4px; font-size:12px; }
+  .full #track { height:18px; }
+  .full .lane { height:14px; }
+  .full .tlrow + .tlrow { margin-top:3px; }
+  .full .mark { top:2px; }
+  .full #intro h1 { font-size:36px; }
+  .full #intro ol { display:block; }
+</style>
+</head>
+<body>
+  <div id="top" class="abs"><span class="pill"><span class="dot"></span><span id="t-pill"></span></span><div class="title" id="t-title"></div><div class="meta mono" id="t-meta"></div></div>
+  <div id="cap" class="abs"><span class="count" id="c-count"></span><div class="main"><div class="l1" id="c-l1"></div><div class="l2" id="c-l2"></div></div></div>
+  <div id="win" class="abs">
+    <div id="chrome">
+      <div class="navs"><span>&#8592;</span><span>&#8594;</span><span>&#8635;</span></div>
+      <div id="url" class="mono"><span class="host" id="u-host"></span><span class="path" id="u-path"></span></div>
+      <div class="chip" id="u-chip"><span class="avatar" id="u-av"></span><span id="u-user"></span></div>
+      <div class="chip mono" id="u-size"></div>
+    </div>
+    <div id="view"><video id="vid" muted playsinline preload="auto"></video><div id="focus"></div><div id="ovl"></div></div>
+  </div>
+  <div id="side" class="abs"><h2 id="s-head"></h2><div id="rows"></div><div id="probs"></div><div id="verdict"></div></div>
+  <div id="tl" class="abs">
+    <div class="tlhead"><span id="time" class="mono"></span><span class="legend" id="legend"></span></div>
+    <div class="tlrow"><span class="lab" id="lab-track"></span><div id="track"></div></div>
+    <div class="tlrow"><span class="lab">Actions</span><div class="lane" id="lane-a"></div></div>
+    <div class="tlrow" id="row-p"><span class="lab">Errors</span><div class="lane" id="lane-p"></div></div>
+  </div>
+  <div id="intro"><div class="box"><span class="pill"><span class="dot"></span><span id="i-pill"></span></span><h1 id="i-title"></h1><div class="meta" id="i-meta"></div><ol id="i-list"></ol></div></div>
+<script>/*__CLIP_DATA__*/</script>
+<script>
+(() => {
+  const D = window.__CLIP, F = window.__FRAME;
+  const $ = (id) => document.getElementById(id);
+  const fail = (m) => { if (!window.__error) window.__error = String((m && m.message) || m); };
+  window.addEventListener('error', (e) => fail(e.message));
+  if (!D || !F) { fail('the frame page was opened without a clip log'); return; }
+
+  const still = new URLSearchParams(location.search).get('t');
+  const v = $('vid');
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmt = (s) => { const n = Math.max(0, s); return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`; };
+  const css = document.documentElement.style;
+  css.setProperty('--vw', `${D.size.width}px`); css.setProperty('--vh', `${D.size.height}px`);
+  css.setProperty('--W', `${F.width}px`); css.setProperty('--H', `${F.height}px`);
+  document.body.classList.add(F.layout, D.kind);
+  if (still !== null) document.body.classList.add('still');
+
+  // Times. The log counts milliseconds from the start of the recording; the clip adds the title card
+  // before it and holds the last frame after it, so a clip time (seconds) is what a player shows.
+  const intro = F.introMs / 1000, hold = F.holdMs / 1000, off = F.offsetMs / 1000;
+  let dur = D.ms / 1000;
+  // Where the recording stops playing: the moment the clip's last check was judged (playEnd, in seconds
+  // of the recording). What the script did after it, such as putting records back, is not the clip's.
+  let playEnd = dur;
+  let total = intro + dur + hold;
+  const clipTime = (ms) => intro + Math.min(playEnd, Math.max(0, ms / 1000 + off));
+  const pct = (sec) => `${(Math.min(total, Math.max(0, sec)) / total) * 100}%`;
+
+  const rows = D.rows || [];
+  const chapters = rows.filter((r) => r.type === 'chapter');
+  const steps = rows.filter((r) => r.type === 'step');
+  const checks = rows.filter((r) => r.type === 'check');
+  const bug = D.kind === 'bug';
+  const bugCheck = bug ? checks[0] || null : null;
+  const failed = checks.find((c) => c.ok === false) || null;
+  const judged = (c) => !!c && c.done !== null && c.done !== undefined;
+  const holdOf = (c) => c.hold ?? 1800;
+  const settled = ['VERIFIED', 'REPRODUCED', 'NOT_REPRODUCED'].includes(D.status);
+  const lastCheck = checks[checks.length - 1];
+  // When the verdict shows (verdictMs), and when the story ends (stopMs), in the log's time. A bug clip's
+  // check, or a pass clip's failed one, is the verdict, and the page it judged is held from a moment
+  // after it. A verified pass clip shows its last tick first. A run that stopped on an error ends there.
+  const verdictMs = judged(bugCheck) ? bugCheck.done : judged(failed) ? failed.done
+    : settled && judged(lastCheck) ? lastCheck.done + Math.max(0, holdOf(lastCheck) - 100) : D.end;
+  const stopMs = Math.min(D.ms, verdictMs + (judged(bugCheck) || judged(failed) ? 200 : 0));
+  const passedAll = checks.filter((c) => c.ok === true).length;
+  const [tone, headline, lines] = {
+    REPRODUCED: ['red', 'BUG REPRODUCED', [['Expected', D.expected], ['Actual', D.actual]]],
+    NOT_REPRODUCED: ['green', 'NOT REPRODUCED', [['Expected', D.expected], ['Actual', 'as expected']]],
+    VERIFIED: ['green', 'VERIFIED', [['', `${passedAll} check${passedAll === 1 ? '' : 's'} passed`]]],
+    FAILED: ['red', 'NOT AS EXPECTED', [['Got', D.detail]]],
+    SCRIPT_ERROR: ['orange', 'SCRIPT ERROR', [['Error', D.detail]]],
+    NOT_RUN: ['orange', 'NOT RUN', [['Error', D.detail]]],
+  }[D.status] || ['orange', String(D.status), [['', D.detail]]];
+
+  // ---- what never changes
+  const where = D.branch ? `${D.branch}${D.sha ? ` @ ${D.sha}` : ''}` : (D.sha || '');
+  const meta = [D.ticket, D.file, where].filter(Boolean).join(' · ');
+  const label = bug ? 'BUG' : 'PASS';
+  $('t-pill').textContent = label;
+  $('t-title').textContent = D.title;
+  $('t-meta').textContent = meta;
+  $('u-size').textContent = `${D.size.width} × ${D.size.height}`;
+  $('i-pill').textContent = D.ticket ? `${label} · ${D.ticket}` : label;
+  $('i-title').textContent = D.title;
+  $('lab-track').textContent = chapters.length ? 'Parts' : 'Steps';
+  const users = D.users || [];
+  // What the browser reported while the clip recorded: console errors, page errors, requests that failed
+  // or came back 400 or higher. Named for what they are: on a clip of a refusal, a 422 is the claim.
+  const errors = D.problems || [];
+  if (!users.length) $('u-chip').style.display = 'none';
+  const nameOf = (u) => (u === false || u === null || u === undefined ? 'signed out' : String(u));
+
+  // ---- the list beside the page: the steps as they ran, under their part when the clip has parts
+  const shown = bug ? rows.filter((r) => r.type !== 'check') : rows;
+  const els = new Map();
+  const chapEls = [];
+  const chapOf = new Map();
+  const local = (no) => String(no).split('.').pop();
+  // A pass clip without parts that checks more than one thing lists its checks, each with the steps that
+  // led to it under it, the way a part lists its steps: a step is what the clip did, a check is what it
+  // claims, and in one flat list the two read as the same kind of row. A step after the last check
+  // stays a row of its own.
+  const claims = [];
+  if (!bug && !chapters.length && checks.length > 1) {
+    let first = 0;
+    rows.forEach((r, i) => {
+      if (r.type !== 'check') return;
+      claims.push({ check: r, first, last: i, el: null });
+      first = i + 1;
+    });
+  }
+  const claimOf = new Map(claims.map((g) => [g.check, g]));
+  $('s-head').textContent = !bug && (chapters.length || claims.length) ? 'WHAT IS CHECKED' : 'STEPS';
+  {
+    const box = $('rows');
+    let body = box;
+    let chapIndex = -1;
+    let claim = 0;
+    shown.forEach((r, i) => {
+      if (r.type === 'chapter') {
+        chapIndex += 1;
+        const chap = document.createElement('div');
+        chap.className = 'chap';
+        chap.innerHTML = `<div class="chead"><span class="n">${esc(r.no)}</span><span>${esc(r.title)}</span></div><div class="cbody"></div>`;
+        box.appendChild(chap);
+        chapEls.push(chap);
+        els.set(r, chap.firstChild);
+        body = chap.lastChild;
+        return;
+      }
+      if (claims.length && claim < claims.length && i === claims[claim].first) {
+        const chap = document.createElement('div');
+        chap.className = 'chap';
+        chap.innerHTML = `<div class="chead claim"><span class="n"></span><span>${esc(claims[claim].check.label)}</span></div><div class="cbody"></div>`;
+        box.appendChild(chap);
+        claims[claim].el = chap;
+        els.set(claims[claim].check, chap.firstChild);
+        body = chap.lastChild;
+      }
+      if (claimOf.has(r)) { claim += 1; body = box; return; }
+      const el = document.createElement('div');
+      el.className = `row ${r.type}`;
+      el.innerHTML = `<span class="n"></span><span>${esc(r.label)}</span>`;
+      body.appendChild(el);
+      els.set(r, el);
+      chapOf.set(r, chapIndex);
+    });
+  }
+  const checksIn = (k) => checks.filter((c) => chapOf.get(c) === k);
+
+  // ---- the timeline
+  function build() {
+    if (isFinite(v.duration) && v.duration > 0) dur = v.duration;
+    playEnd = Math.min(dur, Math.max(0.1, stopMs / 1000 + off));
+    total = intro + playEnd + hold;
+    const whoFirst = users.length ? (users[0].user === false ? 'signed out' : `signed in as ${nameOf(users[0].user)}`) : '';
+    const size = chapters.length ? `${chapters.length} part${chapters.length === 1 ? '' : 's'}` : `${steps.length} step${steps.length === 1 ? '' : 's'}`;
+    $('i-meta').textContent = [where, whoFirst, size, fmt(total)].filter(Boolean).join(' · ');
+    $('i-list').innerHTML = (chapters.length ? chapters.map((c) => c.title) : steps.map((s) => s.label)).map((t) => `<li>${esc(t)}</li>`).join('');
+
+    const units = chapters.length ? chapters : steps;
+    const verdictAt = clipTime(verdictMs);
+    const stop = bugCheck ? clipTime(bugCheck.t) : verdictAt;
+    const segs = [{ a: 0, b: intro, text: '', cls: 'intro' }];
+    units.forEach((u, i) => {
+      const a = clipTime(u.t);
+      const b = i + 1 < units.length ? clipTime(units[i + 1].t) : stop;
+      if (b > a) segs.push({ a, b, text: chapters.length ? String(u.no) : local(u.no), cls: '' });
+    });
+    if (bugCheck && verdictAt > stop) segs.push({ a: stop, b: verdictAt, text: 'Check', cls: 'chk' });
+    segs.push({ a: verdictAt, b: total, text: 'Result', cls: `res ${tone}` });
+    $('track').innerHTML = segs.map((s) => `<div class="seg ${s.cls}" data-t="${s.a}" style="left:${pct(s.a)};width:calc(${pct(s.b)} - ${pct(s.a)})">${esc(s.text)}</div>`).join('') + '<div id="head"></div>';
+    for (const el of document.querySelectorAll('.seg')) if (el.clientWidth < 8 + 7 * el.textContent.length) el.textContent = '';
+
+    const a = [];
+    const p = [];
+    for (const n of D.navs || []) a.push([n.t, 'nav']);
+    for (const x of D.actions || []) a.push([x.t, x.kind === 'type' ? 'type' : 'click']);
+    for (const c of checks) if (judged(c)) a.push([c.done, c.ok ? 'ok' : 'nok']);
+    for (const x of errors) p.push([x.t, 'bad']);
+    for (const list of [a, p]) for (let i = list.length - 1; i >= 0; i -= 1) if (list[i][0] > stopMs) list.splice(i, 1);
+    const marks = (list) => list.map(([t, cls]) => `<span class="mark ${cls}" data-t="${clipTime(t)}" style="left:${pct(clipTime(t))}"></span>`).join('');
+    $('lane-a').innerHTML = marks(a);
+    $('lane-p').innerHTML = marks(p);
+    if (!p.length) $('row-p').style.display = 'none';
+    const legend = [['var(--nav)', 'Open a page', ''], ['var(--click)', 'Click', ''], ['var(--type)', 'Type', ''], ['var(--green)', 'Check', '']];
+    if (a.some(([, cls]) => cls === 'nok')) legend.push(['var(--red)', 'Check failed', '']);
+    if (p.length) legend.push(['var(--red)', 'Error', 'sq']);
+    $('legend').innerHTML = legend.map(([c, t, k]) => `<span><i class="${k}" style="background:${c}"></i>${t}</span>`).join('');
+    // The playhead runs from the steps down through the last lane that shows.
+    const lowest = (p.length ? $('lane-p') : $('lane-a')).getBoundingClientRect().bottom;
+    $('head').style.height = `${lowest - $('track').getBoundingClientRect().top + 8}px`;
+  }
+
+  // A long line shrinks a little before it is cut with an ellipsis.
+  const fit = (el, max, min) => {
+    el.style.fontSize = '';
+    for (let size = max; el.scrollWidth > el.clientWidth && size > min; size -= 1) el.style.fontSize = `${size - 1}px`;
+  };
+  const put = (el, html, key) => { if (el.dataset.k === key) return false; el.dataset.k = key; el.innerHTML = html; return true; };
+  // Written only when they change, so a frame where nothing moved costs no layout.
+  const cls = (el, name) => { if (el.className !== name) el.className = name; };
+  const txt = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
+  // ---- one moment of the clip. T is the clip time in seconds; `after` is the hold after the recording,
+  // when everything the log holds has happened.
+  let lastUrl = null;
+  let lastRow = null;
+  function update(T, after = false) {
+    const ms = after ? stopMs : Math.min(stopMs, (T - intro - off) * 1000);
+    const final = after || ms >= verdictMs;
+    const done = final && settled;
+    let cur = null;
+    for (const r of rows) if (r.t <= ms) cur = r;
+    let curChap = -1;
+    chapters.forEach((c, i) => { if (c.t <= ms) curChap = i; });
+    const reached = (c) => judged(c) && ms >= c.done;
+
+    // the list
+    for (const r of shown) {
+      const el = els.get(r);
+      if (r.type === 'chapter' || claimOf.has(r)) continue;
+      const n = el.firstChild;
+      if (r.type === 'check') {
+        const state = reached(r) ? (r.ok ? 'pass' : 'fail') : r.t <= ms ? 'now' : '';
+        cls(el, `row check ${state}`);
+        txt(n, state === 'pass' ? '✓' : state === 'fail' ? '✗' : '');
+      } else {
+        const before = r.t <= ms && r !== cur;
+        const state = done || before ? 'done' : r === cur ? 'now' : '';
+        cls(el, `row step ${state}`);
+        txt(n, state === 'done' ? '✓' : local(r.no));
+      }
+    }
+    chapEls.forEach((el, k) => {
+      const mine = checksIn(k);
+      const bad = mine.some((c) => reached(c) && c.ok === false);
+      const over = done || k < curChap;
+      const ok = over && mine.length > 0 && mine.every((c) => reached(c) && c.ok);
+      const open = k === curChap && !done;
+      cls(el, `chap${over ? ' done' : k === curChap ? ' now' : ''}${ok ? ' ok' : ''}${bad ? ' bad' : ''}${open ? ' open' : ''}`);
+      txt(el.firstChild.firstChild, bad ? '✗' : ok ? '✓' : String(chapters[k].no));
+    });
+    // A check that heads its steps: open while its steps run and while its tick holds, then folded.
+    const at = rows.indexOf(cur);
+    for (const g of claims) {
+      const hit = reached(g.check);
+      const mine = at >= g.first && at <= g.last;
+      const state = done || at > g.last ? ' done' : mine ? ' now' : '';
+      cls(g.el, `chap${state}${hit && g.check.ok ? ' ok' : ''}${hit && g.check.ok === false ? ' bad' : ''}${mine && !done ? ' open' : ''}`);
+      txt(g.el.firstChild.firstChild, !hit ? '' : g.check.ok ? '✓' : '✗');
+    }
+
+    // the address, and who is signed in
+    const navs = D.navs || [];
+    let url = navs.length ? navs[0].url : '';
+    for (const n of navs) if (n.t <= ms) url = n.url;
+    if (url !== lastUrl) {
+      // Shown as the runner wrote it: a value it masked is not encoded again.
+      let host = '';
+      let path = url;
+      const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i.exec(url);
+      if (m && m[1].toLowerCase() === 'file') path = `…/${m[3].split(/[?#]/)[0].split('/').filter(Boolean).slice(-2).join('/')}`;
+      else if (m) { host = m[2]; path = m[3] || '/'; }
+      $('u-host').textContent = host;
+      $('u-path').textContent = path;
+      if (lastUrl !== null && still === null) { $('url').classList.add('flash'); setTimeout(() => $('url').classList.remove('flash'), 700); }
+      lastUrl = url;
+    }
+    if (users.length) {
+      let who = users[0].user;
+      for (const u of users) if (u.t <= ms) who = u.user;
+      const name = nameOf(who);
+      if (put($('u-user'), esc(name), name)) {
+        $('u-av').textContent = who === false || who === null ? '' : name.slice(0, 1).toUpperCase();
+        $('u-av').className = `avatar${who === false || who === null ? ' out' : ''}`;
+      }
+    }
+
+    // the console and network errors so far
+    const seen = errors.filter((x) => x.t <= ms);
+    const last = seen.slice(-3);
+    cls($('probs'), seen.length ? 'on' : '');
+    put($('probs'), `<h3>CONSOLE AND NETWORK ERRORS${seen.length > 3 ? ` (${seen.length})` : ''}</h3>${last.map((x) => `<div class="mono">${esc(x.text)}</div>`).join('')}`, String(seen.length));
+
+    // the verdict, beside the page
+    const panel = $('verdict');
+    if (final) {
+      cls(panel, tone);
+      const marked = (bugCheck && bugCheck.box) || (failed && failed.box);
+      put(panel, `<div class="h">${esc(headline)}</div>${lines.map(([k, t]) => `<p>${k ? `<b>${k}:</b> ` : ''}${esc(t)}</p>`).join('')}${marked ? '<p class="hint">The box on the page marks where the check looked.</p>' : ''}`, 'final');
+    } else if (bug) {
+      cls(panel, '');
+      const checking = bugCheck && bugCheck.t <= ms;
+      put(panel, bugCheck ? `<div class="k">${checking ? 'CHECKING' : 'THE CHECK'}</div><p>${esc(bugCheck.label)}</p>` : '', `bug${checking ? 1 : 0}`);
+    } else {
+      cls(panel, '');
+      const held = checks.filter((c) => reached(c) && c.ok).length;
+      put(panel, checks.length ? `<div class="k">CHECKS</div><p>${held} of ${checks.length} passed</p>` : '', `pass${held}`);
+    }
+
+    // the strip above the page
+    const capEl = $('cap');
+    let count = '';
+    let l1 = '';
+    let l2 = `${esc(meta)}${seen.length ? ` &nbsp; <b>&#9888; ${esc(seen[seen.length - 1].text)}</b>` : ''}`;
+    let capTone = '';
+    if (final) {
+      capTone = `${tone} verdict`;
+      count = headline;
+      l1 = `${lines[0][0] ? `<b>${lines[0][0]}:</b> ` : ''}${esc(lines[0][1])}`;
+      l2 = lines[1] ? `<b style="color:inherit">${lines[1][0]}:</b> ${esc(lines[1][1])}` : D.status === 'VERIFIED' ? esc(checks.map((c) => c.label).join(' · ')) : '';
+    } else if (cur) {
+      const part = curChap >= 0 ? `${chapters[curChap].no} of ${chapters[curChap].total || chapters.length}` : '';
+      if (cur.type === 'chapter') { count = part; l1 = esc(cur.title); }
+      else if (cur.type === 'check') {
+        const ok = reached(cur) && cur.ok;
+        if (ok && ms < cur.done + holdOf(cur)) capTone = 'green';
+        count = ok ? '✓' : 'Check';
+        l1 = esc(cur.label);
+      } else {
+        count = part || `Step ${local(cur.no)} of ${steps.length}`;
+        l1 = part ? `Step ${esc(cur.no)}: ${esc(cur.label)}` : esc(cur.label);
+      }
+    }
+    cls(capEl, `abs ${capTone}`);
+    put($('c-count'), esc(count), count);
+    if (put($('c-l1'), l1, l1) && F.layout === 'full') fit($('c-l1'), final ? 16 : 19, 13);
+    put($('c-l2'), l2, l2);
+
+    // the box where the check looked
+    let box = null;
+    let boxTone = '';
+    if (bug) {
+      if (bugCheck && bugCheck.box && reached(bugCheck)) { box = bugCheck.box; boxTone = bugCheck.ok ? 'green' : 'red'; }
+    } else {
+      for (const c of checks) {
+        if (!c.box || !reached(c)) continue;
+        if (c.ok === false) { box = c.box; boxTone = 'red'; }
+        else if (ms < c.done + holdOf(c)) { box = c.box; boxTone = 'green'; }
+      }
+    }
+    const f = $('focus');
+    if (box) {
+      const k = $('view').clientWidth / D.size.width;
+      const h = Math.max(box.h, 22);
+      const x = Math.max(2, box.x * k - 8);
+      const y = Math.max(2, (box.y - (h - box.h) / 2) * k - 6);
+      const w = Math.min($('view').clientWidth - x - 2, box.w * k + 16);
+      const hh = Math.min($('view').clientHeight - y - 2, h * k + 12);
+      Object.assign(f.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${hh}px` });
+      cls(f, boxTone);
+    } else f.style.display = 'none';
+
+    // cards over the page
+    const live = (D.overlays || []).filter((o) => o.t <= ms && ms < o.t + o.ms);
+    put($('ovl'), live.map((o) => (o.type === 'chapter'
+      ? `<div class="ovl-back"></div><div class="ovl-card"><div class="k">${o.total ? `${o.no} of ${o.total}` : `Part ${o.no}`}</div><div class="t">${esc(o.title)}</div></div>`
+      : `<div class="ovl-read"><div class="k">${esc(o.kicker)}</div><div class="t">${esc(o.title)}</div><pre>${esc(o.text)}</pre></div>`)).join(''), live.map((o) => o.t).join(','));
+
+    {
+      // The list keeps the current row in view (a bug clip's check is not a row, so the last step stands
+      // in). Done after the boxes under the list are drawn, since they take room from it.
+      const box = $('rows');
+      const el = (cur && els.get(cur)) || (cur ? els.get(shown[shown.length - 1]) : null);
+      const key = `${rows.indexOf(cur)}|${box.clientHeight}|${box.scrollHeight}`;
+      if (key !== lastRow) {
+        lastRow = key;
+        if (el) box.scrollTop = Math.max(0, el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2);
+        box.classList.toggle('cut', box.scrollHeight > box.clientHeight + 1);
+      }
+    }
+
+    // the timeline
+    for (const el of document.querySelectorAll('.seg, .mark')) el.classList.toggle('past', Number(el.dataset.t) <= T);
+    const head = $('head');
+    if (head) head.style.left = pct(T);
+    txt($('time'), `${fmt(T)} / ${fmt(total)}`);
+  }
+
+  // ---- playing: the title card, the recording, then the last frame held under the verdict
+  let phase = 'intro';
+  let phaseStart = 0;
+  let moved = 0;
+  let movedAt = 0;
+  function frame(now) {
+    if (window.__error) return;
+    if (phase === 'intro') {
+      const el = (now - phaseStart) / 1000;
+      update(Math.min(el, intro));
+      if (el >= intro) {
+        phase = 'video';
+        movedAt = now;
+        $('intro').classList.add('gone');
+        v.play().catch(fail);
+      }
+    } else if (phase === 'video') {
+      update(intro + v.currentTime);
+      if (v.currentTime !== moved) { moved = v.currentTime; movedAt = now; }
+      if (v.ended || v.currentTime >= playEnd - 0.02) { v.pause(); phase = 'hold'; phaseStart = now; }
+      else if (now - movedAt > 10000) { fail(`the recording stopped playing at ${v.currentTime.toFixed(1)} s`); return; }
+    } else {
+      const el = (now - phaseStart) / 1000;
+      update(intro + playEnd + Math.min(el, hold), true);
+      if (el >= hold) { window.__done = true; return; }
+    }
+    requestAnimationFrame(frame);
+  }
+  window.__start = () => { phaseStart = performance.now(); requestAnimationFrame(frame); };
+
+  v.addEventListener('error', () => fail(`the recording does not play: ${(v.error && v.error.message) || 'unknown error'}`));
+  v.addEventListener('loadedmetadata', async () => {
+    build();
+    if (still === null) { update(0); window.__ready = true; return; }
+    // One frozen moment: the title card, the end, or a clip time in seconds.
+    const T = still === 'intro' ? 0 : still === 'end' ? total : Math.min(total, Math.max(0, Number(still) || 0));
+    if (still !== 'intro') $('intro').style.display = 'none';
+    const at = Math.min(Math.max(0, playEnd - 0.05), Math.max(0, T - intro));
+    if (at > 0) { v.currentTime = at; await new Promise((r) => v.addEventListener('seeked', r, { once: true })); }
+    update(T, T >= intro + playEnd);
+    window.__ready = true;
+  }, { once: true });
+  v.src = F.raw;
+  v.load();
+})();
+</script>
+</body>
+</html>

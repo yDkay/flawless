@@ -1,0 +1,63 @@
+{
+  "_comment": "Setup's warm-up: the starter page helpers it fits to a new project and keeps, and the scripts that fit, check and keep them and map the screens (kept-helpers.mjs warmup, which needs page-script.mjs beside it and builds a browser folder from pw-wrapper.sh and local-guard.cjs).",
+  "scripts/kept-helpers.mjs": [
+    "setup"
+  ],
+  "scripts/page-script.mjs": [
+    "setup"
+  ],
+  "scripts/pw-wrapper.sh": [
+    "setup"
+  ],
+  "scripts/local-guard.cjs": [
+    "setup"
+  ],
+  "starter-helpers/byTestId.js": [
+    "setup"
+  ],
+  "starter-helpers/closeDialogs.js": [
+    "setup"
+  ],
+  "starter-helpers/dialogNamed.js": [
+    "setup"
+  ],
+  "starter-helpers/dialogsSeen.js": [
+    "setup"
+  ],
+  "starter-helpers/holdRequests.js": [
+    "setup"
+  ],
+  "starter-helpers/linesWith.js": [
+    "setup"
+  ],
+  "starter-helpers/listOptions.js": [
+    "setup"
+  ],
+  "starter-helpers/noticesSeen.js": [
+    "setup"
+  ],
+  "starter-helpers/openDialogs.js": [
+    "setup"
+  ],
+  "starter-helpers/shotOf.js": [
+    "setup"
+  ],
+  "starter-helpers/stubDialogs.js": [
+    "setup"
+  ],
+  "starter-helpers/tabNames.js": [
+    "setup"
+  ],
+  "starter-helpers/tableRows.js": [
+    "setup"
+  ],
+  "starter-helpers/watchNotices.js": [
+    "setup"
+  ],
+  "starter-helpers/watchPageErrors.js": [
+    "setup"
+  ],
+  "starter-helpers/watchRequests.js": [
+    "setup"
+  ]
+}

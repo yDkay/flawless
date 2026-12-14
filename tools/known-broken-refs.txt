@@ -1,0 +1,3 @@
+# Numbered pointers between instruction files that do not land on a heading, known and left for a person to
+# decide. tools/check-refs.mjs passes on each line here and fails on any other such pointer, and on a line
+# here that no longer matches one. One per line, tab-separated: <source file>:<line>, <file> <number>, reason.

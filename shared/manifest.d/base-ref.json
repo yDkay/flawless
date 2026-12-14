@@ -1,0 +1,4 @@
+{
+  "_comment": "The one rule for the ref a run compares against: the remote base branch, else the remote's default, else the local base branch with a stale note.",
+  "scripts/base-ref.sh": ["heavy-test", "lite-test", "bugfix-prompt", "test", "bug-report", "bug-video", "pass-video"]
+}

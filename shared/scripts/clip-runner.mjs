@@ -1,0 +1,1263 @@
+#!/usr/bin/env node
+// The clip runner: records one QA clip from a clip script, for the bug-video and pass-video skills.
+//
+// A clip script is an ES module whose default export describes the clip (bug-video's and pass-video's
+// references/clip-runner.md has the full shape). The runner reads every project fact through the config loader next to it (qa-config.mjs):
+// the app's local URL, the Playwright install, and a signed-in browser state for each test user, so no
+// script and no line of this file holds a project's sign-in. It records the page clean with Playwright's
+// screencast (only the pointer and the click marks on it), judges the steps with the script's checks, and
+// keeps a log of what happened and when. Then it draws the clip's frame from that log (clip-frame.html,
+// beside this file: the address bar, the signed-in user, the steps, the timeline, the verdict), records the
+// framed clip, converts it to mp4 with ffmpeg, and prints where everything landed. The clean recording and
+// its log stay beside the clip, so --remake draws the same take again in the other layout without opening
+// the app. With --replay it signs in, runs the same steps and checks with no screencast, frame, ffmpeg or
+// pacing, and prints the verdict, usually in seconds.
+//
+//   node clip-runner.mjs <script.mjs> [flags]     record one clip (run it from inside the checkout under test)
+//   node clip-runner.mjs <script.mjs> --replay    replay it: the verdict only, no video
+//   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif]
+//                                                 draw a recorded clip again from its kept recording
+//   node clip-runner.mjs --check [--replay]       check that everything a clip (or a replay) needs is in place
+//   node clip-runner.mjs --selftest [bug|pass|guards] [--replay]
+//                                                 record (or replay) the bundled demo page; needs no app and no
+//                                                 config (only a copy that ships clip-demo/: bug-video's and pass-video's)
+//
+// Flags: --layout=side|full, --headed, --no-trace, --gif, --keep-previous, --slow=<ms>, --size=WxH,
+//        --out=<dir>, --playwright=<dir>, --replay (which ignores the video flags)
+// Exit codes, in both modes: 0 a bug clip's verdict (REPRODUCED or NOT REPRODUCED) or a VERIFIED pass clip;
+// 1 a FAILED pass clip; 2 SCRIPT ERROR (fix the script); 3 NOT RUN (something outside the script is missing).
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+// QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
+import { guardRequest, homeInRepository, isLocalHost, keepLocal, QA_HOME, SANDBOX } from './qa-config.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const LOADER = path.join(HERE, 'qa-config.mjs');
+const DEMO_DIR = path.join(HERE, 'clip-demo');
+// The page that draws a clip's frame. Only recording and --remake read it: a replay needs none, so the
+// copy of the runner in a ticket folder works without it.
+const FRAME = path.join(HERE, 'clip-frame.html');
+// side: the steps in a list beside the page (the default). full: the page across the whole width.
+const LAYOUTS = ['side', 'full'];
+// What a script's `hide` may leave out of the frame, when it would put something private on screen: the
+// page address past the host, the signed-in user's id, the texts of the console and network errors.
+const HIDEABLE = ['address', 'user', 'errors'];
+
+const argv = process.argv.slice(2);
+const flags = argv.filter((a) => a.startsWith('--'));
+const positional = argv.filter((a) => !a.startsWith('--'));
+const has = (name) => flags.includes(`--${name}`);
+const flagValue = (name, dflt) => {
+  const hit = flags.find((f) => f.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : dflt;
+};
+const expandHome = (p) => (p && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+const log = (m) => console.log(`[clip] ${m}`);
+
+// Something outside the script is missing (config, Playwright, browser, ffmpeg, sign-in): no clip, and
+// nothing in the script to fix.
+class NotRun extends Error {}
+// The script broke a rule of the runner, or a step or a wait failed: fix the script.
+class ScriptError extends Error {}
+// A pass check did not hold.
+class CheckFailed extends Error {}
+
+// Playwright's expect, counting each assertion when it settles, passed or failed. A check() is judged
+// only on assertions that ran to the end inside it: a callback that ran none (an empty one, or one whose
+// every expect sits in a branch not taken, or was never awaited) proves nothing, so it is a SCRIPT ERROR.
+// `.not`, `.resolves`, `.rejects`, `expect.soft` and `expect.poll` count the same way.
+// tally.scope is the count in force when an assertion starts; check() gives each callback its own, so an
+// assertion left running by an earlier step never counts for it.
+function countingExpect(base, tally) {
+  const settle = (r) => {
+    const s = tally.scope;
+    s.started += 1;
+    if (r && typeof r.then === 'function') return r.then((x) => { s.done += 1; return x; }, (e) => { s.done += 1; throw e; });
+    s.done += 1;
+    return r;
+  };
+  const matchers = (m) => new Proxy(m, {
+    get(t, p) {
+      const v = Reflect.get(t, p, t);
+      if (p === 'not' || p === 'resolves' || p === 'rejects') return v && typeof v === 'object' ? matchers(v) : v;
+      if (typeof v !== 'function' || typeof p !== 'string' || !p.startsWith('to')) return v;
+      return (...a) => {
+        let r;
+        try { r = v.apply(t, a); } catch (e) { tally.scope.started += 1; tally.scope.done += 1; throw e; }
+        return settle(r);
+      };
+    },
+  });
+  // What a check asserted on is noted too (tally.scope.subjects, when the scope keeps one), so the clip
+  // can point at the place the check looked.
+  const note = (a) => { if (tally.scope.subjects) tally.scope.subjects.push(a[0]); };
+  const wrapped = (...a) => { note(a); return matchers(base(...a)); };
+  return new Proxy(wrapped, {
+    get(_, p) {
+      const v = Reflect.get(base, p, base);
+      if ((p === 'soft' || p === 'poll') && typeof v === 'function') return (...a) => { if (p === 'soft') note(a); return matchers(v.apply(base, a)); };
+      if (p === 'configure' && typeof v === 'function') return (...a) => countingExpect(v.apply(base, a), tally);
+      return typeof v === 'function' ? v.bind(base) : v;
+    },
+  });
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 300);
+const tail = (s) => String(s ?? '').trim().split('\n').slice(-4).join(' ').slice(-400);
+
+// ---------------------------------------------------------------------------------------------------------
+// This machine only.
+
+// The loader's rule (qa-config.mjs, next to this file): localhost, 127.0.0.1, [::1] or *.localhost.
+function isLocalHttp(u) {
+  let url;
+  try { url = new URL(u); } catch { return false; }
+  return (url.protocol === 'http:' || url.protocol === 'https:') && isLocalHost(url.hostname);
+}
+
+const isInside = (child, parent) => {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+const joinURL = (base, p) => {
+  const s = String(p ?? '/');
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  return `${base.replace(/\/+$/, '')}/${s.replace(/^\/+/, '')}`;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// The config loader: the only source of project facts.
+
+function loader(args) {
+  const r = spawnSync(process.execPath, [LOADER, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
+  return { code: r.status ?? 1, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+}
+
+function loaderJson(args) {
+  const r = loader(args);
+  if (r.code === 3) throw new NotRun('no project config for this checkout. Run from inside the checkout under test, or set the project up with /flawless:setup first.');
+  if (r.code === 4) throw new NotRun(`more than one home config matches this checkout: ${tail(r.err || r.out)}`);
+  if (r.code !== 0) throw new NotRun(`the config loader failed on "${args.join(' ')}" (exit ${r.code}): ${tail(r.err || r.out)}`);
+  try { return JSON.parse(r.out); } catch { throw new NotRun(`the config loader printed something that is not JSON for "${args.join(' ')}"`); }
+}
+
+function readProject() {
+  const where = loaderJson(['where']);
+  const valid = loader(['check']);
+  if (valid.code === 1) throw new NotRun(`the project config is not valid: ${tail(valid.out || valid.err)}. The user fixes a personal config with /flawless:setup; a repo config is the team's.`);
+  const config = loaderJson(['get']);
+  const baseURL = config?.app?.baseURL;
+  if (!isLocalHttp(baseURL)) {
+    throw new NotRun(`refusing a non-local app URL (${baseURL}). Clips run only against this machine: localhost, 127.0.0.1, [::1] or *.localhost.`);
+  }
+  const helpers = (config?.browser?.helpers || []).filter((h) => typeof h === 'string').map((h) => path.resolve(path.dirname(where.config || '.'), h));
+  const contextOptions = config?.browser?.contextOptions && typeof config.browser.contextOptions === 'object' ? config.browser.contextOptions : {};
+  return {
+    where,
+    baseURL: baseURL.replace(/\/+$/, ''),
+    hasLogin: config.login !== null,
+    defaultUser: typeof config?.users?.default === 'string' ? config.users.default : null,
+    users: Array.isArray(config?.users?.list) ? config.users.list : [],
+    ready: config?.app?.ready || null,
+    helpers,
+    contextOptions,
+    layout: LAYOUTS.includes(config?.options?.clipLayout) ? config.options.clipLayout : null,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Playwright: the install the loader names, else ~/qa/.runtime. Clips need the screencast API.
+
+function candidates(where) {
+  const list = [];
+  const flag = flagValue('playwright');
+  if (flag) list.push({ dir: expandHome(flag), from: '--playwright' });
+  if (where?.playwright) list.push({ dir: where.playwright, from: 'the config loader' });
+  // A QA_HOME inside the repository is the repo's own folder, so its .runtime is the repo's code (the loader refuses it).
+  if (!homeInRepository()) list.push({ dir: path.join(QA_HOME, '.runtime'), from: `${QA_HOME}/.runtime` });
+  return list;
+}
+
+const versionAtLeast = (v, min) => {
+  const a = String(v).split('.').map(Number);
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+  return true;
+};
+
+function hasScreencast(pkgFile, version) {
+  try {
+    const core = createRequire(pkgFile).resolve('playwright-core/package.json');
+    const types = readFileSync(path.join(path.dirname(core), 'types', 'types.d.ts'), 'utf8');
+    return types.includes('showOverlay(') && types.includes('showActions(');
+  } catch {
+    return versionAtLeast(version, '1.63.0');
+  }
+}
+
+function loadPlaywright(list) {
+  if (Number(process.versions.node.split('.')[0]) < 20) throw new NotRun(`Node ${process.version} is too old: Playwright 1.63 needs Node 20 or newer. The user switches Node (their version manager).`);
+  const tried = [];
+  for (const c of list) {
+    if (!c.dir || !existsSync(c.dir)) { tried.push(`${c.from}: ${c.dir || '(none)'} does not exist`); continue; }
+    // The real path, so a symlinked install (pnpm) resolves its own dependencies.
+    const dir = realpathSync(c.dir);
+    const pkg = path.join(dir, 'package.json');
+    const req = createRequire(existsSync(pkg) ? pkg : path.join(dir, 'index.js'));
+    let entry;
+    let pkgFile;
+    try {
+      entry = req.resolve('playwright/test');
+      pkgFile = req.resolve('playwright/package.json');
+    } catch {
+      tried.push(`${c.from}: no Playwright found from ${dir}`);
+      continue;
+    }
+    const version = JSON.parse(readFileSync(pkgFile, 'utf8')).version;
+    if (!hasScreencast(pkgFile, version)) {
+      tried.push(`${c.from}: Playwright ${version} has no screencast overlays (1.63 or newer is known to work)`);
+      continue;
+    }
+    const pw = req(entry);
+    return { chromium: pw.chromium, expect: pw.expect, version, dir: path.dirname(pkgFile), from: c.from };
+  }
+  throw new NotRun(`no Playwright that can record clips. Tried:\n  ${tried.join('\n  ')}\n`
+    + (homeInRepository()
+      // The loader refuses this QA_HOME and reads no config, so neither browser.playwright nor its .runtime can help.
+      ? `QA_HOME is ${QA_HOME}, inside this checkout's repository, so the loader refuses it: unset QA_HOME or point it outside the repository.`
+      : `Set browser.playwright in the project config to a newer install, or let /flawless:setup install one in ${QA_HOME}/.runtime.`));
+}
+
+function browserHint(e, pw) {
+  const msg = firstLine(e.message);
+  if (/Executable doesn't exist|playwright install/i.test(e.message)) {
+    return `Chromium for Playwright ${pw.version} is not installed. Install it with: node "${path.join(pw.dir, 'cli.js')}" install chromium (${msg})`;
+  }
+  return msg;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// ffmpeg: webm (what Playwright writes) to H.264 mp4, which trackers and chat apps play inline.
+
+const FFMPEG_CANDIDATES = ['ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
+let ffmpegBin = null;
+
+function findFfmpeg() {
+  if (ffmpegBin) return ffmpegBin;
+  for (const bin of FFMPEG_CANDIDATES) {
+    const r = spawnSync(bin, ['-hide_banner', '-encoders'], { encoding: 'utf8', maxBuffer: 1 << 24 });
+    if (r.status === 0 && /libx264/.test(r.stdout)) return (ffmpegBin = bin);
+  }
+  throw new NotRun('ffmpeg with the libx264 encoder was not found. Install it (macOS: brew install ffmpeg; Linux: the distribution\'s ffmpeg package). Playwright\'s own ffmpeg only writes webm.');
+}
+
+function ffmpeg(args) {
+  const r = spawnSync(findFfmpeg(), args, { encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(`ffmpeg failed (${r.status}): ${String(r.stderr).slice(-800)}`);
+}
+
+// webm to mp4 (H.264, yuv420p, faststart, no audio).
+function toMp4(webm, mp4, { crf = 20 } = {}) {
+  ffmpeg(['-v', 'error', '-y', '-i', webm, '-c:v', 'libx264', '-preset', 'medium', '-crf', String(crf),
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', mp4]);
+}
+
+// A short gif teaser (palette-based, 800 px wide, 10 fps).
+function toGif(mp4, gif, { width = 800, fps = 10, maxSeconds = 20 } = {}) {
+  const vf = `fps=${fps},scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`;
+  ffmpeg(['-v', 'error', '-y', '-i', mp4, '-t', String(maxSeconds), '-vf', vf, '-loop', '0', gif]);
+}
+
+function probe(file) {
+  const bin = findFfmpeg();
+  const ffprobe = path.isAbsolute(bin) ? path.join(path.dirname(bin), 'ffprobe') : 'ffprobe';
+  const r = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', file], { encoding: 'utf8' });
+  let info = {};
+  try { info = r.status === 0 ? JSON.parse(r.stdout) : {}; } catch { info = {}; }
+  const seconds = Number(info.format?.duration ?? NaN);
+  const { width = 0, height = 0 } = info.streams?.[0] || {};
+  return { seconds, width, height, bytes: existsSync(file) ? statSync(file).size : 0 };
+}
+
+const removeIfExists = (f) => { if (existsSync(f)) unlinkSync(f); };
+
+// ---------------------------------------------------------------------------------------------------------
+// What the viewer sees. The page is recorded clean; the frame is drawn afterwards from the run's log, by
+// clip-frame.html, and never covers the app: the title card comes before the recording, the steps and the
+// verdict sit beside or above the page, and a box marks the place the check looked.
+
+// The layout of a clip: --layout, else the project's options.clipLayout, else the steps beside the page.
+function pickLayout(fromConfig) {
+  const flag = flagValue('layout', null);
+  if (flag !== null && !LAYOUTS.includes(flag)) throw new NotRun(`--layout=${flag}: use ${LAYOUTS.join(' or ')}`);
+  return flag || fromConfig || 'side';
+}
+
+// The clip's size for a page size. side: the page takes about three quarters of the width, beside a
+// 398 px list (1728x972 for a 1280x720 page). full: the page's own width (1280x920). Even numbers, as
+// H.264 needs.
+function frameSize(layout, size) {
+  const even = (n) => n + (n % 2);
+  return layout === 'full'
+    ? { width: even(Math.max(size.width, 960)), height: even(size.height + 200) }
+    : { width: even(size.width + 448), height: even(size.height + 252) };
+}
+
+// A page address as the clip's address bar shows it: the host and path as they are, and no secret a
+// query string or a fragment carries (a token, a key, a code, or any long value).
+function maskUrl(u, hostOnly = false) {
+  let url;
+  try { url = new URL(u); } catch { return hostOnly ? '•••' : String(u).slice(0, 200); }
+  if (hostOnly) return url.protocol === 'file:' ? 'file:///•••' : `${url.protocol}//${url.host}/•••`;
+  if (url.username || url.password) { url.username = ''; url.password = ''; }
+  const secret = (name, value) => /token|secret|key|code|pass|auth|session|sig|jwt|otp|state|nonce/i.test(name) || String(value).length > 32;
+  const mask = (text) => text.split('&').map((pair) => {
+    const i = pair.indexOf('=');
+    if (i < 0) return pair.length > 40 ? '•••' : pair;
+    return secret(pair.slice(0, i), pair.slice(i + 1)) ? `${pair.slice(0, i)}=•••` : pair;
+  }).join('&');
+  const search = url.search.length > 1 ? `?${mask(url.search.slice(1))}` : '';
+  const frag = url.hash.slice(1);
+  const hash = !frag ? '' : frag.includes('=') ? `#${mask(frag)}` : frag.length > 80 ? '#•••' : `#${frag}`;
+  return `${url.protocol}//${url.host}${url.pathname}${search}${hash}`.slice(0, 300);
+}
+
+// The branch and commit the clip was recorded on, for the title card. Nothing when git cannot say.
+function gitInfo(root) {
+  const git = (...a) => {
+    const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.trim() : '';
+  };
+  if (!root) return { branch: null, sha: null };
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+  return { branch: branch && branch !== 'HEAD' ? branch : null, sha: git('rev-parse', '--short', 'HEAD') || null };
+}
+
+// JSON that is safe inside a script tag.
+const scriptJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+
+// Draws the frame around a clean recording and writes the clip: the frame page plays the recording from
+// its log in a browser of its own (the recording browser ran with slowMo), that page is recorded in turn,
+// and ffmpeg turns the result into the mp4. Takes about as long as the clip runs.
+async function renderClip({ pw, raw, data, layout, mp4 }) {
+  if (!existsSync(FRAME)) throw new NotRun("this copy of the runner ships no clip-frame.html; record from bug-video's or pass-video's copy");
+  const frame = frameSize(layout, data.size);
+  const rows = data.rows || [];
+  const count = (type) => rows.filter((r) => r.type === type).length;
+  const listed = count('chapter') || count('step');
+  const facts = {
+    layout, ...frame, raw: pathToFileURL(raw).href,
+    // The log's clock starts once the recorder has started, a moment after the first frame.
+    offsetMs: 200,
+    // The title card: short beside the list of steps, longer in the full layout, where it lists them.
+    introMs: layout === 'full' ? Math.min(8000, 3000 + 450 * listed) : 2600,
+    // The last frame held under the verdict.
+    holdMs: data.kind === 'pass' ? Math.min(8000, 4500 + 350 * count('check')) : 4500,
+  };
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'qa-clip-frame-'));
+  let browser;
+  try {
+    const page = path.join(dir, 'frame.html');
+    const html = readFileSync(FRAME, 'utf8');
+    if (!html.includes('/*__CLIP_DATA__*/')) throw new Error('clip-frame.html has no place for the clip log');
+    writeFileSync(page, html.replace('/*__CLIP_DATA__*/', () => `window.__CLIP = ${scriptJson(data)}; window.__FRAME = ${scriptJson(facts)};`));
+    browser = await pw.chromium.launch({ ...SANDBOX, args: ['--autoplay-policy=no-user-gesture-required'] });
+    const tab = await browser.newPage({ viewport: frame });
+    const state = async (what, timeout) => {
+      await tab.waitForFunction(`window.${what} === true || !!window.__error`, null, { timeout, polling: 200 });
+      const error = await tab.evaluate(() => window.__error || null);
+      if (error) throw new Error(`the frame page stopped: ${error}`);
+    };
+    await tab.goto(pathToFileURL(page).href);
+    await state('__ready', 30000);
+    const webm = path.join(dir, 'frame.webm');
+    await tab.screencast.start({ path: webm, size: frame, fps: 25 });
+    await tab.evaluate(() => window.__start());
+    await state('__done', facts.introMs + data.ms + facts.holdMs + 60000);
+    await tab.screencast.stop();
+    await browser.close();
+    browser = null;
+    toMp4(webm, mp4);
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return frame;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The script.
+
+function validateSpec(spec, demo) {
+  if (!spec || typeof spec !== 'object') throw new ScriptError('the script has no default export: export default { kind, title, ..., run }');
+  if (spec.kind !== 'bug' && spec.kind !== 'pass') throw new ScriptError("set kind: 'bug' (a defect clip) or kind: 'pass' (a clip of something that works)");
+  if (typeof spec.title !== 'string' || !spec.title.trim()) throw new ScriptError('the clip needs a title');
+  if (typeof spec.run !== 'function') throw new ScriptError('the clip needs run: async ({ page, step, check, ... }) => {}');
+  if (spec.kind === 'bug' && (typeof spec.expected !== 'string' || typeof spec.actual !== 'string')) {
+    throw new ScriptError('a bug clip needs expected and actual, one plain sentence each, for the closing card');
+  }
+  if (spec.user !== undefined && spec.user !== false && typeof spec.user !== 'string') {
+    throw new ScriptError('user is a test user id from the project config (a string), or false to start signed out');
+  }
+  if (spec.users !== undefined && !(Array.isArray(spec.users) && spec.users.every((u) => typeof u === 'string'))) {
+    throw new ScriptError('users lists the other test user ids the clip switches to with loginAs(), as strings');
+  }
+  if (demo && (typeof spec.user === 'string' || (spec.users || []).length)) throw new ScriptError('the demo page has no sign-in');
+  if (spec.hide !== undefined && !(Array.isArray(spec.hide) && spec.hide.every((h) => HIDEABLE.includes(h)))) {
+    throw new ScriptError(`hide lists what the clip's frame leaves out, from: ${HIDEABLE.join(', ')}`);
+  }
+}
+
+const ticketFromPath = (scriptPath) => {
+  const dir = path.dirname(scriptPath);
+  return path.basename(dir) === 'repros' ? path.basename(path.dirname(dir)) : path.basename(dir);
+};
+
+function localStamp(d = new Date()) {
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+
+const fileStamp = (d) => {
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// One clip, or one replay (replay: true): the same script, sign-in, guards and checks, with nothing the
+// viewer sees. A replay never writes or removes a clip's files; its own evidence is tagged replay-.
+
+async function record(scriptArg, { demo = false, outDir: outOverride = null, replay = false } = {}) {
+  const startedAt = Date.now();
+  const scriptPath = path.resolve(expandHome(scriptArg));
+  if (!existsSync(scriptPath)) throw new NotRun(`no such script: ${scriptPath}`);
+
+  let spec;
+  try {
+    spec = (await import(pathToFileURL(scriptPath).href)).default;
+  } catch (e) {
+    throw new ScriptError(`the script does not load: ${firstLine(e.message)}`);
+  }
+  validateSpec(spec, demo);
+  const passMode = spec.kind === 'pass';
+  const base = path.basename(scriptPath).replace(/\.[cm]?js$/, '');
+  const ticket = spec.ticket || ticketFromPath(scriptPath);
+  const outDir = outOverride || path.join(path.dirname(scriptPath), 'out');
+
+  // Project facts come from the loader; the demo page needs none.
+  let project;
+  if (demo) {
+    // The demo needs no config, but uses the Playwright the loader names when the current folder has one.
+    let where = null;
+    try { where = loaderJson(['where']); } catch { where = null; }
+    project = { where, baseURL: pathToFileURL(DEMO_DIR).href, hasLogin: false, defaultUser: null, users: [], ready: null, helpers: [], contextOptions: {}, layout: null };
+  } else {
+    project = readProject();
+    const root = project.where.repoRoot;
+    if (root && (isInside(scriptPath, root) || isInside(outDir, root))) {
+      throw new NotRun(`clip scripts and clips never go inside the repo (${root}). Keep them in ${project.where.home}/tickets/<TICKET>/repros/.`);
+    }
+  }
+  const { baseURL } = project;
+  const pw = loadPlaywright(candidates(project.where));
+  const layout = replay ? null : pickLayout(project.layout);
+  if (!replay) {
+    findFfmpeg();
+    if (!existsSync(FRAME)) throw new NotRun("this copy of the runner ships no clip-frame.html; record from bug-video's or pass-video's copy");
+  }
+
+  // On-screen words: plain English, no dashes. A nudge, never a stop. A replay shows nothing on screen.
+  const warned = new Set();
+  const lint = (s) => {
+    if (replay) return;
+    if (typeof s === 'string' && /[\u2012-\u2015\u2212\u2E3A\u2E3B]|\s--\s/.test(s) && !warned.has(s)) { warned.add(s); console.log(`WARN: on-screen text has a dash, use a comma or a period: "${s}"`); }
+  };
+  [spec.title, spec.expected, spec.actual, ...(spec.steps || []), ...(spec.chapters || [])].forEach(lint);
+
+  mkdirSync(outDir, { recursive: true });
+  const mp4 = path.join(outDir, `${base}.mp4`);
+  const trace = path.join(outDir, `${base}.trace.zip`);
+  const gif = path.join(outDir, `${base}.gif`);
+  // The clean recording and its log stay beside the clip, so --remake can draw the take again.
+  const raw = path.join(outDir, `${base}.raw.webm`);
+  const events = path.join(outDir, `${base}.events.json`);
+  // A clip of this take that --remake drew in the other layout.
+  const variants = LAYOUTS.map((l) => path.join(outDir, `${base}.${l}.mp4`));
+  const evidence = (tag) => [path.join(outDir, `${base}.${tag}.png`), path.join(outDir, `${base}.${tag}.aria.txt`)];
+  const errorTag = replay ? 'replay-error' : 'error';
+  const failedTag = replay ? 'replay-failed' : 'failed';
+  // This run's clip, trace, gif, recording and log are made under hidden names first, and take the clip's
+  // names only once the mp4 is made: a run that stops before then (the recorder or the trace does not
+  // start, the script breaks before recording, the frame or ffmpeg fails, or the run is cut short) leaves
+  // the earlier clip and everything beside it as they were, with or without --keep-previous.
+  const partial = {
+    mp4: path.join(outDir, `.${base}.partial.mp4`),
+    trace: path.join(outDir, `.${base}.partial.trace.zip`),
+    gif: path.join(outDir, `.${base}.partial.gif`),
+    raw: path.join(outDir, `.${base}.partial.raw.webm`),
+    events: path.join(outDir, `.${base}.partial.events.json`),
+  };
+  // Where an earlier run stopped is stale now.
+  for (const f of [...(replay ? [] : Object.values(partial)), ...evidence(errorTag), ...evidence(failedTag)]) removeIfExists(f);
+  // Puts this run's finished files in place of the earlier ones. --keep-previous: the earlier clip, its
+  // trace, its recording and log, and a clip re-made from it are renamed with the time the clip was made,
+  // never deleted, so a re-run on the fix keeps the first take next to the new one, and --remake still
+  // works on it. Returns whether this run's trace took the trace's name.
+  const replaceEarlierClip = () => {
+    const earlier = [[mp4, '.mp4'], [trace, '.trace.zip'], [raw, '.raw.webm'], [events, '.events.json'], ...variants.map((f, i) => [f, `.${LAYOUTS[i]}.mp4`])];
+    if (has('keep-previous') && (existsSync(mp4) || existsSync(trace))) {
+      const stamp = fileStamp(statSync(existsSync(mp4) ? mp4 : trace).mtime);
+      for (const [f, ext] of earlier) {
+        if (!existsSync(f)) continue;
+        const kept = `${f.slice(0, -ext.length)}.${stamp}${ext}`;
+        renameSync(f, kept);
+        console.log(`KEPT: ${kept}`);
+      }
+    }
+    for (const f of [...earlier.map(([f]) => f), gif]) removeIfExists(f);
+    renameSync(partial.mp4, mp4);
+    renameSync(partial.raw, raw);
+    renameSync(partial.events, events);
+    if (existsSync(partial.gif)) renameSync(partial.gif, gif);
+    if (!existsSync(partial.trace)) return false;
+    renameSync(partial.trace, trace);
+    return true;
+  };
+
+  const size = (() => {
+    const v = flagValue('size', null);
+    if (v) { const [width, height] = v.split('x').map(Number); return { width, height }; }
+    return spec.viewport || { width: 1280, height: 720 };
+  })();
+  // A replay has no pacing: no slowMo unless --slow asks for it, and no pause before or after a step.
+  const slowMo = Number(flagValue('slow', replay ? 0 : (spec.slowMo ?? 300)));
+  const wantTrace = !replay && !has('no-trace');
+  const stepPause = spec.stepPause ?? 900;
+  const settle = spec.settle ?? 1200;
+  const tickHold = spec.tickHold ?? 1800;
+
+  log(`${ticket} · ${spec.title}`);
+
+  // Sign every user in before recording, through the loader: each gets a storage-state file (cookies and
+  // local storage) in a private temp folder, deleted after the run. A mid-clip loginAs() then only swaps
+  // the state, so the clip carries no sign-in wait.
+  // A user is keyed by its id; no id means the config's default user.
+  const keyOf = (u) => (u === undefined || u === null ? project.defaultUser || '(default)' : u);
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'qa-clip-'));
+  const states = new Map();
+  let browser;
+  try {
+    const wanted = [];
+    if (spec.user !== false) wanted.push(spec.user);
+    for (const u of spec.users || []) wanted.push(u);
+    if (!project.hasLogin && (typeof spec.user === 'string' || (spec.users || []).length)) {
+      throw new ScriptError('this project has no sign-in (login: null in the config), so the clip cannot name users');
+    }
+    if (project.hasLogin) {
+      for (const u of wanted) {
+        const key = keyOf(u);
+        if (states.has(key)) continue;
+        const file = path.join(stateDir, `state-${states.size}.json`);
+        const id = u || project.defaultUser;
+        const r = loader(['login', ...(id ? [id] : []), '--state', file]);
+        if (r.code !== 0 || !existsSync(file)) {
+          throw new NotRun(`sign-in failed for ${u || 'the default user'} (loader exit ${r.code}): ${tail(r.err || r.out)}. Check the app with the loader's health and smoke commands.`);
+        }
+        states.set(key, file);
+        log(`signed in: ${id || 'the default user'}`);
+      }
+    }
+
+    try {
+      browser = await pw.chromium.launch({ ...SANDBOX, headless: !has('headed'), slowMo });
+    } catch (e) {
+      throw new NotRun(browserHint(e, pw));
+    }
+    const first = spec.user === false ? null : states.get(keyOf(spec.user)) || null;
+    const context = await browser.newContext({
+      ...project.contextOptions,
+      viewport: size,
+      ...(demo ? {} : { baseURL }),
+      ...(first ? { storageState: first } : {}),
+    });
+    if (spec.helpers !== false) {
+      for (const h of project.helpers) {
+        if (existsSync(h)) await context.addInitScript({ path: h });
+        else log(`helper not found, skipped: ${h}`);
+      }
+    }
+    // The run's log, in ms since the recorder started: what the frame is drawn from after the run. Rows
+    // are the list beside the page (the parts, the steps, the checks, as they ran); the rest are the
+    // address bar, the signed-in user, the dots and marks of the timeline, and the cards over the page.
+    const clip = { rows: [], users: [], navs: [], actions: [], problems: [], overlays: [], end: 0 };
+    // What the script hides never reaches the log, so no re-made clip shows it either.
+    const hidden = (what) => (spec.hide || []).includes(what);
+    const address = (u) => {
+      const url = maskUrl(u, hidden('address'));
+      if (clip.navs.at(-1)?.url !== url) clip.navs.push({ t: recordStart ? at() : 0, url });
+    };
+    const signedIn = (user) => { if (project.hasLogin && !hidden('user')) clip.users.push({ t: recordStart ? at() : 0, user }); };
+    let recordStart = 0;
+    let recordMs = 0;
+    const at = () => Date.now() - recordStart;
+    const noting = () => recordStart > 0 && recordMs === 0;
+    let page = null;
+    if (!replay) {
+      // Clicks and typing are read from the page's own events, so a script needs no call for them. Only
+      // the kind and the time are kept, never what was typed.
+      await context.exposeBinding('__qaClipEvent', (source, kind) => {
+        if (!noting() || source.page !== page || source.frame !== page.mainFrame()) return;
+        if (kind !== 'click' && kind !== 'type') return;
+        const last = clip.actions.at(-1);
+        // A word typed key by key is one action, not one per key.
+        if (kind === 'type' && last && last.kind === 'type' && at() - last.t < 1500) return;
+        clip.actions.push({ t: at(), kind });
+      });
+      await context.addInitScript(() => {
+        const tell = (kind) => { try { window.__qaClipEvent(kind); } catch { /* the page is going away */ } };
+        addEventListener('pointerdown', () => tell('click'), true);
+        addEventListener('input', () => tell('type'), true);
+      });
+    }
+    page = await context.newPage();
+    if (!replay) {
+      // The console and network errors of the page while the clip records: an uncaught error, a console
+      // error, and a request the app made that failed or came back 400 or higher. A dev build's framework
+      // warnings and the browser's own echo of a failed request are left out, and a repeat is listed once.
+      const problem = (text) => {
+        const line = firstLine(text).slice(0, 140);
+        if (!noting() || hidden('errors') || !line || clip.problems.some((x) => x.text === line)) return;
+        clip.problems.push({ t: at(), text: line });
+      };
+      const own = (req) => ['fetch', 'xhr', 'document'].includes(req.resourceType()) && req.frame() === page.mainFrame();
+      const pathOf = (u) => { try { return new URL(u).pathname; } catch { return ''; } };
+      page.on('framenavigated', (f) => { if (noting() && f === page.mainFrame()) address(f.url()); });
+      page.on('pageerror', (e) => problem(`Page error: ${e.message}`));
+      page.on('console', (m) => {
+        if (m.type() !== 'error') return;
+        const text = m.text();
+        if (/^Warning: |Failed to load resource|Download the React DevTools/i.test(text)) return;
+        problem(`Console: ${text}`);
+      });
+      page.on('response', (r) => {
+        try { if (r.status() >= 400 && own(r.request())) problem(`${r.request().method()} ${pathOf(r.url())} ${r.status()}`); } catch { /* a request with no frame */ }
+      });
+      page.on('requestfailed', (req) => {
+        try {
+          const why = req.failure()?.errorText || 'failed';
+          if (own(req) && !/ERR_ABORTED/.test(why)) problem(`${req.method()} ${pathOf(req.url())} ${why.replace(/^net::/, '')}`);
+        } catch { /* a request with no frame */ }
+      });
+    }
+
+    // Never leave this machine: a goto to another host is refused before it happens, a page navigation
+    // that heads off this machine is stopped and noted by the loader's guard (keepLocal: a redirect's later
+    // hops are only noted), and every step ends with a look at both.
+    const allowed = (u) => isLocalHttp(u) || /^(about|data|blob|chrome-error):/i.test(u) || (demo && u.startsWith(baseURL));
+    const { state: away } = await keepLocal(context, baseURL);
+    const assertAllowed = (u) => {
+      if (away.violation) throw new ScriptError(`refusing to leave this machine: the page headed to ${away.violation}`);
+      if (!allowed(u)) throw new ScriptError(`refusing to leave this machine: ${u}`);
+    };
+    // The page's own calls to other hosts (an upload, a hosted API, analytics) are not stopped. A write among
+    // them (a fetch, xhr or ping, or a form post inside a frame, with a method other than GET, HEAD or OPTIONS)
+    // and a live connection (a WebSocket) to another host each name the host once after the run.
+    const offMachineWrites = new Set();
+    context.on('request', (req) => {
+      try {
+        const t = req.resourceType();
+        const kind = ['fetch', 'xhr', 'ping'].includes(t) || (t === 'document' && req.frame().parentFrame());
+        if (!kind || ['GET', 'HEAD', 'OPTIONS'].includes(req.method())) return;
+        const u = new URL(req.url());
+        if (/^https?:$/.test(u.protocol) && !isLocalHttp(u.href)) offMachineWrites.add(u.host);
+      } catch { /* not a URL, or a request with no frame */ }
+    });
+    page.on('websocket', (ws) => {
+      try {
+        const u = new URL(ws.url());
+        if (!isLocalHost(u.hostname)) offMachineWrites.add(`${u.host} (live connection)`);
+      } catch { /* not a URL */ }
+    });
+    // The request helper a script gets: the loader's guard, which refuses any URL off this machine, with a
+    // relative path joined to the app's URL as written, as page.goto joins it. A state of its own, so a
+    // refused request is not reported as the page leaving.
+    const request = guardRequest(context.request, baseURL, { violation: null }, (u) => joinURL(baseURL, u));
+    const rawGoto = page.goto.bind(page);
+    // Relative paths join the app's URL as written (http://localhost:3000/app + /tasks = /app/tasks).
+    page.goto = (url, options) => {
+      const target = joinURL(baseURL, String(url));
+      assertAllowed(target);
+      return rawGoto(target, options);
+    };
+
+    let status = passMode ? 'VERIFIED' : 'REPRODUCED';
+    let detail = '';
+    const tally = { scope: { started: 0, done: 0 } };
+    const expect = countingExpect(pw.expect, tally);
+    const checks = [];
+    let checkCount = 0;
+    let checksInChapter = 0;
+    let stepNo = 0;
+    let chapterNo = 0;
+    const declaredChapters = spec.chapters && spec.chapters.length ? spec.chapters.length : 0;
+    const pause = (ms) => page.waitForTimeout(ms);
+
+    const step = async (label, fn) => {
+      lint(label);
+      if (!passMode && checkCount > 0) throw new ScriptError('a bug clip ends with its check(): no step() after it');
+      stepNo += 1;
+      const no = chapterNo ? `${chapterNo}.${stepNo}` : String(stepNo);
+      log(`Step ${no}: ${label}`);
+      if (noting()) clip.rows.push({ type: 'step', t: at(), no, label });
+      if (!replay) await pause(stepPause);
+      if (fn) await fn();
+      if (!replay) await pause(settle);
+      assertAllowed(page.url());
+    };
+
+    // A title card between parts of a longer clip: one per bullet in a pass clip of several bullets.
+    // Step numbers restart under it (Step 2.1, 2.2, ...).
+    const chapter = async (title) => {
+      lint(title);
+      if (passMode && chapterNo > 0 && checksInChapter === 0) throw new ScriptError(`chapter ${chapterNo} ended without a check: every chapter of a pass clip needs at least one check()`);
+      chapterNo += 1;
+      stepNo = 0;
+      checksInChapter = 0;
+      log(`Chapter ${chapterNo}: ${title}`);
+      if (replay) return;
+      // The frame shows the part's title card over the page for this long; the page only waits.
+      const ms = Math.min(4500, 2400 + 25 * String(title).length);
+      if (noting()) {
+        clip.rows.push({ type: 'chapter', t: at(), no: chapterNo, total: declaredChapters || null, title });
+        clip.overlays.push({ type: 'chapter', t: at(), ms, no: chapterNo, total: declaredChapters || null, title });
+      }
+      await pause(ms);
+    };
+
+    // Where on the page a check looked, for the box the frame draws there: the place the script names
+    // (check's `at`), else what the check's last expect() was about, when that is on the page. Nothing
+    // when it is not there, off the screen, or as large as the page.
+    const isLocator = (x) => !!x && typeof x.boundingBox === 'function';
+    const boxOf = async (target) => {
+      if (!isLocator(target)) return null;
+      try {
+        const b = await (typeof target.first === 'function' ? target.first() : target).boundingBox({ timeout: 400 });
+        if (!b) return null;
+        const x = Math.max(0, b.x);
+        const y = Math.max(0, b.y);
+        const w = Math.min(size.width, b.x + b.width) - x;
+        const h = Math.min(size.height, b.y + b.height) - y;
+        if (w < 2 || h < 0 || w * h > 0.8 * size.width * size.height) return null;
+        return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+      } catch {
+        return null;
+      }
+    };
+
+    const check = async (label, fn, { at: place } = {}) => {
+      lint(label);
+      if (typeof fn !== 'function') throw new ScriptError(`check("${label}") needs a function that asserts the claim`);
+      if (place !== undefined && !isLocator(place)) throw new ScriptError(`check("${label}"): at is a locator for the place on the page the check is about, such as page.getByRole('list')`);
+      if (!passMode && checkCount >= 1) throw new ScriptError('a bug clip has exactly one check(), at the end');
+      checkCount += 1;
+      log(`Check: ${label}`);
+      const row = { type: 'check', t: at(), done: null, label, ok: null, box: null, hold: tickHold };
+      if (noting()) clip.rows.push(row);
+      // A replay waits the step's settle once, here, so the check judges the page as long after the last
+      // action as the clip's check does. A "should not show" check would otherwise pass before it shows.
+      if (replay) await pause(settle);
+      // Only an expect() that fails is a verdict. Any other error (a typo, a refused URL, an action that
+      // timed out) is the script's, never a reproduction or a failed claim. A callback that returns with no
+      // expect() finished inside it asserted nothing, so it is the script's too: never VERIFIED, never NOT
+      // REPRODUCED.
+      const isVerdict = (e) => e && e.matcherResult !== undefined;
+      const own = { started: 0, done: 0, subjects: [] };
+      const outer = tally.scope;
+      const asserted = async () => {
+        tally.scope = own;
+        try { await fn(); } finally { tally.scope = outer; }
+        if (own.started > own.done) throw new ScriptError(`check "${label}" returned before an expect() inside it finished: await every expect() in a check`);
+        if (own.done === 0) throw new ScriptError(`check "${label}" ran no expect(), so it proves nothing: assert the claim with expect() on a path the check always takes`);
+      };
+      // The check is judged: the log gets the result, when it came, and where the check looked.
+      const judge = async (ok) => {
+        if (replay) return;
+        row.done = at();
+        row.ok = ok;
+        row.box = await boxOf(place) || await boxOf(own.subjects.filter(isLocator).at(-1));
+        // The clip stops on the picture a bug clip's check, or a failed check, judged: the page stays as it
+        // is for a moment, before the script goes on to put its records back. (A passed check of a pass
+        // clip holds for tickHold.)
+        if (!passMode || !ok) await pause(500);
+      };
+      if (!passMode) {
+        try {
+          await asserted();
+          status = 'NOT_REPRODUCED';
+          detail = `${label}: passed`;
+        } catch (e) {
+          if (e instanceof ScriptError) throw e;
+          if (!isVerdict(e)) throw new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+          status = 'REPRODUCED';
+          detail = `${label}: ${firstLine(e.message)}`;
+        }
+        await judge(status === 'NOT_REPRODUCED');
+        return;
+      }
+      try {
+        await asserted();
+      } catch (e) {
+        if (e instanceof ScriptError) throw e;
+        if (!isVerdict(e)) throw new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+        checks.push({ label, ok: false });
+        status = 'FAILED';
+        detail = `${label}: ${firstLine(e.message)}`;
+        await judge(false);
+        throw new CheckFailed(detail);
+      }
+      checks.push({ label, ok: true });
+      checksInChapter += 1;
+      detail = `${checks.length} check${checks.length > 1 ? 's' : ''} passed`;
+      await judge(true);
+      // The frame shows the tick, and a green box where the check looked, for this long.
+      if (!replay) await pause(tickHold);
+    };
+
+    // Switch the signed-in user mid-clip (a flow that hands over from one user to another). Replaces the
+    // whole browser state with the user's saved one (Playwright's setStorageState: the cookies, the local
+    // and session storage and the IndexedDB of every origin the clip visited are cleared, then the user's
+    // cookies, local storage and IndexedDB are written once, so a clip of a sign-out flow is not masked by
+    // a token that keeps coming back), and opens `start` (default: the script's start page). false signs
+    // out: the state is cleared and nothing is written.
+    const loginAs = async (user, start) => {
+      if (!project.hasLogin && user !== false) throw new ScriptError('this project has no sign-in, so loginAs() has nothing to switch to');
+      const key = user === false ? null : keyOf(user);
+      if (key !== null && !states.has(key)) {
+        throw new ScriptError(`loginAs(${JSON.stringify(user)}): list every user the clip switches to in users: [...], so the sign-in happens before recording`);
+      }
+      if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
+      await context.setStorageState(key === null ? { cookies: [], origins: [] } : states.get(key));
+      await page.goto(start || spec.start || '/');
+      await page.waitForLoadState('domcontentloaded');
+      if (noting()) signedIn(user === false ? false : user || project.defaultUser || null);
+      log(`now signed in as ${user === false ? 'nobody (signed out)' : user || 'the default user'}`);
+    };
+
+    // Shows what the app itself answered, labelled as such, for a claim whose proof is not on the page.
+    const readout = async (title, value, { hold = 3500, kicker = "The app's own answer" } = {}) => {
+      lint(title);
+      const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+      const lines = String(text).split('\n');
+      const shown = lines.slice(0, 18).join('\n') + (lines.length > 18 ? '\n...' : '');
+      if (replay) { log(`${kicker}: ${title}: ${firstLine(shown)}`); return; }
+      if (noting()) clip.overlays.push({ type: 'readout', t: at(), ms: hold, kicker, title, text: shown });
+      await pause(hold);
+    };
+
+    // Where the page stood when the run stopped: a screenshot and an accessibility snapshot, to fix a
+    // script (error) or to judge a failed pass check (failed).
+    const leaveEvidence = async (tag) => {
+      const [png, aria] = evidence(tag);
+      try { await page.screenshot({ path: png }); log(`${tag} screenshot: ${png}`); } catch { /* page gone */ }
+      try {
+        const snap = await page.locator('body').ariaSnapshot();
+        writeFileSync(aria, `URL: ${page.url()}\n\n${snap.slice(0, 20000)}`);
+        log(`${tag} aria snapshot: ${aria}`);
+      } catch { /* page gone */ }
+    };
+
+    context.request = request;
+    page.request = request;
+    const args = { page, context, request, baseURL, expect, step, check, chapter, loginAs, pause, readout, stamp: localStamp() };
+    let recording = false;
+    try {
+      if (spec.setup) { log('setup (not recorded)'); await spec.setup({ page, context, request, baseURL, expect, stamp: args.stamp }); }
+      if (wantTrace) await context.tracing.start({ screenshots: false, snapshots: true });
+      try {
+        await page.goto(spec.start || '/');
+      } catch (e) {
+        if (/net::ERR_/.test(e.message)) throw new NotRun(`the app is not answering at ${baseURL} (${firstLine(e.message)}). Ask the user to start it.`);
+        throw e;
+      }
+      await page.waitForLoadState('domcontentloaded');
+      // Wait for the app's ready signal from the config (a user's own one when the users list gives it), so
+      // the clip does not open on a loading screen.
+      const userEntry = project.users.find((u) => u && u.id === (spec.user || project.defaultUser));
+      const ready = { ...(project.ready || {}), ...(userEntry && userEntry.ready && typeof userEntry.ready === 'object' ? userEntry.ready : {}) };
+      if (spec.user !== false && spec.ready !== false && (ready.waitFor || ready.goneText)) {
+        const timeout = Math.min(Number(ready.timeoutMs) || 20000, 20000);
+        if (ready.waitFor) await page.locator(ready.waitFor).first().waitFor({ state: 'attached', timeout }).catch(() => console.log(`NOTE: the ready signal did not show on the start page; ${replay ? 'replaying' : 'recording'} anyway`));
+        if (ready.goneText) await page.getByText(ready.goneText).first().waitFor({ state: 'hidden', timeout }).catch(() => {});
+      }
+
+      if (!replay) {
+        await page.screencast.start({ path: partial.raw, size, fps: 25 });
+        recording = true;
+        recordStart = Date.now();
+        address(page.url());
+        signedIn(spec.user === false ? false : spec.user || project.defaultUser || null);
+        // Playwright's pointer, a ring where it clicks and an outline on what it touches, with no text
+        // label: the frame says what each step is. A Playwright without those styles (1.63) keeps its
+        // plain pointer and label.
+        try {
+          await page.screencast.showActions({
+            cursor: 'pointer',
+            duration: 900,
+            style: {
+              point: 'width: 34px; height: 34px; border-radius: 50%; border: 3px solid #f97316; background: rgba(249,115,22,.25)',
+              highlight: 'outline: 2px solid #f97316; outline-offset: 2px; border-radius: 6px; background: rgba(249,115,22,.08)',
+              title: 'display: none',
+            },
+          });
+        } catch {
+          await page.screencast.showActions({ cursor: 'pointer', position: 'bottom', duration: 1200, fontSize: 17 });
+        }
+        await pause(600);
+      }
+
+      await spec.run(args);
+      assertAllowed(page.url());
+
+      if (checkCount === 0) {
+        throw new ScriptError(passMode
+          ? 'no check() in the script: a pass clip must assert what it shows'
+          : 'no check() in the script: a bug clip ends with one check() that asserts the expected behaviour');
+      }
+      if (passMode && chapterNo > 0 && checksInChapter === 0) throw new ScriptError(`chapter ${chapterNo} ended without a check: every chapter of a pass clip needs at least one check()`);
+      if (declaredChapters && chapterNo !== declaredChapters) throw new ScriptError(`chapters lists ${declaredChapters} but the clip showed ${chapterNo}`);
+    } catch (e) {
+      if (e instanceof NotRun) {
+        status = 'NOT_RUN';
+        detail = e.message;
+        log(`not run: ${firstLine(detail)}`);
+      } else if (e instanceof CheckFailed) {
+        log(`check failed: ${detail}`);
+        await leaveEvidence(failedTag);
+      } else {
+        status = 'SCRIPT_ERROR';
+        detail = firstLine(e.message);
+        log(`script error: ${detail}`);
+        await leaveEvidence(errorTag);
+      }
+    }
+
+    if (recording) {
+      // The page as the run left it stays on screen for a second. The frame holds the picture the last
+      // check judged under the verdict (after an error, this last one), so nothing is drawn over the page.
+      clip.end = at();
+      await pause(1000).catch(() => {});
+      await page.screencast.stop().catch(() => {});
+      recordMs = Math.max(1, Date.now() - recordStart);
+    }
+    // A run that never started recording saves no trace. One that did saves it under its hidden name, which
+    // becomes the trace's name only with this run's mp4.
+    if (wantTrace) await context.tracing.stop(recording ? { path: partial.trace } : {}).catch(() => {});
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    browser = null;
+
+    let video = null;
+    let newTrace = false;
+    // A replay never makes an mp4.
+    if (!replay && existsSync(partial.raw)) {
+      try {
+        const data = {
+          v: 1, kind: spec.kind, ticket, file: base, title: spec.title,
+          expected: spec.expected ?? null, actual: spec.actual ?? null,
+          status, detail, ...(demo ? { branch: null, sha: null } : gitInfo(project.where.repoRoot)),
+          recordedAt: new Date(startedAt).toISOString(), size, ms: recordMs, layout, ...clip,
+        };
+        writeFileSync(partial.events, `${JSON.stringify(data, null, 1)}\n`);
+        log(`drawing the frame (${layout}): ${clip.rows.length} rows, ${clip.actions.length} actions, ${clip.problems.length} problems over ${(recordMs / 1000).toFixed(1)} s`);
+        await renderClip({ pw, raw: partial.raw, data, layout, mp4: partial.mp4 });
+        if (has('gif')) toGif(partial.mp4, partial.gif);
+        newTrace = replaceEarlierClip();
+        video = mp4;
+      } catch (e) {
+        // The run judged, but the clip could not be made (or could not take its name): keep the verdict in
+        // the detail, the clean recording and its trace, and the earlier clip as it was.
+        const keptTrace = existsSync(partial.trace) ? `, and its trace: ${partial.trace}` : '';
+        detail = `recorded with the result ${LABEL[status]} (${detail}), but the clip could not be made: ${firstLine(e.message)}. The clean recording is kept: ${partial.raw}${keptTrace}. An earlier clip of this script is left as it was`;
+        status = 'NOT_RUN';
+        removeIfExists(partial.mp4);
+        removeIfExists(partial.gif);
+      }
+    }
+    return {
+      status, detail, checks, passMode, video, layout, declaredChapters, offMachineWrites: [...offMachineWrites],
+      trace: newTrace && existsSync(trace) ? trace : null,
+      gif: video && has('gif') && existsSync(gif) ? gif : null,
+      replay, elapsed: (Date.now() - startedAt) / 1000,
+    };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Output.
+
+const LABEL = { REPRODUCED: 'REPRODUCED', NOT_REPRODUCED: 'NOT REPRODUCED', VERIFIED: 'VERIFIED', FAILED: 'FAILED', SCRIPT_ERROR: 'SCRIPT ERROR', NOT_RUN: 'NOT RUN' };
+const EXIT = { REPRODUCED: 0, NOT_REPRODUCED: 0, VERIFIED: 0, FAILED: 1, SCRIPT_ERROR: 2, NOT_RUN: 3 };
+
+function printResult(r) {
+  console.log(`RESULT: ${LABEL[r.status]}`);
+  console.log(`DETAIL: ${r.detail}`);
+  if (r.passMode) for (const c of r.checks || []) console.log(`CHECK: ${c.ok ? 'passed' : 'FAILED'} · ${c.label}`);
+  if (r.replay) {
+    if (Number.isFinite(r.elapsed)) console.log(`TIME: ${r.elapsed.toFixed(1)} s (a replay, no video)`);
+  } else if (r.video) {
+    const { seconds, bytes } = probe(r.video);
+    const len = Number.isFinite(seconds) ? `${seconds.toFixed(1)} s` : 'length unknown';
+    const note = r.status === 'FAILED' ? ', a check failed: not for delivery' : r.status === 'SCRIPT_ERROR' ? ', not for delivery' : '';
+    console.log(`VIDEO: ${r.video} (${len}, ${(bytes / 1048576).toFixed(2)} MB${note})`);
+    if (r.layout) console.log(`LAYOUT: ${r.layout}`);
+    if (r.gif) console.log(`GIF: ${r.gif}`);
+    if (!r.passMode && r.status === 'REPRODUCED' && seconds < 20) console.log(`NOTE: ${seconds.toFixed(1)} s is short for a bug clip; show the state before, the consequence held on screen, and a second angle`);
+    if (r.passMode && r.declaredChapters > 1 && seconds > 125) console.log(`NOTE: ${seconds.toFixed(0)} s is past about 2 minutes; check that bullets sharing a setup are proven from it, not set up again`);
+  } else if (r.status !== 'NOT_RUN') {
+    console.log('VIDEO: none (the run stopped before recording started)');
+  }
+  if (r.offMachineWrites && r.offMachineWrites.length) console.log(`NOTE: the page sent writes to hosts off this machine: ${r.offMachineWrites.join(', ')}`);
+  if (r.trace) console.log(`TRACE: ${r.trace}`);
+  return EXIT[r.status];
+}
+
+async function runOne(script, opts) {
+  try {
+    return printResult(await record(script, opts));
+  } catch (e) {
+    const status = e instanceof NotRun ? 'NOT_RUN' : 'SCRIPT_ERROR';
+    return printResult({ status, detail: e instanceof NotRun || e instanceof ScriptError ? e.message : firstLine(e.stack || e.message), replay: opts.replay });
+  }
+}
+
+// --remake: draws a recorded clip again from the clean recording and the log kept beside it, with no
+// script, no app and no sign-in. In the clip's own layout it replaces the clip (after an update of the
+// frame, say); in the other layout it writes the clip beside it, as <name>.<layout>.mp4.
+async function remake(arg) {
+  const given = path.resolve(expandHome(arg));
+  const stem = given.replace(/\.(?:(?:side|full)\.)?mp4$|\.raw\.webm$|\.events\.json$/, '');
+  if (stem === given) throw new NotRun(`--remake takes a clip's mp4 (or its .raw.webm or .events.json): ${given}`);
+  const raw = `${stem}.raw.webm`;
+  const events = `${stem}.events.json`;
+  if (!existsSync(raw) || !existsSync(events)) {
+    throw new NotRun(`no kept recording beside ${path.basename(stem)}.mp4 (${path.basename(raw)} and ${path.basename(events)}): the clip was recorded before recordings were kept, or they were removed. Record the clip again.`);
+  }
+  let data;
+  try { data = JSON.parse(readFileSync(events, 'utf8')); } catch (e) { throw new NotRun(`${events} does not read as a clip log: ${firstLine(e.message)}`); }
+  if (!data || data.v !== 1 || !data.size || !Array.isArray(data.rows) || !Number.isFinite(data.ms)) throw new NotRun(`${events} is not a clip log this runner can draw`);
+  let where = null;
+  try { where = loaderJson(['where']); } catch { where = null; }
+  if (where?.repoRoot && isInside(stem, where.repoRoot)) throw new NotRun(`clips never go inside the repo (${where.repoRoot})`);
+  const flag = flagValue('layout', null);
+  if (flag !== null && !LAYOUTS.includes(flag)) throw new NotRun(`--layout=${flag}: use ${LAYOUTS.join(' or ')}`);
+  const own = LAYOUTS.includes(data.layout) ? data.layout : 'side';
+  const layout = flag || own;
+  const pw = loadPlaywright(candidates(where));
+  findFfmpeg();
+  const mp4 = layout === own ? `${stem}.mp4` : `${stem}.${layout}.mp4`;
+  const partial = path.join(path.dirname(mp4), `.${path.basename(mp4, '.mp4')}.partial.mp4`);
+  const gif = mp4.replace(/\.mp4$/, '.gif');
+  log(`${data.ticket} · ${data.title}`);
+  log(`drawing the frame (${layout}) from the recording of ${String(data.recordedAt).slice(0, 10)}`);
+  try {
+    await renderClip({ pw, raw, data, layout, mp4: partial });
+    if (has('gif')) toGif(partial, gif);
+    renameSync(partial, mp4);
+  } finally {
+    removeIfExists(partial);
+  }
+  return { status: data.status, detail: data.detail, video: mp4, layout, gif: has('gif') && existsSync(gif) ? gif : null };
+}
+
+async function remakeOne(arg) {
+  try {
+    const r = await remake(arg);
+    const { seconds, bytes } = probe(r.video);
+    console.log(`REMADE: the ${LABEL[r.status] || r.status} clip, in the ${r.layout} layout`);
+    console.log(`VIDEO: ${r.video} (${Number.isFinite(seconds) ? `${seconds.toFixed(1)} s` : 'length unknown'}, ${(bytes / 1048576).toFixed(2)} MB)`);
+    console.log(`LAYOUT: ${r.layout}`);
+    if (r.gif) console.log(`GIF: ${r.gif}`);
+    return 0;
+  } catch (e) {
+    console.log('RESULT: NOT RUN');
+    console.log(`DETAIL: ${e instanceof NotRun ? e.message : `the clip could not be re-made: ${firstLine(e.message)}`}`);
+    return 3;
+  }
+}
+
+async function preflight() {
+  let bad = false;
+  const ok = (m) => console.log(`ok ${m}`);
+  const fail = (m) => { bad = true; console.log(`FAIL ${m}`); };
+  let where = null;
+  try {
+    const project = readProject();
+    where = project.where;
+    ok(`config: project ${where.project} (${where.config})`);
+    ok(`app: ${project.baseURL} is on this machine`);
+    ok(`sign-in: ${project.hasLogin ? 'the config signs in test users' : 'none (login: null)'}`);
+    ok(`clips go to: ${where.home}/tickets/<TICKET>/repros/`);
+  } catch (e) {
+    fail(`config: ${e.message}`);
+  }
+  let pw = null;
+  try {
+    pw = loadPlaywright(candidates(where));
+    ok(`playwright: ${pw.version} (${pw.from}: ${pw.dir})`);
+  } catch (e) {
+    fail(`playwright: ${e.message}`);
+  }
+  if (pw) {
+    try { const b = await pw.chromium.launch(SANDBOX); await b.close(); ok('browser: Chromium starts'); } catch (e) { fail(`browser: ${browserHint(e, pw)}`); }
+  }
+  // A replay makes no video, so it needs no ffmpeg and no frame page.
+  if (!has('replay')) {
+    try { ok(`ffmpeg: ${findFfmpeg()} (libx264)`); } catch (e) { fail(`ffmpeg: ${e.message}`); }
+    if (existsSync(FRAME)) ok('frame: clip-frame.html is beside the runner');
+    else fail("frame: this copy of the runner ships no clip-frame.html; record from bug-video's or pass-video's copy");
+  }
+  return bad ? 3 : 0;
+}
+
+// The runner's own guards, on throwaway scripts against the demo page: a check that asserts nothing is
+// never a verdict, a run that stops before its mp4 is made never costs the earlier clip, and a finished
+// clip keeps its recording, from which --remake draws it in the other layout. Replays only, unless
+// recording is asked for (the clip cases, which need ffmpeg).
+async function selftestGuards({ replay }) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'qa-clip-guards-'));
+  let good = true;
+  const say = (ok, name, why = '') => { if (!ok) good = false; console.log(`${ok ? 'ok  ' : 'FAIL'} guard: ${name}${ok ? '' : `: ${why}`}`); };
+  const script = (name, kind, body, extra = '') => {
+    const file = path.join(dir, `${name}.mjs`);
+    writeFileSync(file, `export default { kind: '${kind}', title: 'Guard ${name}', expected: 'The page shows its heading', actual: 'It does not', start: '/app.html', slowMo: 0, stepPause: 0, settle: 0, tickHold: 0, ${extra} async run({ page, check, expect }) { ${body} } };\n`);
+    return file;
+  };
+  const run = async (file, opts) => {
+    try { return await record(file, { demo: true, ...opts }); } catch (e) { return { status: e instanceof NotRun ? 'NOT_RUN' : 'SCRIPT_ERROR', detail: e.message }; }
+  };
+  const heading = "page.getByRole('heading').first()";
+  try {
+    const cases = [
+      ['empty-pass', 'pass', "await check('Nothing asserted', async () => {});", 'SCRIPT_ERROR', 'an empty pass check is a script error'],
+      ['empty-bug', 'bug', "await check('Nothing asserted', async () => {});", 'SCRIPT_ERROR', 'an empty bug check is a script error, never NOT REPRODUCED'],
+      ['branch', 'pass', `await check('Branch not taken', async () => { if (page.url() === 'never') await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check whose expect sits in a branch not taken is a script error'],
+      ['unawaited', 'bug', `await check('Not awaited', async () => { expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check that does not await its expect is a script error'],
+      ['real-pass', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); await expect(${heading}).not.toHaveText('nothing like this'); await expect.poll(async () => 1).toBe(1); });`, 'VERIFIED', 'a check with awaited assertions (not, poll) is verified'],
+      ['real-bug', 'bug', `await check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 500 }); });`, 'REPRODUCED', 'a failing expect is still a reproduction'],
+      ['broken', 'pass', "await check('Broken', async () => { throw new Error('not an assertion'); });", 'SCRIPT_ERROR', 'any other error in a check is still a script error'],
+    ];
+    for (const [name, kind, body, want, label] of cases) {
+      const r = await run(script(name, kind, body), { outDir: path.join(dir, 'out'), replay: true });
+      say(r.status === want, label, `${LABEL[r.status]}: ${r.detail}`);
+    }
+    if (replay) return good;
+    // Clip cases: the earlier clip, trace and gif stay until this run's mp4 is made.
+    const out = path.join(dir, 'clips');
+    mkdirSync(out, { recursive: true });
+    const earlier = (base) => ['mp4', 'trace.zip', 'gif', 'raw.webm', 'events.json'].map((ext) => path.join(out, `${base}.${ext}`));
+    const plant = (base) => earlier(base).forEach((f) => writeFileSync(f, 'earlier clip'));
+    const intact = (base) => earlier(base).every((f) => existsSync(f) && readFileSync(f, 'utf8') === 'earlier clip');
+    const noPartials = () => !readdirSync(out).some((f) => f.includes('.partial.'));
+    const startFails = script('start-fails', 'bug', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`,
+      "async setup({ page }) { page.screencast.start = async () => { throw new Error('the recorder did not start (planted)'); }; },");
+    plant('start-fails');
+    let r = await run(startFails, { outDir: out });
+    say(r.status === 'SCRIPT_ERROR' && intact('start-fails'), 'a recorder that does not start leaves the earlier clip and everything beside it', `${LABEL[r.status]}; intact ${intact('start-fails')}`);
+    const good1 = script('replaced', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`);
+    plant('replaced');
+    r = await run(good1, { outDir: out });
+    const replaced = existsSync(path.join(out, 'replaced.mp4')) && readFileSync(path.join(out, 'replaced.mp4')).length > 1000;
+    say(r.status === 'VERIFIED' && replaced && r.trace && !existsSync(path.join(out, 'replaced.gif')) && noPartials(), 'a finished clip replaces the earlier clip, trace and gif', `${LABEL[r.status]}; replaced ${replaced}; trace ${r.trace}; partials left ${!noPartials()}`);
+    // The clip is drawn in the layout asked for, and its recording and log stay beside it.
+    const page = { width: 1280, height: 720 };
+    const own = pickLayout(null);
+    const other = LAYOUTS.find((l) => l !== own);
+    const sized = (file, layout) => { const got = probe(file); const want = frameSize(layout, page); return got.width === want.width && got.height === want.height; };
+    const rawKept = existsSync(path.join(out, 'replaced.raw.webm')) && readFileSync(path.join(out, 'replaced.raw.webm')).length > 1000;
+    let logKept = false;
+    try { const d = JSON.parse(readFileSync(path.join(out, 'replaced.events.json'), 'utf8')); logKept = d.v === 1 && d.layout === own && d.status === 'VERIFIED' && d.rows.some((x) => x.type === 'check' && x.ok === true); } catch { logKept = false; }
+    say(replaced && sized(path.join(out, 'replaced.mp4'), own) && rawKept && logKept, `a finished clip is drawn in the ${own} layout and keeps its recording and log`, `sized ${replaced && sized(path.join(out, 'replaced.mp4'), own)}; recording ${rawKept}; log ${logKept}`);
+    // --remake draws the same take in the other layout, beside the clip, and leaves the clip alone.
+    const before = replaced ? readFileSync(path.join(out, 'replaced.mp4')) : Buffer.alloc(0);
+    const variant = path.join(out, `replaced.${other}.mp4`);
+    let remade = null;
+    flags.push(`--layout=${other}`);
+    try { remade = await remake(path.join(out, 'replaced.mp4')); } catch (e) { remade = { status: 'NOT_RUN', detail: e.message }; } finally { flags.splice(flags.indexOf(`--layout=${other}`), 1); }
+    const untouched = replaced && before.equals(readFileSync(path.join(out, 'replaced.mp4')));
+    say(remade.video === variant && existsSync(variant) && sized(variant, other) && untouched && noPartials(), `--remake draws the kept recording in the ${other} layout, beside the clip`, `${remade.video || remade.detail}; sized ${existsSync(variant) && sized(variant, other)}; clip untouched ${untouched}`);
+    let refused = null;
+    try { await remake(path.join(out, 'start-fails.mp4')); } catch (e) { refused = e; }
+    say(refused instanceof NotRun && intact('start-fails'), '--remake refuses a clip that is not a recording of this runner, and leaves it', refused ? firstLine(refused.message) : 'it was re-made');
+    const kept = script('kept', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`);
+    plant('kept');
+    flags.push('--keep-previous');
+    try { r = await run(kept, { outDir: out }); } finally { flags.splice(flags.indexOf('--keep-previous'), 1); }
+    const keptFiles = readdirSync(out).filter((f) => /^kept\.\d{8}-\d{6}\.(mp4|trace\.zip|raw\.webm|events\.json)$/.test(f));
+    const keptOk = keptFiles.length === 4 && keptFiles.every((f) => readFileSync(path.join(out, f), 'utf8') === 'earlier clip');
+    say(r.status === 'VERIFIED' && keptOk && readFileSync(path.join(out, 'kept.mp4')).length > 1000, 'with --keep-previous the earlier clip, trace, recording and log are kept under their time', `${LABEL[r.status]}; kept ${keptFiles.join(', ')}`);
+    return good;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function selftest(which) {
+  const replay = has('replay');
+  const kinds = which ? [which] : ['bug', 'pass', 'guards'];
+  const want = { bug: 'REPRODUCED', pass: 'VERIFIED' };
+  const outDir = expandHome(flagValue('out')) || path.join(os.tmpdir(), 'qa-clip-selftest');
+  if (!existsSync(DEMO_DIR)) {
+    printResult({ status: 'NOT_RUN', detail: "this copy of the runner ships no clip-demo/ folder; run the self-test from bug-video's or pass-video's copy", replay });
+    return 3;
+  }
+  let good = true;
+  for (const kind of kinds) {
+    if (kind === 'guards') {
+      console.log(`--- selftest guards${replay ? ' replay' : ''}`);
+      if (!(await selftestGuards({ replay }))) good = false;
+      continue;
+    }
+    if (!want[kind]) { console.log(`unknown selftest "${kind}": use bug, pass or guards`); return 2; }
+    console.log(`--- selftest ${kind}${replay ? ' replay' : ''} (expected RESULT: ${LABEL[want[kind]]})`);
+    let r;
+    try {
+      r = await record(path.join(DEMO_DIR, `${kind}-demo.mjs`), { demo: true, outDir, replay });
+    } catch (e) {
+      r = { status: e instanceof NotRun ? 'NOT_RUN' : 'SCRIPT_ERROR', detail: e.message, replay };
+    }
+    printResult(r);
+    if (r.status !== want[kind]) good = false;
+  }
+  console.log(`SELFTEST: ${good ? 'ok' : 'FAILED'}`);
+  return good ? 0 : 1;
+}
+
+const HELP = `usage:
+  node clip-runner.mjs <script.mjs> [--layout=side|full] [--headed] [--no-trace] [--gif] [--keep-previous]
+                                    [--slow=<ms>] [--size=WxH] [--out=<dir>] [--playwright=<dir>]
+  node clip-runner.mjs <script.mjs> --replay [--headed] [--slow=<ms>] [--size=WxH] [--out=<dir>] [--playwright=<dir>]
+  node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif] [--playwright=<dir>]
+  node clip-runner.mjs --check [--replay]
+  node clip-runner.mjs --selftest [bug|pass|guards] [--replay] [--layout=side|full] [--out=<dir>]
+Run it from inside the checkout under test: the config loader finds the project from the current folder.
+--layout: side puts the steps in a list beside the page (the default, or the project's options.clipLayout);
+full gives the page the whole width. --remake draws a recorded clip again from the recording kept beside it.`;
+
+let code;
+if (has('help')) { console.log(HELP); code = 0; }
+else if (flagValue('layout', null) !== null && !LAYOUTS.includes(flagValue('layout'))) { console.log(`--layout takes ${LAYOUTS.join(' or ')}\n${HELP}`); code = 64; }
+else if (has('check')) code = await preflight();
+else if (has('selftest')) code = await selftest(positional[0]);
+else if (has('remake')) { if (positional.length === 1) code = await remakeOne(positional[0]); else { console.log(HELP); code = 64; } }
+else if (positional.length === 1) code = await runOne(positional[0], { outDir: expandHome(flagValue('out')) || null, replay: has('replay') });
+else { console.log(HELP); code = 64; }
+process.exitCode = code;

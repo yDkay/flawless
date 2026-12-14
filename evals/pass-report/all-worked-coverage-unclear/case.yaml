@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pass-report-all-worked-coverage-unclear
+context:
+  scaffold_script: scaffold.sh

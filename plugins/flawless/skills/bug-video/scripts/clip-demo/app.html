@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Demo Tasks (deliberately buggy)</title>
+<style>
+  body{font:16px system-ui,sans-serif;margin:0;background:#f5f6f8;color:#1c1e21}
+  header{background:#243447;color:#fff;padding:14px 24px;font-weight:600}
+  main{max-width:720px;margin:32px auto;background:#fff;border-radius:10px;padding:24px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  label{display:block;margin:14px 0 6px;font-weight:600}
+  input,textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd2d9;border-radius:6px;font:inherit}
+  button{margin-top:18px;background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:10px 18px;font:inherit;cursor:pointer}
+  .toast{position:fixed;right:24px;bottom:24px;background:#1f9d55;color:#fff;padding:12px 18px;border-radius:8px;display:none}
+  .toast.show{display:block}
+  ul{padding-left:18px}
+</style></head>
+<body>
+<!-- The clip runner's self-test page. It works for most titles and has one planted defect:
+     a task whose title contains a comma is dropped without a word. -->
+<header>Demo Tasks</header>
+<main>
+  <h2>New task</h2>
+  <label for="title">Title</label><input id="title" placeholder="What needs doing?">
+  <label for="notes">Notes</label><textarea id="notes" rows="3"></textarea>
+  <button id="save">Save task</button>
+  <h3>Saved tasks</h3>
+  <ul id="list"></ul>
+</main>
+<div class="toast" id="toast">Task saved</div>
+<script>
+  document.getElementById('save').addEventListener('click', () => {
+    const title = document.getElementById('title').value.trim();
+    if (!title || title.includes(',')) return; // the planted defect
+    const li = document.createElement('li'); li.textContent = title; document.getElementById('list').appendChild(li);
+    const t = document.getElementById('toast'); t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1500);
+    document.getElementById('title').value = '';
+  });
+</script>
+</body></html>

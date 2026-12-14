@@ -1,0 +1,437 @@
+#!/usr/bin/env node
+// The replay command: says, usually in seconds, whether a defect still happens, from its clip script, with the clip
+// runner's --replay mode (no video). A fix session runs it first (REPRODUCED) and last (NOT REPRODUCED).
+//
+// A copy lives in the ticket folder's repros/, beside the scripts it replays, with the runner and the config
+// loader it needs, so a plugin update never changes it in the middle of a fix:
+//
+//   <home>/tickets/<TICKET>/repros/replay        the command: one shell line that runs .replay/replay.mjs
+//   <home>/tickets/<TICKET>/repros/.replay/      replay.mjs, clip-runner.mjs, qa-config.mjs, installed.json
+//
+// Run the ticket folder's copy from inside the checkout under test, like every runner command:
+//
+//   "<ticket folder>/repros/replay" <defect>     replay repros/defect-<n>.mjs (<defect>: 3, defect-3, or a script path)
+//   "<ticket folder>/repros/replay" group <N>    replay every defect of cause group N, as repros/groups.json lists them
+//   "<ticket folder>/repros/replay"              list the defect scripts and the groups
+//
+// From a skill's scripts/ folder:
+//
+//   node replay.mjs install <ticket folder>   copy the command, the runner and the loader into its repros/
+//   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
+//                                             (only a copy that ships clip-demo/: bug-video's)
+//
+// Flags after the defect or the group (--headed, --slow=<ms>, --size=WxH, --out=<dir>, --playwright=<dir>)
+// go to the runner. Exit codes: the runner's (0 a verdict, 1 FAILED, 2 SCRIPT ERROR, 3 NOT RUN), the highest
+// of a group's runs; 2 also for a groups.json that is not valid; 64 a usage error.
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+// QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
+import { homeInRepository, QA_HOME } from './qa-config.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RUNNER = path.join(HERE, 'clip-runner.mjs');
+const LOADER = path.join(HERE, 'qa-config.mjs');
+const KIT_DIR = '.replay';
+const REPROS = 'repros';
+const KIT_FILES = ['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs'];
+// The copy in a ticket folder sits in <ticket>/repros/.replay/; a skill's copy sits in <skill>/scripts/.
+const TICKET_DIR = path.basename(HERE) === KIT_DIR && path.basename(path.dirname(HERE)) === REPROS ? path.dirname(path.dirname(HERE)) : null;
+
+const argv = process.argv.slice(2);
+const flags = argv.filter((a) => a.startsWith('--'));
+const positional = argv.filter((a) => !a.startsWith('--'));
+const flagValue = (name) => {
+  const hit = flags.find((f) => f.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : null;
+};
+const expandHome = (p) => (p && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+const real = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
+const tail = (s) => String(s ?? '').trim().split('\n').slice(-4).join(' ').slice(-400);
+const isInside = (child, parent) => {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+const EXIT = { REPRODUCED: 0, 'NOT REPRODUCED': 0, VERIFIED: 0, FAILED: 1, 'SCRIPT ERROR': 2, 'NOT RUN': 3 };
+
+// What a stop prints: the same RESULT and DETAIL lines as the runner, so a reader looks in one place.
+function stop(result, detail, code = EXIT[result]) {
+  console.log(`RESULT: ${result}`);
+  console.log(`DETAIL: ${detail}`);
+  return code;
+}
+
+function usage(note) {
+  if (note) console.log(note);
+  console.log(`usage, from inside the checkout under test:
+  "<ticket folder>/repros/replay" <defect>       replay repros/defect-<n>.mjs (3, defect-3, or a script path)
+  "<ticket folder>/repros/replay" group <N>      replay every defect of cause group N (repros/groups.json)
+from a skill's scripts/ folder:
+  node replay.mjs install <ticket folder>
+  node replay.mjs --selftest`);
+  return 64;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The group file: <ticket folder>/repros/groups.json, written by the bugfix prompt writer beside the replay scripts.
+//
+//   { "sha": "<the set's sha>", "set": "<the set's name>", "groups": [ { "group": 1, "defects": [1, 3] }, { "group": 2, "defects": [2, 4], "noReplay": [4] } ] }
+//
+// The sha names the set of bugfix prompts: the part of its name after "bugfix-prompt-" (4f9c2e1-2).
+// The set (optional, written with every new set) is the set's name, its file names without "-g<N>" and ".md"
+// (bugfix-prompt-4f9c2e1-2, lite-bugfix-prompt-4f9c2e1-r2): it is only printed, so two sets at one sha are told
+// apart. An older file names its set by "index", the index file an older version wrote, printed the same way.
+// noReplay lists the defects of a group whose replay did not print REPRODUCED when the bugfix prompt was written
+// (or was not run then, or took longer than a re-test waits for a group): a group lists them and never runs
+// them, since a NOT REPRODUCED from them proves nothing. "replay <n>" still runs one by itself.
+
+class GroupsError extends Error {}
+
+function readGroups(file) {
+  let j;
+  try { j = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new GroupsError(`groups.json is not JSON: ${e.message}`); }
+  const shape = 'groups.json is { "sha": "<sha>", "groups": [ { "group": 1, "defects": [1, 3], "noReplay": [3] } ] }';
+  if (!j || typeof j !== 'object' || Array.isArray(j) || !Array.isArray(j.groups) || !j.groups.length) throw new GroupsError(shape);
+  if (typeof j.sha !== 'string' || !j.sha) throw new GroupsError(`${shape}: "sha" names the run the groups come from`);
+  const whole = (n) => Number.isInteger(n) && n >= 1;
+  const seen = new Map();
+  const groups = new Map();
+  for (const [i, g] of j.groups.entries()) {
+    if (!g || typeof g !== 'object' || !whole(g.group)) throw new GroupsError(`groups[${i}]: "group" is a whole number from 1`);
+    if (groups.has(g.group)) throw new GroupsError(`group ${g.group} is listed twice`);
+    if (!Array.isArray(g.defects) || !g.defects.length || !g.defects.every(whole)) throw new GroupsError(`group ${g.group}: "defects" is a list of defect numbers`);
+    for (const d of g.defects) {
+      if (seen.has(d)) throw new GroupsError(`defect ${d} is in group ${seen.get(d)} and group ${g.group}; a defect is in one group`);
+      seen.set(d, g.group);
+    }
+    const noReplay = g.noReplay === undefined ? [] : g.noReplay;
+    if (!Array.isArray(noReplay) || !noReplay.every((d) => g.defects.includes(d))) throw new GroupsError(`group ${g.group}: "noReplay" lists defects of this group only`);
+    groups.set(g.group, { defects: g.defects, noReplay: new Set(noReplay) });
+  }
+  const name = [j.set, j.index].find((v) => typeof v === 'string' && v) || null;
+  return { sha: j.sha, name, groups };
+}
+
+const groupsFile = () => path.join(TICKET_DIR, REPROS, 'groups.json');
+// How a group's first line names its set: the set's name when groups.json has one, else the run's sha.
+const setName = (file) => (file.name ? file.name : `run ${file.sha}`);
+const defectScript = (n) => path.join(TICKET_DIR, REPROS, `defect-${n}.mjs`);
+
+// ---------------------------------------------------------------------------------------------------------
+// Running the replays.
+
+// This checkout must belong to the ticket folder's project, so a defect never replays against another app.
+function checkProject() {
+  const r = spawnSync(process.execPath, [LOADER, 'where'], { encoding: 'utf8' });
+  if (r.status !== 0) {
+    return stop('NOT RUN', `no project config for this folder (the loader's where exit ${r.status}: ${tail(r.stderr || r.stdout)}). Run replay from inside the checkout under test.`);
+  }
+  let where;
+  try { where = JSON.parse(r.stdout); } catch { return stop('NOT RUN', "the config loader's where printed something that is not JSON"); }
+  const tickets = path.dirname(TICKET_DIR);
+  const home = path.dirname(tickets);
+  if (path.basename(tickets) === 'tickets' && where.home && real(where.home) !== real(home)) {
+    return stop('NOT RUN', `this checkout belongs to project ${where.project} (${where.home}), but this ticket folder is in ${home}. Run replay from that project's checkout.`);
+  }
+  return 0;
+}
+
+// One replay: the runner's own lines pass through, and its RESULT line is kept for the summary.
+function runReplay(script) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [RUNNER, script, '--replay', ...flags], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; process.stdout.write(d); });
+    child.on('error', (e) => resolve({ result: 'NOT RUN', code: 3, detail: e.message }));
+    child.on('close', (code) => {
+      const m = out.match(/^RESULT: (.+)$/m);
+      if (m) resolve({ result: m[1].trim(), code: code ?? 3 });
+      else resolve({ result: 'SCRIPT ERROR', code: code || 2, detail: `the runner printed no RESULT line (exit ${code})` });
+    });
+  });
+}
+
+function scriptFor(arg) {
+  const n = /^(?:defect-)?(\d+)(?:\.mjs)?$/.exec(arg);
+  if (n && !arg.includes('/')) return { label: `DEFECT ${Number(n[1])}`, file: defectScript(Number(n[1])) };
+  if (/\.[cm]?js$/.test(arg)) {
+    const file = path.resolve(expandHome(arg));
+    return { label: `SCRIPT ${path.basename(file).replace(/\.[cm]?js$/, '')}`, file };
+  }
+  return null;
+}
+
+async function replayOne(arg) {
+  const target = scriptFor(arg);
+  if (!target) return usage(`not a defect: "${arg}". Give its number (3), its name (defect-3), or a script path.`);
+  if (!existsSync(target.file)) {
+    console.log(`${target.label}: NO SCRIPT (${target.file})`);
+    return stop('NOT RUN', `no replay script at ${target.file}`);
+  }
+  const bad = checkProject();
+  if (bad) return bad;
+  console.log(`--- ${target.label.toLowerCase()}: ${target.file}`);
+  const r = await runReplay(target.file);
+  console.log(`${target.label}: ${r.result}`);
+  return r.code;
+}
+
+async function replayGroup(arg) {
+  if (!/^\d+$/.test(arg || '') || Number(arg) < 1) return usage(`"replay group" takes a group number: replay group 1`);
+  const n = Number(arg);
+  if (!existsSync(groupsFile())) return stop('NOT RUN', `no groups.json in ${path.dirname(groupsFile())}. The bugfix prompt writer makes it with the bugfix prompts.`);
+  let file;
+  try { file = readGroups(groupsFile()); } catch (e) {
+    if (e instanceof GroupsError) return stop('SCRIPT ERROR', `${groupsFile()}: ${e.message}`);
+    throw e;
+  }
+  const group = file.groups.get(n);
+  if (!group) return usage(`no group ${n} in groups.json (${setName(file)}): it has group ${[...file.groups.keys()].join(', ')}`);
+  const toRun = group.defects.filter((d) => !group.noReplay.has(d));
+  if (toRun.length) {
+    const bad = checkProject();
+    if (bad) return bad;
+  }
+  const startedAt = Date.now();
+  console.log(`[replay] group ${n} of ${file.groups.size} (groups.json, ${setName(file)}): defect${group.defects.length > 1 ? 's' : ''} ${group.defects.join(', ')}`);
+  const lines = [];
+  const counts = new Map();
+  let code = 0;
+  for (const d of group.defects) {
+    let result;
+    if (group.noReplay.has(d)) {
+      result = 'NO REPLAY';
+      lines.push(`DEFECT ${d}: NO REPLAY (groups.json lists it under noReplay; its bugfix prompt says why, and how to check it)`);
+    } else if (!existsSync(defectScript(d))) {
+      result = 'NO SCRIPT';
+      code = Math.max(code, 3);
+      lines.push(`DEFECT ${d}: NO SCRIPT (${defectScript(d)})`);
+    } else {
+      console.log(`--- defect ${d}: ${defectScript(d)}`);
+      const r = await runReplay(defectScript(d));
+      result = r.result;
+      code = Math.max(code, r.code);
+      lines.push(`DEFECT ${d}: ${r.result}`);
+    }
+    counts.set(result, (counts.get(result) || 0) + 1);
+  }
+  for (const l of lines) console.log(l);
+  const summary = [...counts].map(([result, k]) => `${k} ${result}`).join(', ');
+  console.log(`GROUP ${n}: ${summary} (${((Date.now() - startedAt) / 1000).toFixed(1)} s)`);
+  return code;
+}
+
+function list() {
+  usage();
+  const repros = path.join(TICKET_DIR, REPROS);
+  const defects = existsSync(repros)
+    ? readdirSync(repros).map((f) => /^defect-(\d+)\.mjs$/.exec(f)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => a - b)
+    : [];
+  console.log(`defect scripts in ${repros}: ${defects.length ? defects.join(', ') : 'none'}`);
+  if (!existsSync(groupsFile())) { console.log('groups: none yet (no groups.json)'); return 0; }
+  try {
+    const file = readGroups(groupsFile());
+    console.log(`groups (groups.json, ${setName(file)}):`);
+    for (const [g, { defects: ds, noReplay }] of file.groups) {
+      console.log(`  group ${g}: defect${ds.length > 1 ? 's' : ''} ${ds.join(', ')}${noReplay.size ? ` (no replay: ${[...noReplay].join(', ')})` : ''}`);
+    }
+    return 0;
+  } catch (e) {
+    if (e instanceof GroupsError) return stop('SCRIPT ERROR', `${groupsFile()}: ${e.message}`);
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The copy step.
+
+const SHIM = `#!/bin/sh
+# Replays this ticket's defects from their clip scripts, with no video. Run it from inside the checkout
+# under test: "<this folder>/replay" <defect>, or "<this folder>/replay" group <N>.
+# Written by replay.mjs install; the files it runs are in .replay/ beside it.
+exec node "$(dirname "$0")/.replay/replay.mjs" "$@"
+`;
+
+// The plugin version, when this copy sits inside the plugin (skills/<skill>/scripts/). The source in
+// shared/scripts/ sits outside the plugin folder, so it finds none.
+function pluginVersion() {
+  let dir = HERE;
+  for (let i = 0; i < 4; i++) {
+    dir = path.dirname(dir);
+    const f = path.join(dir, '.claude-plugin', 'plugin.json');
+    if (existsSync(f)) { try { return JSON.parse(readFileSync(f, 'utf8')).version || null; } catch { return null; } }
+  }
+  return null;
+}
+
+function install(target) {
+  if (!target) return usage('install needs the ticket folder: node replay.mjs install <home>/tickets/<TICKET>');
+  const dir = path.resolve(expandHome(target));
+  if (homeInRepository()) return stop('NOT RUN', `QA_HOME is ${QA_HOME}, inside this checkout's repository, which the loader refuses: unset QA_HOME or point it outside the repository.`);
+  // Records stay in ~/qa/<project>/: the copy goes into a ticket folder there and nowhere else.
+  const parts = path.relative(QA_HOME, dir).split(path.sep);
+  if (!isInside(dir, QA_HOME) || parts.length !== 3 || parts[1] !== 'tickets') {
+    return usage(`not a ticket folder: ${dir}. The ticket folder is ${QA_HOME}/<project>/tickets/<TICKET>.`);
+  }
+  const missing = KIT_FILES.filter((f) => !existsSync(path.join(HERE, f)));
+  if (missing.length) return stop('NOT RUN', `this copy has no ${missing.join(', ')} beside it in ${HERE}`);
+  const kit = path.join(dir, REPROS, KIT_DIR);
+  mkdirSync(kit, { recursive: true });
+  for (const f of KIT_FILES) {
+    copyFileSync(path.join(HERE, f), path.join(kit, f));
+    chmodSync(path.join(kit, f), statSync(path.join(HERE, f)).mode & 0o777);
+  }
+  writeFileSync(path.join(kit, 'installed.json'), `${JSON.stringify({ installed: new Date().toISOString(), from: HERE, version: pluginVersion() }, null, 2)}\n`);
+  const command = path.join(dir, REPROS, 'replay');
+  writeFileSync(command, SHIM);
+  chmodSync(command, 0o755);
+  console.log(`INSTALLED: ${command}`);
+  console.log(`USE: from inside the checkout under test, "${command}" <defect>, or "${command}" group <N>`);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The self-test: a throwaway QA home, project config and checkout, the demo page served on 127.0.0.1, the
+// copy step into a ticket folder, then the installed command for one defect, a group, and its refusals.
+
+const DEFECT_2 = `// Replay self-test: a defect that does not happen on the demo page, so its replay says NOT REPRODUCED.
+export default {
+  kind: 'bug',
+  title: 'Defect 2: a task without a comma is dropped',
+  steps: ['Type a title without a comma', 'Click Save task'],
+  expected: 'The task appears under Saved tasks',
+  actual: 'Nothing happens: no task in the list',
+  start: '/app.html',
+  run: async ({ page, step, check, expect }) => {
+    await step('Type a title without a comma', async () => {
+      await page.getByLabel('Title').fill('Buy bread');
+    });
+    await step('Click Save task', async () => {
+      await page.getByRole('button', { name: 'Save task' }).click();
+    });
+    await check('The task is listed under Saved tasks', async () => {
+      await expect(page.getByRole('listitem').filter({ hasText: 'Buy bread' })).toBeVisible({ timeout: 2000 });
+    });
+  },
+};
+`;
+
+function selftestPlaywright() {
+  const flag = flagValue('playwright');
+  if (flag) return expandHome(flag);
+  const r = spawnSync(process.execPath, [LOADER, 'where'], { encoding: 'utf8' });
+  if (r.status === 0) { try { const w = JSON.parse(r.stdout); if (w.playwright) return w.playwright; } catch { /* not JSON */ } }
+  // Never a QA_HOME inside the repository: its .runtime is the repo's code, and the loader refuses it.
+  const runtime = path.join(QA_HOME, '.runtime');
+  return !homeInRepository() && existsSync(path.join(runtime, 'node_modules')) ? runtime : null;
+}
+
+function runAsync(cmd, args, { cwd, env }) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', (e) => resolve({ code: -1, out: `${out}\n${e.message}` }));
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+async function selftest() {
+  const demo = path.join(HERE, 'clip-demo');
+  if (!existsSync(path.join(demo, 'app.html')) || !existsSync(path.join(demo, 'bug-demo.mjs'))) {
+    return stop('NOT RUN', "this copy ships no clip-demo/ folder; run the self-test from bug-video's copy");
+  }
+  const pw = selftestPlaywright();
+  if (!pw) return stop('NOT RUN', `no Playwright found (--playwright=<dir>, the loader's, or ${QA_HOME}/.runtime)`);
+
+  const tmp = real(mkdtempSync(path.join(os.tmpdir(), 'qa-replay-selftest-')));
+  const page = readFileSync(path.join(demo, 'app.html'));
+  const server = http.createServer((req, res) => {
+    if (req.url.split('?')[0] === '/app.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
+    res.writeHead(404); res.end('not found');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+
+  const qaHome = path.join(tmp, 'qa');
+  const checkout = path.join(tmp, 'checkout');
+  const home = path.join(qaHome, 'replay-selftest');
+  const ticket = path.join(home, 'tickets', 'DEMO-1');
+  mkdirSync(checkout, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: checkout });
+  writeFileSync(path.join(home, 'qa.config.mjs'), `export default {
+  project: 'replay-selftest',
+  match: { path: ${JSON.stringify(checkout)} },
+  app: { baseURL: 'http://127.0.0.1:${port}', start: 'nothing to start: the replay self-test serves the demo page' },
+  login: null,
+  browser: { playwright: ${JSON.stringify(pw)} },
+};
+`);
+  const env = { ...process.env, QA_HOME: qaHome };
+  delete env.QA_CONFIG;
+
+  let good = true;
+  const ok = (name) => console.log(`ok ${name}`);
+  const fail = (name, why) => { good = false; console.log(`FAIL ${name}: ${why}`); };
+  const expectRun = async (name, cmd, args, { cwd = checkout, code = 0, has = [] } = {}) => {
+    const t0 = Date.now();
+    const r = await runAsync(cmd, args, { cwd, env });
+    const missing = has.filter((s) => !r.out.includes(s));
+    if (r.code !== code || missing.length) {
+      fail(name, `exit ${r.code} (wanted ${code})${missing.length ? `, missing ${missing.map((s) => JSON.stringify(s)).join(', ')}` : ''}\n${r.out.trim().split('\n').map((l) => `    ${l}`).join('\n')}`);
+    } else ok(`${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+    if (flags.includes('--verbose')) console.log(r.out.trim().split('\n').map((l) => `    ${l}`).join('\n'));
+  };
+
+  try {
+    await expectRun('install into a ticket folder', process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { cwd: tmp, has: ['INSTALLED:'] });
+    const repros = path.join(ticket, REPROS);
+    const command = path.join(repros, 'replay');
+    const same = KIT_FILES.every((f) => existsSync(path.join(repros, KIT_DIR, f)) && readFileSync(path.join(repros, KIT_DIR, f)).equals(readFileSync(path.join(HERE, f))));
+    const top = readdirSync(ticket);
+    if (!same) fail('the copies', `${repros}/${KIT_DIR} does not hold exact copies of ${KIT_FILES.join(', ')}`);
+    else if (!existsSync(command) || !(statSync(command).mode & 0o100)) fail('the command', `${command} is missing or not executable`);
+    else if (top.join() !== REPROS) fail('the folder', `the ticket folder's top holds ${top.join(', ')}; the copy step writes only into ${REPROS}/`);
+    else ok('the copies match their sources, the command is executable, and both sit in repros/');
+
+    copyFileSync(path.join(demo, 'bug-demo.mjs'), path.join(repros, 'defect-1.mjs'));
+    writeFileSync(path.join(repros, 'defect-2.mjs'), DEFECT_2);
+    writeFileSync(path.join(repros, 'groups.json'), `${JSON.stringify({ sha: 'selftest', set: 'bugfix-prompt-selftest', groups: [{ group: 1, defects: [1, 2] }, { group: 2, defects: [3], noReplay: [3] }] }, null, 2)}\n`);
+
+    await expectRun('replay 1 reproduces', command, ['1'], { has: ['RESULT: REPRODUCED', 'TIME:', 'DEFECT 1: REPRODUCED'] });
+    await expectRun('replay group 1 runs both defects', command, ['group', '1'], { has: ['(groups.json, bugfix-prompt-selftest)', 'DEFECT 1: REPRODUCED', 'DEFECT 2: NOT REPRODUCED', 'GROUP 1: 1 REPRODUCED, 1 NOT REPRODUCED'] });
+    await expectRun('replay group 2 lists its defect without running it', command, ['group', '2'], { has: ['DEFECT 3: NO REPLAY', 'GROUP 2: 1 NO REPLAY'] });
+    await expectRun('replay with no argument lists the scripts and groups', command, [], { has: ['defect scripts in', ': 1, 2', 'group 1: defects 1, 2'] });
+    await expectRun('replay 9 has no script', command, ['9'], { code: 3, has: ['DEFECT 9: NO SCRIPT'] });
+    await expectRun('replay group 7 is not a group', command, ['group', '7'], { code: 64, has: ['no group 7'] });
+    await expectRun('replay outside the checkout is not run', command, ['1'], { cwd: tmp, code: 3, has: ['RESULT: NOT RUN', 'inside the checkout'] });
+    await expectRun('install refuses a folder outside the QA home', process.execPath, [path.join(HERE, 'replay.mjs'), 'install', path.join(tmp, 'elsewhere')], { cwd: tmp, code: 64, has: ['not a ticket folder'] });
+    writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [1] }, { group: 2, defects: [1] }] }));
+    await expectRun('a defect in two groups is refused', command, ['group', '1'], { code: 2, has: ['RESULT: SCRIPT ERROR', 'defect 1 is in group 1 and group 2'] });
+  } finally {
+    server.close();
+  }
+  if (good) rmSync(tmp, { recursive: true, force: true });
+  else console.log(`the self-test's files are kept in ${tmp}`);
+  console.log(`SELFTEST: ${good ? 'ok' : 'FAILED'}`);
+  return good ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+
+let code;
+if (flags.includes('--help')) code = usage();
+else if (flags.includes('--selftest')) code = await selftest();
+else if (positional[0] === 'install') code = install(positional[1]);
+else if (!TICKET_DIR) code = usage(`this is a skill's copy. Replay with the ticket folder's copy, "<ticket folder>/repros/replay"; put it there with: node "${path.join(HERE, 'replay.mjs')}" install <ticket folder>`);
+else if (!positional.length) code = list();
+else if (positional[0] === 'group') code = positional.length === 2 ? await replayGroup(positional[1]) : usage('"replay group" takes one group number: replay group 1');
+else if (positional.length === 1) code = await replayOne(positional[0]);
+else code = usage();
+process.exitCode = code;

@@ -1,0 +1,7 @@
+{
+  "_comment": "The script builder and the rules for a run's shared helpers in lib/, and the project's kept page helpers runs start from and add to: the two skills whose browser subagents write item and case scripts.",
+  "scripts/page-script.mjs": ["heavy-test", "lite-test"],
+  "references/run-helpers.md": ["heavy-test", "lite-test"],
+  "scripts/kept-helpers.mjs": ["heavy-test", "lite-test"],
+  "references/kept-helpers.md": ["heavy-test", "lite-test"]
+}

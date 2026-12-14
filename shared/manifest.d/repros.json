@@ -1,0 +1,9 @@
+{
+  "_comment": "Owned by the repros builder: the clip runner, the page that draws a clip's frame, its demo page and self-test scripts, and the runner reference, shared by bug-video and pass-video. The loader they also need is listed in config.json.",
+  "scripts/clip-runner.mjs": ["bug-video", "pass-video"],
+  "scripts/clip-frame.html": ["bug-video", "pass-video"],
+  "scripts/clip-demo/app.html": ["bug-video", "pass-video"],
+  "scripts/clip-demo/bug-demo.mjs": ["bug-video", "pass-video"],
+  "scripts/clip-demo/pass-demo.mjs": ["bug-video", "pass-video"],
+  "references/clip-runner.md": ["bug-video", "pass-video"]
+}

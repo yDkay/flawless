@@ -1,0 +1,41 @@
+# The plugin's own checks (node tools/test.mjs), on macOS and Ubuntu with Node 20, the lowest Node the
+# plugin supports. It uses no secret: GitHub sets CI, so the leak checks, which need a private word list,
+# print as skipped, and so do the checks that need claude, which is not installed here.
+# The macOS job must pass. The Ubuntu job may fail without failing the run until it has passed once:
+# drop its continue-on-error then.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: node tools/test.mjs
+
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - run: node tools/test.mjs

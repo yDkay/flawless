@@ -1,0 +1,1808 @@
+#!/usr/bin/env node
+// Generated from shared/scripts/kept-helpers.mjs by tools/sync.mjs. Edit the source, not this copy.
+// The project's kept page helpers: the browser helpers runs keep between them, so a run starts from
+// checked tooling for the app instead of writing it again. The library is one folder per project,
+// <project home>/helpers/page/, which the loader's `where` names (`pageHelpers`). heavy-test and
+// lite-test use it at the start of their browser work and at their end:
+//
+//   node kept-helpers.mjs check <run folder>                         run every kept helper's self-check
+//                                                                     on the ready page, and copy the
+//                                                                     ones that pass into lib/
+//   node kept-helpers.mjs candidates <run folder> --base <base sha>   what this run may give back
+//   node kept-helpers.mjs keep <run folder> --base <base sha> --sha <sha>
+//                                                                     add, refresh and drop
+//   node kept-helpers.mjs warmup [--dry-run] [--again] [--notes <file>] [--route <path>]... [--work <folder>]
+//                                                                     setup's warm-up: a first library from
+//                                                                     the starter set, and the screen map
+//   node kept-helpers.mjs lint <file or folder> ...                   the static checks alone, no browser
+//   node kept-helpers.mjs --self-test
+//
+// Run it from inside the checkout under test: it reads the project config through the loader next to
+// it (where, get, login) and the branch's changed files through git. `--library <folder>` names
+// another library, and `--user <id>` signs in as another seeded user than users.default.
+//
+// A kept helper is one file, <name>.js, in run-helpers.md's format plus two things: its header ends
+// with when it was last seen working, and the file ends with its self-check.
+//
+//   // readSubmitted(page): the rows of the Submitted table, [] when empty, null when absent (5 s). Touches: src/pages/expenses.js. Checked on 271f771 (2026-11-07).
+//   const readSubmitted = async (page) => { ... };
+//   // check: const rows = await readSubmitted(page);
+//   // check: if (!Array.isArray(rows)) throw new Error('no Submitted table on the ready page');
+//   // check: return `${rows.length} rows`;
+//
+// The header ends with `Checked on <sha> (<YYYY-MM-DD>).`, or `Not checked yet.` for a helper written
+// by hand. Touches names the source files or folders the helper reads, or starts with `any` for one
+// that works on every screen (any dialog, any page). The `// check:` lines, at the end, are the inside
+// of an `async page => {}` function that runs on the ready page as the default user: it returns a short
+// text of what it found and throws when the helper does not work. It only reads: no save, no send, no
+// delete. It may go to another screen; the check brings the page back.
+//
+// check: a library with no helper prints `kept helpers: none` and opens no browser. Otherwise it signs
+// in through the loader, opens one browser through the run folder's `pw` (named helpers-check, closed
+// at the end), waits for the ready page, and runs the checks, at most 20 s each. A helper passes when
+// its check returns; one that throws, returns nothing, or needs a helper that failed is off for this
+// run. It copies each helper that passed into lib/ as its header and declaration (never over a file
+// there), and writes lib/.kept, the marker keep reads to tell a kept helper from a new one: one line per
+// library helper, `<name> TAB <the library file's sha256> TAB <ok, FAIL, off or not checked>`. One line
+// per helper also goes to <run folder>/helpers.log, for a person. When the check
+// cannot run at all (the sign-in, the browser, the ready page), every helper is `not checked` and off
+// for this run; keep never drops a helper for that. It never stops a run: exit 0, 2 on a usage error.
+// A second check on a run folder whose lib/.kept exists changes nothing.
+//
+// candidates: one line per new lib/ helper (not kept, not replaced) with the scripts that used it,
+// or why it may not be kept (it holds test data, it touches a file the branch changes), one line per
+// snippet file with the scripts that pasted it and the names it declares, and the start check's
+// failures. The keeper writes each helper it keeps to <run folder>/keep/<name>.js in the kept format.
+//
+// keep: the end-of-run step. A candidate in keep/ is added when its file passes the static checks,
+// holds no test data (no email, phone number, long number, id, data prefix, host, or a seeded user's
+// id), touches no file the branch changes (git diff <base>...<sha>, the uncommitted files and the
+// untracked ones), needs only helpers the library keeps, and its self-check passes now; at most 10
+// new helpers a run, in order of use, and the library stays within 600 lines. A kept helper that
+// passed this run's check gets the new `Checked on` stamp. One that failed it is dropped (moved to
+// helpers/page-dropped/), unless it touches a file the branch changes (other branches still have
+// that screen) or a new helper that replaces it was added. A helper that needs a dropped one is
+// dropped too. Nothing is changed in a file another run changed since this run's check. Prints one
+// line per outcome and a last `Page helpers:` line for the run's record; the lines also go to
+// helpers.log. Exit 0, 2 on a usage error.
+//
+// warmup: setup's step after the proof, which gives a new project a first library and a screen map. It
+// runs when the library holds no helper; when it holds some, it prints one `warm-up: offered` line and
+// writes nothing, unless --again (the user's yes). --dry-run says which of the two applies and writes
+// nothing. It signs in as the default user and the first listed user of each other role, and opens, read
+// only (a goto, never a click), the ready page, the routes given with --route, the links the nav
+// shows, and the routes the repo's own files declare, at most 20 pages per role. It fits the starter set
+// beside this script (../starter-helpers/) to the app: watchNotices to the UI library's notifications
+// (from package.json, or seen on the ready page), byTestId to the test id attribute (the repo's
+// Playwright config, or the one the pages use most). It runs each starter's self-check as the default
+// user, as check does, and writes each one that passes to the library, stamped `Checked on <sha>`,
+// never over a file there and within 600 lines; one that fails is left out with one line. Then it writes
+// the Screens heading of notes.md (--notes, else the loader's notes): one line per screen a role reached,
+// with its route, the roles that reach it, the nav link to it, and what ready looks like, from labels
+// and headings only (a heading with a digit, an email, or that differs by role is left out). Lines of the
+// old heading for routes it did not map stay; the old file is copied to notes.md.<stamp>.bak first. It
+// never stops setup: a last `Warm-up:` line says what it did, or `Warm-up: not done: <why>`; exit 0, 2 on
+// a usage error. It works in a folder of its own (--work, else a temporary one it deletes), with the
+// sign-in states deleted at its end.
+//
+// Writes only in the run folder and the library (and helpers/page-dropped/ beside it); warmup also writes
+// the notes file and its work folder.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { IDENT, HEADER, FULFILL, normal, parseError, topNames, mentions, helpersFor, runsAtLoad } from './page-script.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const LOADER = path.join(here, 'qa-config.mjs');
+const MAX_NEW = 10;
+const MAX_LINES = 600;
+const CHECK_MS = 20000;
+const BATCH = 10;
+const MARK = 'KEPT-HELPERS ';
+const STAMP = / (?:Checked on ([0-9a-f]{7,40}) \((\d{4}-\d{2}-\d{2})\)|Not checked yet)\.$/;
+const CHECK_LINE = /^\/\/ check:(?: (.*))?$/;
+const FILE_NAME = new RegExp(`^${IDENT}\\.js$`);
+const EXT = '[cm]?[jt]sx?|vue|svelte|rb|py|php|erb|html?|s?css|go|java|kt|cs|exs?|graphql|gql|json';
+const FILE_TOKEN = new RegExp(`(?:^|[\\s(,;])((?:[\\w@$.\\[\\]-]+\\/)+[\\w@$.\\[\\]-]*|[\\w@$.-]+\\.(?:${EXT}))(?=$|[\\s),;.])`, 'g');
+const ROUTE_TOKEN = /(?:^|[\s(,;])(\/[\w:.[\]/-]*)/g;
+const DATA = [
+  [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/, 'an email address'],
+  [/\+\d[\d\s().-]{7,}\d/, 'a phone number'],
+  [/\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/, 'a phone number'],
+  [/\b\d{3}[\s.-]\d{4}\b/, 'a phone number'],
+  [/\b\d{7,}\b/, 'a long number (an id, a phone, a record)'],
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, 'an id'],
+  [/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{20,}\b/i, 'an id'],
+  [/\b(?:QA|LITE)-[A-Z]*\d+-/, "a run's data prefix"],
+  [/\bhttps?:\/\//i, 'a host: use new URL(page.url()).origin'],
+];
+
+// A helper finds, waits and collects; one that answers a request itself fakes the app's answer, so a run
+// would test a stand-in and a clip would show what the app did not do (page-script.mjs refuses to paste one).
+const FAKES = "it answers a request itself (route.fulfill): a helper never fakes the app's answer; to hold a request, let it go on later with route.fallback() or route.continue()";
+
+class Usage extends Error {}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const now = () => new Date().toISOString();
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const oneLine = (s, n = 240) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// ---------- the kept format ----------
+
+// Touches, as its header writes it: what follows `Touches:`, without the stamp and the last period.
+export function touchesOf(header) {
+  const m = / Touches: (.+)$/.exec(String(header || '').replace(STAMP, ''));
+  return m ? m[1].replace(/\.+$/, '').trim() : '';
+}
+
+// The file and folder names and the routes a Touches text names.
+export function touchTokens(text) {
+  const files = [...String(text).matchAll(FILE_TOKEN)].map((m) => m[1].replace(/\.+$/, '').replace(/^\.\//, '')).filter(Boolean);
+  const routes = [...String(text).matchAll(ROUTE_TOKEN)].map((m) => m[1]);
+  return { files, routes, any: /^any\b/i.test(String(text).trim()) };
+}
+
+// The first changed file a Touches text reaches, or null. A route reaches a file that has one of its
+// segments as a folder or a file name (/team reaches src/pages/team.js): a loose match, so a helper of
+// a changed screen is held back rather than kept.
+export function touchHit(text, changed) {
+  const { files, routes } = touchTokens(text);
+  for (const t of files) {
+    for (const f of changed) {
+      if (t.endsWith('/') ? (f.startsWith(t) || f.includes(`/${t}`)) : (f === t || f.endsWith(`/${t}`) || f.startsWith(`${t}/`) || f.includes(`/${t}/`))) return f;
+    }
+  }
+  for (const r of routes) {
+    const segs = r.split('/').map((s) => s.toLowerCase()).filter((s) => s.length >= 3 && !/^[:[]/.test(s));
+    for (const f of changed) {
+      const parts = f.toLowerCase().split('/').flatMap((p) => [p, p.replace(/\.[^.]+$/, '')]);
+      if (segs.some((s) => parts.includes(s))) return f;
+    }
+  }
+  return null;
+}
+
+// What test data a text holds, or null.
+export function dataIn(text, ids = []) {
+  for (const [re, what] of DATA) {
+    const m = re.exec(text);
+    if (m) return `${what} (${oneLine(m[0], 40)})`;
+  }
+  for (const id of ids) {
+    if (String(id).length >= 3 && [`'${id}'`, `"${id}"`, `\`${id}\``].some((q) => text.includes(q))) return `a seeded user's id (${id})`;
+  }
+  return null;
+}
+
+// One kept file read: { name, file, header, decl (the header and the declaration: the lib/ copy),
+// check, touches, problems }. Problems are what the format alone shows. A candidate in keep/ needs no
+// stamp (stamp false): keep writes it.
+export function parseKept(text, file = '', stamp = true) {
+  const src = normal(String(text || ''));
+  const lines = src.split('\n');
+  const header = lines[0] || '';
+  const out = { file, header, decl: '', check: '', touches: '', problems: [], text: src };
+  const m = HEADER.exec(header);
+  if (!m || !/ Touches: \S/.test(header)) {
+    out.problems.push('the first line is not a header: // <name>(<arguments>): <what it does>. Touches: <source files, or any ...>. Checked on <sha> (<date>).');
+    return out;
+  }
+  out.name = m[1];
+  if (out.name.startsWith('__kh')) out.problems.push('a name that starts with __kh is the check\'s own');
+  const base = path.basename(file);
+  if (file && base !== `${out.name}.js`) out.problems.push(`the file is ${base} and its header names ${out.name}`);
+  if (stamp && !STAMP.test(header)) out.problems.push('the header ends with `Checked on <sha> (<YYYY-MM-DD>).` or `Not checked yet.`');
+  out.touches = touchesOf(header);
+  const t = touchTokens(out.touches);
+  if (!t.any && !t.files.length) out.problems.push(`Touches names no source file or folder (${out.touches || 'nothing'}): name the files the helper reads, or start it with "any" for a helper that works on every screen`);
+  let end = lines.length;
+  while (end > 1 && CHECK_LINE.test(lines[end - 1])) end--;
+  out.decl = lines.slice(0, end).join('\n');
+  out.check = lines.slice(end).map((l) => CHECK_LINE.exec(l)[1] || '').join('\n');
+  if (lines.slice(1, end).some((l) => CHECK_LINE.test(l))) out.problems.push('every // check: line goes at the end of the file');
+  if (!out.check.trim()) out.problems.push('no self-check: end the file with // check: lines that call the helper on the ready page, return what it found, and throw when it does not work');
+  const err = parseError(out.decl);
+  if (err) {
+    out.problems.push(`syntax error: ${err.message}`);
+  } else {
+    const names = topNames(out.decl);
+    if (names.length !== 1 || names[0] !== out.name) out.problems.push(`one helper per file: it declares ${names.join(', ') || 'nothing'} at its top level and its header names ${out.name}`);
+  }
+  if (out.check.trim()) {
+    const cerr = parseError(out.check);
+    if (cerr) out.problems.push(`its check does not parse: ${cerr.message}`);
+  }
+  return out;
+}
+
+const keptText = (k, stampLine) => `${[stampLine ?? k.header, ...k.decl.split('\n').slice(1), ...k.check.split('\n').map((l) => (l ? `// check: ${l}` : '// check:'))].join('\n')}\n`;
+const stamped = (header, sha) => `${header.replace(STAMP, '').replace(/\.?$/, '.')} Checked on ${sha} (${today()}).`;
+const asLib = (k) => ({ name: k.name, text: k.decl });
+
+// Every helper of a folder: [{ ...parseKept, path, raw }], sorted by name; files that are not <name>.js are left out.
+function readFolder(dir, stamp = true) {
+  if (!dir || !fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => FILE_NAME.test(f)).sort().map((f) => {
+    const p = path.join(dir, f);
+    const raw = fs.readFileSync(p, 'utf8');
+    return { ...parseKept(raw, p, stamp), path: p, raw };
+  });
+}
+
+// The problems a helper has among the helpers it may call: its format's, then whether it runs code at
+// load (with the helpers it calls), then its test data.
+function problemsOf(k, known, ids) {
+  const out = [...k.problems];
+  if (out.length) return out;
+  const deps = helpersFor(known.filter((h) => h.name !== k.name), [k.decl.split('\n').slice(1).join('\n'), k.check]);
+  const why = runsAtLoad([...deps.map((d) => d.text), k.decl].join('\n'));
+  if (why) out.push(`it runs code when a script loads (${why})`);
+  if (FULFILL.test([...k.decl.split('\n').slice(1), k.check].join('\n'))) out.push(FAKES);
+  const data = dataIn([k.header.replace(STAMP, ''), ...k.decl.split('\n').slice(1), k.check].join('\n'), ids);
+  if (data) out.push(`it holds ${data}`);
+  return out;
+}
+
+// The names in `names` and every helper they call, through `known`, in known's order.
+function closure(known, names) {
+  const want = known.filter((h) => names.includes(h.name));
+  return helpersFor(known, want.map((h) => h.decl.split('\n').slice(1).join('\n') + '\n' + h.check)).concat(want)
+    .filter((h, i, a) => a.indexOf(h) === i)
+    .sort((a, b) => known.indexOf(a) - known.indexOf(b));
+}
+
+// ---------- the browser ----------
+
+// What the check needs from the project config, through the loader: the base URL, the ready page of
+// the user it signs in as, and the seeded users' ids.
+function appInfo(cwd, user) {
+  const get = (key) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', key], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const baseURL = get('app.baseURL');
+  const users = get('users');
+  const id = user || users.default;
+  const entry = (users.list || []).find((u) => u.id === id) || {};
+  const ready = { ...get('app.ready'), ...(entry.ready || {}) };
+  return { baseURL, user: id, ready, ids: (users.list || []).map((u) => u.id) };
+}
+
+function realLogin(user, stateFile, cwd) {
+  const r = spawnSync(process.execPath, [LOADER, 'login', user, '--state', stateFile], { cwd, encoding: 'utf8', timeout: 150000 });
+  if (r.status === 0) return null;
+  const last = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('skipped a home config')).pop();
+  return `the sign-in as ${user} failed (exit ${r.status ?? 'killed'})${last ? `: ${oneLine(last, 160)}` : ''}`;
+}
+
+function pwCall(run, args, timeout) {
+  const r = spawnSync(path.join(run, 'pw'), args, { cwd: run, encoding: 'utf8', env: { ...process.env, PW_TIMEOUT: String(timeout) }, timeout: (timeout + 20) * 1000, maxBuffer: 1 << 24 });
+  return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+// The run-code script that runs the checks of `members` on the ready page, with every helper in
+// `decls` declared.
+export function checkScript(decls, members, app) {
+  const r = { url: `${app.baseURL}${app.ready.path || '/'}`, waitFor: app.ready.waitFor || null, goneText: app.ready.goneText || null, timeoutMs: app.ready.timeoutMs || 60000 };
+  const lines = [
+    'async page => {',
+    `const __khR = ${JSON.stringify(r)};`,
+    'const __khReady = async () => {',
+    '  const t0 = Date.now();',
+    '  const left = () => Math.max(1000, __khR.timeoutMs - (Date.now() - t0));',
+    "  await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs });",
+    "  if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
+    "  if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
+    '};',
+    "const __khMsg = (e) => String((e && e.message) || e).split('\\n')[0].slice(0, 240);",
+    `try { await __khReady(); } catch (e) { return ${JSON.stringify(MARK)} + JSON.stringify({ lost: 'the ready page did not load: ' + __khMsg(e) }); }`,
+  ];
+  for (const h of decls) lines.push(`// ---- kept ${h.name}.js`, ...h.decl.split('\n'));
+  lines.push('const __khChecks = [');
+  for (const h of members) lines.push(`[${JSON.stringify(h.name)}, async () => {`, ...h.check.split('\n'), '}],');
+  lines.push(
+    '];',
+    'const __khOut = [];',
+    'const __khHome = page.url();',
+    'const __khLate = {};',
+    'for (const [name, fn] of __khChecks) {',
+    '  let r;',
+    '  try {',
+    '    const p = Promise.resolve().then(fn);',
+    '    p.catch(() => {});',
+    `    const v = await Promise.race([p, page.waitForTimeout(${CHECK_MS}).then(() => __khLate, () => __khLate)]);`,
+    `    if (v === __khLate) r = { name, ok: false, why: 'the check took over ${CHECK_MS / 1000} s' };`,
+    "    else if (v === undefined || v === null || v === false || v === '') r = { name, ok: false, why: 'the check returned ' + JSON.stringify(v ?? null) + ', not what it found' };",
+    "    else r = { name, ok: true, said: (typeof v === 'string' ? v : JSON.stringify(v)).replace(/\\s+/g, ' ').slice(0, 160) };",
+    '  } catch (e) { r = { name, ok: false, why: __khMsg(e) }; }',
+    '  __khOut.push(r);',
+    '  if (page.url() !== __khHome) {',
+    "    try { await __khReady(); } catch (e) { __khOut.push({ lost: 'the ready page did not come back after the check of ' + name + ': ' + __khMsg(e) }); break; }",
+    '  }',
+    '}',
+    `return ${JSON.stringify(MARK)} + JSON.stringify(__khOut);`,
+    '}',
+  );
+  return `${lines.join('\n')}\n`;
+}
+
+// The check's result from run-code's output, or null.
+export function parseResult(out) {
+  for (const line of String(out).split('\n').reverse()) {
+    const at = line.indexOf(MARK);
+    if (at < 0) continue;
+    let text = line.trim();
+    try { if (text.startsWith('"')) text = JSON.parse(text); } catch { /* the line as printed */ }
+    const i = text.indexOf(MARK);
+    try { return JSON.parse(text.slice(i + MARK.length)); } catch { return null; }
+  }
+  return null;
+}
+
+// Runs the checks of `members` (with every helper in `known` they call) in one signed-in browser of the
+// run folder. Returns Map name -> { ok, said | why, notChecked }.
+function runChecks(run, known, members, opts, label) {
+  const results = new Map();
+  const mark = (names, why) => { for (const n of names) if (!results.has(n)) results.set(n, { ok: false, notChecked: true, why }); };
+  if (!members.length) return results;
+  const browser = `helpers-${label}`;
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-helpers-'));
+  const stateFile = path.join(stateDir, 'state.json');
+  try {
+    const failed = (opts.login || realLogin)(opts.app.user, stateFile, opts.cwd);
+    if (failed) { mark(members.map((m) => m.name), failed); return results; }
+    pwCall(run, [`-s=${browser}`, 'close'], 30);
+    const open = pwCall(run, [`-s=${browser}`, 'open', '--browser=chromium', opts.app.baseURL], 60);
+    if (open.code !== 0) { mark(members.map((m) => m.name), `the browser did not open (exit ${open.code}): ${oneLine(open.out.split('\n').filter(Boolean).pop(), 160)}`); return results; }
+    const load = pwCall(run, [`-s=${browser}`, 'state-load', stateFile], 60);
+    if (load.code !== 0) { mark(members.map((m) => m.name), `the sign-in state did not load (exit ${load.code})`); return results; }
+    // One run-code call: the array of results, { lost }, or null when it gave no answer (a native
+    // dialog a check opened holds the page: the CLI then ends the call with no result).
+    let n = 0;
+    const call = (batch) => {
+      const decls = closure(known, batch.map((b) => b.name));
+      const file = `helpers-${label}-${++n}.js`;
+      fs.writeFileSync(path.join(run, file), checkScript(decls, batch, opts.app));
+      const timeout = Math.min(570, 30 + Math.ceil((opts.app.ready.timeoutMs || 60000) / 1000) + batch.length * (CHECK_MS / 1000 + 5));
+      const res = pwCall(run, [`-s=${browser}`, '--raw', 'run-code', '--filename', file], timeout);
+      const got = parseResult(res.out);
+      if (got) return got;
+      pwCall(run, [`-s=${browser}`, 'dialog-dismiss'], 30);
+      return { none: `exit ${res.code}${res.out.trim() ? `: ${oneLine(res.out.split('\n').filter(Boolean).pop(), 160)}` : ''}` };
+    };
+    const take = (batch, got) => {
+      for (const r of got) {
+        if (r.lost) { mark(batch.map((b) => b.name), r.lost); break; }
+        results.set(r.name, r.ok ? { ok: true, said: r.said } : { ok: false, why: r.why });
+      }
+      mark(batch.map((b) => b.name), 'the check script returned no line for it');
+    };
+    const silent = [];
+    for (let i = 0; i < members.length; i += BATCH) {
+      const batch = members.slice(i, i + BATCH);
+      const got = call(batch);
+      if (Array.isArray(got)) { take(batch, got); continue; }
+      if (got.lost) { mark(batch.map((b) => b.name), got.lost); continue; }
+      if (batch.length === 1) { silent.push([batch[0], got.none]); continue; }
+      for (const b of batch) {
+        const one = call([b]);
+        if (Array.isArray(one)) take([b], one);
+        else if (one.lost) mark([b.name], one.lost);
+        else silent.push([b, one.none]);
+      }
+    }
+    // A check that alone gives no answer is the helper's fault when other checks answered; when none
+    // did, the browser is at fault, and every helper is not checked.
+    const answered = [...results.values()].some((r) => !r.notChecked);
+    for (const [b, why] of silent) {
+      if (answered) results.set(b.name, { ok: false, why: `its check gave no answer (${why}): a native dialog it opened, or a crash, held the page` });
+      else mark([b.name], `the check script did not finish (${why})`);
+    }
+    return results;
+  } finally {
+    pwCall(run, [`-s=${browser}`, 'close'], 30);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+// ---------- the run folder ----------
+
+function checkRun(run) {
+  if (!run) throw new Usage('name the run folder');
+  if (!fs.existsSync(run) || !fs.statSync(run).isDirectory()) throw new Usage(`no run folder at ${run}`);
+}
+
+function log(run, lines) {
+  if (lines.length) fs.appendFileSync(path.join(run, 'helpers.log'), lines.map((l) => `${now()} ${l}\n`).join(''));
+}
+
+// lib/.kept: name -> { hash: the library file's sha256 when the check read it, outcome: ok, FAIL, off or
+// not checked }, or null when this run had no check.
+function readKept(run) {
+  const f = path.join(run, 'lib', '.kept');
+  if (!fs.existsSync(f)) return null;
+  const m = new Map();
+  for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+    const [name, hash, outcome] = line.split('\t');
+    if (name) m.set(name, { hash: hash || '', outcome: outcome || 'ok' });
+  }
+  return m;
+}
+
+// How many scripts at the run folder's top that pasted a piece, by the builder's `// ---- ` line.
+function usesOf(run, label) {
+  const line = `// ---- ${label}`;
+  let n = 0;
+  for (const f of fs.readdirSync(run)) {
+    if (!f.endsWith('.js') || f.startsWith('helpers-')) continue;
+    try { if (fs.readFileSync(path.join(run, f), 'utf8').split('\n').includes(line)) n++; } catch { /* a file that went away */ }
+  }
+  return n;
+}
+
+// The files this branch changes: the three-dot diff from the base, the uncommitted files and the
+// untracked ones. null when git cannot say.
+export function changedFiles(base, sha, cwd) {
+  const git = (args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+  try {
+    const set = new Set();
+    for (const out of [git(['diff', '--name-only', `${base}...${sha || 'HEAD'}`]), git(['diff', '--name-only', 'HEAD']), git(['ls-files', '--others', '--exclude-standard'])]) {
+      for (const f of out.split('\n')) if (f.trim()) set.add(f.trim());
+    }
+    return [...set];
+  } catch {
+    return null;
+  }
+}
+
+function libraryOf(opts) {
+  if (opts.library) return path.resolve(opts.library);
+  const where = JSON.parse(execFileSync(process.execPath, [LOADER, 'where'], { cwd: opts.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  if (!where.pageHelpers) throw new Usage('the loader names no kept library (the config has no project): nothing to keep');
+  return where.pageHelpers;
+}
+
+function withLock(dir, fn) {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, '.lock');
+  const until = Date.now() + 15000;
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let age = 0;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
+      if (age > 60000) { try { fs.rmdirSync(lock); } catch { /* another run took it */ } continue; }
+      if (Date.now() > until) throw new Usage(`the kept library ${dir} has been locked by another run for 15 s; run keep again`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { /* gone */ } }
+}
+
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+// ---------- the commands ----------
+
+export function check(run, opts = {}) {
+  checkRun(run);
+  const libDir = path.join(run, 'lib');
+  const keptFile = path.join(libDir, '.kept');
+  if (fs.existsSync(keptFile)) {
+    const names = [...readKept(run)].filter(([, v]) => v.outcome === 'ok').map(([n]) => n);
+    return [`kept helpers: already checked for this run (${names.length ? names.join(', ') : 'none'} in lib/)`];
+  }
+  const library = libraryOf(opts);
+  const all = readFolder(library);
+  fs.mkdirSync(libDir, { recursive: true });
+  if (!all.length) {
+    fs.writeFileSync(keptFile, '');
+    return [`kept helpers: none (no helper in ${library} yet)`];
+  }
+  if (!fs.existsSync(path.join(run, 'pw'))) throw new Usage(`no pw in ${run}: prepare the run folder's browser files first`);
+  opts.app = opts.app || appInfo(opts.cwd, opts.user);
+  const result = new Map();
+  for (const k of all) {
+    const p = problemsOf(k, all.filter((h) => !h.problems.length).map(asLib), opts.app.ids);
+    if (p.length) result.set(k.name || path.basename(k.path), { ok: false, why: p[0] });
+  }
+  const sound = all.filter((k) => !result.has(k.name));
+  for (const [n, r] of runChecks(run, sound, sound, opts, 'check')) result.set(n, r);
+  // A helper that calls one that is off is off too.
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const k of sound) {
+      const r = result.get(k.name);
+      if (!r || !r.ok) continue;
+      const dep = helpersFor(sound.filter((h) => h.name !== k.name).map(asLib), [k.decl.split('\n').slice(1).join('\n')]).find((d) => !result.get(d.name)?.ok);
+      if (dep) { result.set(k.name, { ok: false, off: true, why: `needs ${dep.name}, which is off` }); grew = true; }
+    }
+  }
+  const lines = [];
+  const logLines = [];
+  const kept = [];
+  for (const k of all) {
+    const name = k.name || path.basename(k.path);
+    const r = result.get(name) || { ok: false, notChecked: true, why: 'not checked' };
+    if (r.ok) {
+      try {
+        fs.writeFileSync(path.join(libDir, `${name}.js`), `${k.decl}\n`, { flag: 'wx' });
+        kept.push(`${name}\t${sha256(k.raw)}\tok`);
+        lines.push(`ok ${name}: ${r.said}`);
+        logLines.push(`check ${name} ok: ${oneLine(r.said, 160)}`);
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        kept.push(`${name}\t${sha256(k.raw)}\tnot checked`);
+        result.set(name, { ok: false, notChecked: true, why: 'lib/ already had a file of that name' });
+        lines.push(`not checked ${name}: lib/${name}.js was already there, left as it was`);
+        logLines.push(`check ${name} not checked: lib/${name}.js was already there`);
+      }
+    } else {
+      const word = r.notChecked ? 'not checked' : r.off ? 'off' : 'FAIL';
+      kept.push(`${name}\t${sha256(k.raw)}\t${word}`);
+      lines.push(`${r.notChecked ? 'not checked' : 'OFF'} ${name}: ${r.why}`);
+      logLines.push(`check ${name} ${word}: ${oneLine(r.why)}`);
+    }
+  }
+  fs.writeFileSync(keptFile, kept.map((l) => `${l}\n`).join(''));
+  log(run, logLines);
+  const off = all.map((k) => k.name || path.basename(k.path)).filter((n) => !result.get(n)?.ok);
+  lines.push(`kept helpers: ${all.length - off.length} of ${all.length} in lib/${off.length ? `; off for this run: ${off.join(', ')}` : ''}`);
+  return lines;
+}
+
+// Why the rules hold a run's new lib/ helper back from the library, or null: it holds test data, it
+// touches a file the branch changes, or it touches source files and the changed files are unknown.
+function heldBy(h, changed, ids) {
+  if (FULFILL.test(h.decl.split('\n').slice(1).join('\n'))) return FAKES;
+  const data = dataIn(h.decl.split('\n').slice(1).join('\n'), ids);
+  if (data) return `it holds ${data}`;
+  const touches = touchesOf(h.header);
+  const hit = changed ? touchHit(touches, changed) : null;
+  if (hit) return `touches ${hit}, which this branch changes`;
+  if (!changed && touchTokens(touches).files.length) return 'the changed files are unknown';
+  return null;
+}
+
+// The lib/ helpers of a run that replace another: the replaced name -> the new one.
+function replacements(lib) {
+  const out = new Map();
+  for (const h of lib) {
+    const m = new RegExp(`\\bReplaces (${IDENT})`).exec(h.header);
+    if (m && m[1] !== h.name) out.set(m[1], h.name);
+  }
+  return out;
+}
+
+export function candidates(run, opts = {}) {
+  checkRun(run);
+  if (!opts.base) throw new Usage('name the base sha: --base <base sha>');
+  const changed = changedFiles(opts.base, opts.sha, opts.cwd);
+  const kept = readKept(run) || new Map();
+  const ids = opts.ids || [];
+  const lib = readFolder(path.join(run, 'lib'));
+  const replacedBy = replacements(lib);
+  const lines = [changed ? `changed files: ${changed.length} (the branch's diff from ${opts.base}, the uncommitted and the untracked files)` : `changed files: git could not list them, so no helper that touches a source file may be kept`];
+  for (const h of lib) {
+    if (kept.get(h.name)?.outcome === 'ok') continue;
+    const why = replacedBy.has(h.name) ? `replaced by ${replacedBy.get(h.name)}` : heldBy(h, changed, ids);
+    lines.push(why ? `lib/${h.name}.js: not kept: ${why}` : `lib/${h.name}.js: may be kept; used in ${plural(usesOf(run, `lib/${h.name}.js`), 'script')}. ${h.header.slice(3)}`);
+  }
+  for (const f of fs.readdirSync(run).filter((x) => x.endsWith('.snippet')).sort()) {
+    const text = normal(fs.readFileSync(path.join(run, f), 'utf8'));
+    const names = topNames(text);
+    lines.push(`${f}: pasted in ${plural(usesOf(run, `part: ${f}`), 'script')}; declares ${names.length ? names.join(', ') : 'nothing'}`);
+  }
+  const failed = [...kept].filter(([, v]) => v.outcome === 'FAIL' || v.outcome === 'off').map(([n]) => n);
+  if (failed.length) lines.push(`kept helpers that failed this run's start check: ${failed.join(', ')} (a fixed one is a new helper whose header says Replaces <name>)`);
+  if (lines.length === 1) lines.push('nothing new: no lib/ helper of this run and no snippet');
+  lines.push(`write each helper you keep to ${path.join(run, 'keep')}/<name>.js in the kept format, then run keep`);
+  return lines;
+}
+
+export function keep(run, opts = {}) {
+  checkRun(run);
+  if (!opts.base || !opts.sha) throw new Usage('name the base sha and the run\'s sha: --base <base sha> --sha <sha>');
+  const library = libraryOf(opts);
+  const changed = changedFiles(opts.base, opts.sha, opts.cwd);
+  const start = readKept(run) || new Map();
+  const lib = readFolder(path.join(run, 'lib'));
+  const cands = readFolder(path.join(run, 'keep'), false);
+  const out = [];
+  const logLines = [];
+  const say = (line) => { out.push(line); logLines.push(`keep ${line}`); };
+  let ids = opts.ids;
+  const needApp = () => { if (!opts.app) opts.app = appInfo(opts.cwd, opts.user); return opts.app; };
+  if (!ids) { try { ids = needApp().ids; } catch { ids = []; } }
+
+  return withLock(library, () => {
+    const libraryNow = readFolder(library);
+    const byName = new Map(libraryNow.map((k) => [k.name, k]));
+    const unchanged = (name) => { const k = byName.get(name); return !!k && start.has(name) && start.get(name).hash === sha256(k.raw); };
+    const libReplaced = new Map();
+    for (const h of lib) {
+      const m = new RegExp(`\\bReplaces (${IDENT})`).exec(h.header);
+      if (m && m[1] !== h.name && start.get(h.name)?.outcome !== 'ok') libReplaced.set(m[1], h.name);
+    }
+
+    // 1. The candidates, by their files alone.
+    const usable = [];
+    const known = [...libraryNow.filter((k) => !k.problems.length), ...cands.filter((c) => !c.problems.length)].map(asLib);
+    for (const c of cands) {
+      const name = c.name || path.basename(c.path);
+      const p = problemsOf(c, known, ids);
+      const hit = changed ? touchHit(c.touches, changed) : null;
+      const why = p.length ? p[0]
+        : byName.has(c.name) ? `the library already has ${c.name}: a changed helper is a new one whose header says Replaces ${c.name}`
+        : libReplaced.has(c.name) ? `this run replaced it with ${libReplaced.get(c.name)}`
+        : hit ? `touches ${hit}, which this branch changes`
+        : !changed && touchTokens(c.touches).files.length ? 'the branch\'s changed files could not be read'
+        : null;
+      if (why) say(`${name} held back: ${why}`);
+      else usable.push(c);
+    }
+    // The run's new lib/ helpers the keeper did not write to keep/ and the rules hold back (test data, a
+    // file the branch changes): named too, so the record says what candidates said.
+    const candNames = new Set(cands.map((c) => c.name));
+    const replacedBy = replacements(lib);
+    for (const h of lib) {
+      if (!h.name || candNames.has(h.name) || replacedBy.has(h.name) || start.get(h.name)?.outcome === 'ok') continue;
+      const why = heldBy(h, changed, ids);
+      if (why) say(`${h.name} held back: ${why} (lib/${h.name}.js, not offered)`);
+    }
+
+    // 2. Their checks, with the library's helpers that passed this run declared beside them.
+    const passedKept = libraryNow.filter((k) => start.get(k.name)?.outcome === 'ok' && unchanged(k.name) && !k.problems.length);
+    let checked = new Map();
+    if (usable.length) {
+      const pool = [...passedKept, ...usable];
+      checked = runChecks(run, pool, usable, { ...opts, app: needApp() }, 'keep');
+      logLines.push(...usable.map((c) => { const r = checked.get(c.name) || {}; return `keep-check ${c.name} ${r.ok ? `ok: ${oneLine(r.said, 160)}` : `${r.notChecked ? 'not checked' : 'FAIL'}: ${oneLine(r.why)}`}`; }));
+    }
+
+    // 3. What the library becomes.
+    const lines = (k) => k.raw.split('\n').filter((l, i, a) => i < a.length - 1 || l).length;
+    const drop = new Map();
+    const refresh = [];
+    for (const [name, { outcome: state }] of start) {
+      if (!byName.has(name)) continue;
+      if (!unchanged(name)) { say(`${name} left as it is: another run changed it since this run's check`); continue; }
+      const k = byName.get(name);
+      if (state === 'FAIL' || state === 'off') {
+        const hit = changed ? touchHit(k.touches, changed) : null;
+        if (!changed) say(`${name} kept: it failed this run's check, and the branch's changed files could not be read`);
+        else if (hit) say(`${name} kept: it failed this run's check on ${hit}, which this branch changes; other branches still have that screen`);
+        else drop.set(name, state === 'off' ? 'a helper it calls was off this run' : 'it failed this run\'s check');
+      } else if (state === 'ok') {
+        refresh.push(name);
+      }
+    }
+    const order = usable
+      .filter((c) => checked.get(c.name)?.ok)
+      .map((c) => ({ c, uses: usesOf(run, `lib/${c.name}.js`) }))
+      .sort((a, b) => b.uses - a.uses || a.c.name.localeCompare(b.c.name));
+    for (const c of usable) {
+      const r = checked.get(c.name);
+      if (r && !r.ok) say(`${c.name} held back: its check ${r.notChecked ? `did not run: ${r.why}` : `failed: ${r.why}`}`);
+    }
+    let total = libraryNow.filter((k) => !drop.has(k.name)).reduce((n, k) => n + lines(k), 0);
+    const add = [];
+    for (const { c } of order) {
+      const repl = new RegExp(`\\bReplaces (${IDENT})`).exec(c.header);
+      const replaces = repl && byName.has(repl[1]) ? repl[1] : null;
+      const size = keptText(c, stamped(c.header, opts.sha)).split('\n').length - 1;
+      const freed = replaces && !drop.has(replaces) ? lines(byName.get(replaces)) : 0;
+      if (add.length >= MAX_NEW) { say(`${c.name} held back: ${MAX_NEW} helpers were added this run`); continue; }
+      if (total + size - freed > MAX_LINES) { say(`${c.name} held back: the library would pass ${MAX_LINES} lines`); continue; }
+      add.push(c);
+      total += size - freed;
+      if (replaces) drop.set(replaces, `replaced by ${c.name}`);
+    }
+    // A helper that calls one that goes, and is not going itself, goes too; so does an added one.
+    const stays = () => [...libraryNow.filter((k) => !drop.has(k.name)), ...add];
+    for (let grew = true; grew;) {
+      grew = false;
+      const pool = stays();
+      const all = [...libraryNow, ...cands].map(asLib);
+      for (const k of pool) {
+        const dep = helpersFor(all.filter((h) => h.name !== k.name), [k.decl.split('\n').slice(1).join('\n'), k.check]).find((d) => !pool.some((p) => p.name === d.name));
+        if (!dep) continue;
+        grew = true;
+        if (add.includes(k)) { add.splice(add.indexOf(k), 1); say(`${k.name} held back: it needs ${dep.name}, which the library does not keep`); }
+        else drop.set(k.name, `it needs ${dep.name}, which goes`);
+      }
+    }
+
+    // 4. Write it.
+    const dropped = path.join(path.dirname(library), 'page-dropped');
+    for (const [name, why] of drop) {
+      const k = byName.get(name);
+      if (start.has(name) && !unchanged(name)) { say(`${name} kept: another run changed it since this run's check`); continue; }
+      fs.mkdirSync(dropped, { recursive: true });
+      fs.renameSync(k.path, path.join(dropped, `${name}-${opts.sha}.js`));
+      say(`${name} dropped: ${why}`);
+    }
+    for (const c of add) {
+      writeAtomic(path.join(library, `${c.name}.js`), keptText(c, stamped(c.header, opts.sha)));
+      say(`${c.name} added: ${c.header.replace(STAMP, '').slice(3)}`);
+    }
+    let refreshed = 0;
+    for (const name of refresh) {
+      if (drop.has(name) || !unchanged(name)) continue;
+      const k = byName.get(name);
+      writeAtomic(k.path, keptText(k, stamped(k.header, opts.sha)));
+      refreshed++;
+    }
+    const final = readFolder(library);
+    const size = final.reduce((n, k) => n + lines(k), 0);
+    const addedNames = add.map((c) => c.name);
+    const droppedNames = [...drop.keys()].filter((n) => !fs.existsSync(path.join(library, `${n}.js`)));
+    const held = out.filter((l) => / held back: /.test(l)).map((l) => l.split(' ')[0]);
+    const passed = [...start.values()].filter((v) => v.outcome === 'ok').length;
+    const offNames = [...start].filter(([, v]) => v.outcome !== 'ok').map(([n]) => n);
+    const list = (names) => (names.length ? names.join(', ') : 'none');
+    const summary = `Page helpers: ${start.size ? `${passed} of ${start.size} kept helpers passed the start check${offNames.length ? ` (off this run: ${offNames.join(', ')})` : ''}.` : 'no kept helper was checked at the start.'} Added: ${list(addedNames)}. Dropped: ${list(droppedNames)}. Held back: ${list(held)}. The library holds ${plural(final.length, 'helper')} in ${size} lines.`;
+    out.push(summary);
+    logLines.push(`keep ${summary}`);
+    log(run, logLines);
+    return out;
+  });
+}
+
+export function lint(targets, ids = []) {
+  const files = [];
+  for (const t of targets) {
+    if (fs.existsSync(t) && fs.statSync(t).isDirectory()) files.push(...readFolder(t));
+    else if (fs.existsSync(t)) files.push({ ...parseKept(fs.readFileSync(t, 'utf8'), t), path: t });
+    else throw new Usage(`no file or folder at ${t}`);
+  }
+  const known = files.filter((k) => !k.problems.length).map(asLib);
+  const lines = files.map((k) => {
+    const p = problemsOf(k, known, ids);
+    return p.length ? `BAD ${path.basename(k.path)}: ${p.join('; ')}` : `ok ${k.name}: ${touchesOf(k.header)}`;
+  });
+  return { lines, bad: lines.filter((l) => l.startsWith('BAD')).length };
+}
+
+// ---------- the warm-up ----------
+
+const STARTERS = path.join(here, '..', 'starter-helpers');
+const MAX_VISITS = 20;
+const MAX_SCAN = 25;
+const VISIT_BUDGET_MS = 420000;
+const NOTICE_BASE = '[role=alert], [role=status]';
+const NOTICE_DEFAULT = `'${NOTICE_BASE}'`;
+const TESTID_DEFAULT = "'data-testid'";
+const TESTID_ATTRS = ['data-testid', 'data-test-id', 'data-test', 'data-cy', 'data-qa'];
+// The UI libraries whose notifications watchNotices learns at setup: [their packages, the selector of
+// one notification, a selector the library puts on the page before any notification shows, or null].
+export const NOTICE_LIBS = [
+  [['@mui/material', '@material-ui/core'], '.MuiSnackbar-root, .MuiSnackbarContent-root', null],
+  [['notistack'], '#notistack-snackbar, [class*=notistack-Snackbar]', '.notistack-SnackbarContainer'],
+  [['react-toastify'], '.Toastify__toast', '.Toastify'],
+  [['sonner'], '[data-sonner-toast]', '[data-sonner-toaster]'],
+  [['antd'], '.ant-message-notice, .ant-notification-notice', null],
+  [['@chakra-ui/react', '@chakra-ui/toast'], '.chakra-alert, .chakra-toast', null],
+  [['@mantine/notifications'], '.mantine-Notification-root', null],
+  [['vuetify'], '.v-snackbar', null],
+  [['element-plus', 'element-ui'], '.el-message, .el-notification', null],
+  [['primereact', 'primevue', 'primeng'], '.p-toast-message', '.p-toast'],
+  [['vue-toastification'], '.Vue-Toastification__toast', '.Vue-Toastification__container'],
+  [['ngx-toastr', 'toastr'], '#toast-container .toast, .toast-container .ngx-toastr', '#toast-container'],
+  [['@angular/material'], '.mat-mdc-snack-bar-container, .mat-snack-bar-container', null],
+  [['react-bootstrap', 'bootstrap', 'bootstrap-vue'], '.toast', null],
+  [['quasar'], '.q-notification', '.q-notifications'],
+  [['naive-ui'], '.n-message, .n-notification', null],
+  [['@blueprintjs/core'], '.bp3-toast, .bp4-toast, .bp5-toast', null],
+];
+// A path segment the warm-up never opens: it signs in or out, changes or deletes something, sends a
+// file, or is an API, a callback or a build folder.
+const SKIP_SEG = /^(?:log-?out|log_out|sign-?out|sign_out|log-?off|log-?in|sign-?in|sign_in|sign-?up|sign_up|register|forgot|password|reset|delete|remove|destroy|revoke|unsubscribe|disconnect|deactivate|cancel|impersonate|approve|reject|confirm|verify|activate|callback|oauth|auth|api|graphql|health|healthz|static|assets|_next|webhooks?|cron|download|export|print)$/i;
+const ERROR_PAGE = /\b(?:not found|404|forbidden|access denied|not allowed|no access|not authori[sz]ed|permission|only an? \w+ can)\b/i;
+const TESTY = /(?:^|\/)(?:node_modules|dist|build|out|vendor|coverage|tests?|spec|__tests__|__mocks__|e2e|cypress|playwright|fixtures?|stories|storybook|docs?|examples?|seeds?|migrations?)\//i;
+const NAV_ORDER = ['nav', 'side bar', 'tab list', 'menu', 'header'];
+
+// A route as the map writes it: a leading slash, no trailing one.
+export const normRoute = (r) => (`/${String(r).trim()}`.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/');
+
+// Whether a path may be opened as a screen: a plain path on this app, with no parameter, no id, no file
+// extension, and no segment that signs out, changes or deletes something, or names an API. The browser
+// script carries a copy of this function (Function.toString), so it uses nothing from outside it.
+export function routeOk(p, skip = SKIP_SEG) {
+  if (typeof p !== 'string' || !p.startsWith('/') || p.startsWith('//') || p.length > 120) return false;
+  if (/[?#:[\]{}*<>()$\s'"`\\,;=+!@%&|^~]/.test(p)) return false;
+  const segs = p.split('/').filter(Boolean);
+  if (segs.length > 4) return false;
+  return !segs.some((s) => /\.[a-z0-9]{1,5}$/i.test(s) || skip.test(s) || /^\d+$/.test(s)
+    || (/\d/.test(s) && /^[0-9a-f-]{8,}$/i.test(s)) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 12));
+}
+
+const gitLines = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).split('\n').filter(Boolean);
+
+// The routes the repo's own files declare: file-system routers (app/**/page, pages/**, routes/**/+page,
+// app/routes/*) and route strings in files named for routes, nav or menus, or the app's entry file. A
+// hint list only: the warm-up opens each one and keeps the screens that answer.
+export function scanRoutes(root) {
+  let files;
+  try { files = gitLines(root, ['ls-files']).filter((f) => !TESTY.test(f)); } catch { return []; }
+  const out = [];
+  const add = (r) => { const n = normRoute(r); if (routeOk(n) && !out.includes(n)) out.push(n); };
+  const segs = (s) => s.split('/').filter((x) => x && !/^\(.*\)$/.test(x) && !x.startsWith('@'));
+  for (const f of files) {
+    let m;
+    if ((m = /(?:^|\/)app\/((?:[^/]+\/)*)page\.(?:[cm]?[jt]sx?|mdx)$/.exec(f))) add(`/${segs(m[1]).join('/')}`);
+    else if ((m = /(?:^|\/)routes\/((?:[^/]+\/)*)\+page\.svelte$/.exec(f))) add(`/${segs(m[1]).join('/')}`);
+    else if ((m = /(?:^|\/)app\/routes\/([^/]+?)(?:\/route)?\.[cm]?[jt]sx?$/.exec(f))) add(`/${m[1].split('.').filter((s) => s && !s.startsWith('_')).join('/')}`);
+    else if ((m = /(?:^|\/)pages\/((?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]sx?|vue)$/.exec(f)) && !/(?:^|\/)(?:_[^/]*|404|500)$/.test(m[1]) && !/^api\//.test(m[1])) add(`/${m[1].replace(/(?:^|\/)index$/, '')}`);
+  }
+  const pats = [
+    /\bpath\s*[:=]\s*['"`]([^'"`\s]*)['"`]/g,
+    /<Route\b[^>]*?\bpath=\{?\s*['"`]([^'"`\s]*)['"`]/g,
+    /['"`](?:GET|HEAD)\s+(\/[^'"`\s]*)['"`]/g,
+    /\.(?:get|route)\(\s*['"`](\/[^'"`\s]*)['"`]/g,
+    /^\s*get\s+['"](\/[^'"\s]*)['"]/gm,
+    /\bpath\(\s*['"]([^'"\s]*)['"]/g,
+    /\b(?:href|to)\s*=\s*\{?\s*['"`](\/[^'"`\s]*)['"`]/g,
+  ];
+  const routey = files.filter((f) => /\.(?:[cm]?[jt]sx?|vue|svelte|rb|py|php)$/.test(f) && /rout|nav|menu|sidebar|urls\.py$|(?:^|\/)(?:app|server|main|index)\.[cm]?[jt]sx?$/i.test(f));
+  for (const f of routey.slice(0, 200)) {
+    let text;
+    try { const p = path.join(root, f); if (fs.statSync(p).size > 300000) continue; text = fs.readFileSync(p, 'utf8'); } catch { continue; }
+    for (const re of pats) for (const m of text.matchAll(re)) if (!m[1].includes('${')) add(m[1]);
+    if (out.length >= MAX_SCAN * 2) break;
+  }
+  return out.slice(0, MAX_SCAN);
+}
+
+// The UI libraries of NOTICE_LIBS the repo's package.json files depend on, by their first package name.
+export function uiLibraries(root) {
+  let files;
+  try { files = gitLines(root, ['ls-files', '--', 'package.json', '*/package.json']).filter((f) => !TESTY.test(f)); } catch { return []; }
+  const names = new Set();
+  for (const f of files.slice(0, 60)) {
+    let j;
+    try { j = JSON.parse(fs.readFileSync(path.join(root, f), 'utf8')); } catch { continue; }
+    for (const k of ['dependencies', 'devDependencies', 'peerDependencies']) for (const n of Object.keys((j && j[k]) || {})) names.add(n);
+  }
+  return NOTICE_LIBS.filter(([pkgs]) => pkgs.some((p) => names.has(p))).map(([pkgs]) => pkgs[0]);
+}
+
+// The test id attribute the repo's Playwright config names (testIdAttribute), or null.
+export function testIdFromRepo(root) {
+  let files;
+  try { files = gitLines(root, ['ls-files', '--', 'playwright.config.*', '*/playwright.config.*']); } catch { return null; }
+  for (const f of files.slice(0, 10)) {
+    try { const m = /testIdAttribute\s*:\s*['"]([\w-]+)['"]/.exec(fs.readFileSync(path.join(root, f), 'utf8')); if (m) return m[1]; } catch { /* unreadable */ }
+  }
+  return null;
+}
+
+// The starter set, as kept files: a synced copy starts with the sync tool's line, which goes.
+function readStarters(dir) {
+  if (!fs.existsSync(dir)) throw new Usage(`no starter set at ${dir}: the warm-up runs from the setup skill, which ships it`);
+  return fs.readdirSync(dir).filter((f) => FILE_NAME.test(f)).sort().map((f) => {
+    const raw = fs.readFileSync(path.join(dir, f), 'utf8').replace(/^\/\/ Generated from shared\/[^\n]*\n/, '');
+    return { ...parseKept(raw, path.join(dir, f)), raw };
+  });
+}
+
+const quoteJs = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+const fitNote = (text, note) => text.replace(/ Touches: /, ` ${note}. Touches: `);
+
+// The starter set fitted to this app: watchNotices learns the UI library's notifications, byTestId the
+// attribute the app's tests use. facts: { libs: [{ name, from }], testId: { attr, from } | null }.
+export function fitStarters(starters, facts) {
+  return starters.map((k) => {
+    let text = k.text;
+    if (k.name === 'watchNotices') {
+      const libs = facts.libs || [];
+      const sel = [NOTICE_BASE, ...NOTICE_LIBS.filter(([p]) => libs.some((l) => l.name === p[0])).map(([, s]) => s)].join(', ');
+      text = text.split(NOTICE_DEFAULT).join(quoteJs(sel));
+      text = fitNote(text, libs.length ? `Fitted at setup to ${libs.map((l) => `${l.name} (${l.from})`).join(', ')}` : 'Fitted at setup: no UI library notifications found, so role alert and role status only');
+    } else if (k.name === 'byTestId' && facts.testId) {
+      text = text.split(TESTID_DEFAULT).join(quoteJs(facts.testId.attr));
+      text = fitNote(text, `Fitted at setup to ${facts.testId.attr} (${facts.testId.from})`);
+    }
+    return { ...parseKept(text, `${k.name}.js`), raw: `${text}\n` };
+  });
+}
+
+// The facts the fit needs, from the repo and from the pages the visits saw.
+export function fitFacts(root, roles) {
+  const libs = [];
+  for (const name of uiLibraries(root)) libs.push({ name, from: 'in package.json' });
+  const seen = (r) => (r.visits || []).filter((v) => v.from === 'ready');
+  for (const r of roles) for (const v of seen(r)) for (const name of v.markers || []) if (!libs.some((l) => l.name === name)) libs.push({ name, from: 'on the ready page' });
+  let testId = null;
+  const named = testIdFromRepo(root);
+  if (named) testId = { attr: named, from: "the repo's Playwright config" };
+  else {
+    const count = {};
+    for (const r of roles) for (const v of r.visits || []) for (const [a, n] of Object.entries(v.ids || {})) count[a] = (count[a] || 0) + n;
+    const best = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+    if (best) testId = { attr: best[0], from: 'the most used on the pages opened' };
+  }
+  return { libs, testId };
+}
+
+// What the visit script reads on a page, in the browser: where the nav links go, the page's heading and
+// title, what its main region holds, the UI libraries' markers and the test id attributes it uses.
+function warmupLook(cfg) {
+  const vis = (e) => !!(e.getClientRects && e.getClientRects().length);
+  const txt = (e) => String(e.innerText || e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim();
+  const NAV = 'nav, [role=navigation], header, aside, [role=tablist], [role=menubar], [role=menu]';
+  const place = (el) => {
+    const n = el.closest(NAV);
+    if (!n) return null;
+    const role = n.getAttribute('role');
+    const kind = n.tagName === 'NAV' || role === 'navigation' ? 'nav' : n.tagName === 'HEADER' ? 'header' : n.tagName === 'ASIDE' ? 'side bar' : role === 'tablist' ? 'tab list' : 'menu';
+    const name = String(n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    return { kind, where: name ? `${kind} "${name}"` : `the ${kind}` };
+  };
+  const links = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    if (!vis(a)) continue;
+    let u;
+    try { u = new URL(a.getAttribute('href'), location.href); } catch (e) { continue; }
+    if (u.origin !== location.origin) continue;
+    const p = place(a);
+    if (!p) continue;
+    links.push({ path: u.pathname.replace(/\/+$/, '') || '/', query: !!u.search, label: txt(a).slice(0, 80), kind: p.kind, where: p.where });
+  }
+  const main = document.querySelector('main, [role=main]') || document.body;
+  const h = [...document.querySelectorAll('h1, [role=heading][aria-level="1"]')].filter(vis)[0]
+    || [...main.querySelectorAll('h2, [role=heading][aria-level="2"]')].filter(vis)[0] || null;
+  const count = (s) => [...main.querySelectorAll(s)].filter(vis).length;
+  const ids = {};
+  for (const a of cfg.attrs) { const n = document.querySelectorAll(`[${a}]`).length; if (n) ids[a] = n; }
+  return {
+    path: location.pathname.replace(/\/+$/, '') || '/',
+    title: String(document.title || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    heading: h ? txt(h).slice(0, 120) : null,
+    tables: count('table, [role=grid], [role=table]'),
+    forms: count('form'),
+    tabs: count('[role=tab]'),
+    signIn: [...document.querySelectorAll('input[type=password]')].some(vis),
+    markers: cfg.markers.filter((m) => { try { return !!document.querySelector(m[1]); } catch (e) { return false; } }).map((m) => m[0]),
+    ids,
+    links,
+  };
+}
+
+// The visit, in the browser: the ready page, then the routes given, the nav's links (as they show up),
+// and the repo's routes, at most C.max pages in C.budget ms, each opened read only (goto, never a click).
+async function warmupVisit(page, C, routeOk, look) {
+  const t0 = Date.now();
+  const norm = (r) => String(r).replace(/\/+$/, '') || '/';
+  const msg = (e) => String((e && e.message) || e).split('\n')[0].slice(0, 200);
+  const ready = async () => {
+    const t = Date.now();
+    const left = () => Math.max(1000, C.ready.timeoutMs - (Date.now() - t));
+    const r = await page.goto(C.base + C.ready.path, { waitUntil: C.ready.waitFor || C.ready.goneText ? 'commit' : 'domcontentloaded', timeout: C.ready.timeoutMs });
+    if (C.ready.waitFor) await page.locator(C.ready.waitFor).first().waitFor({ state: 'attached', timeout: left() });
+    if (C.ready.goneText) await page.waitForFunction((x) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(x), C.ready.goneText, { timeout: left() });
+    await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
+    return r ? r.status() : null;
+  };
+  const out = { visits: [] };
+  let status;
+  try { status = await ready(); } catch (e) { return C.mark + JSON.stringify({ lost: `the ready page did not load: ${msg(e)}` }); }
+  const first = await page.evaluate(look, C);
+  out.visits.push({ ...first, route: first.path, from: 'ready', status });
+  const seen = new Set([first.path]);
+  const primary = [];
+  const scan = [];
+  const push = (r, from) => { const n = norm(r); if (seen.has(n) || !routeOk(n)) return; seen.add(n); primary.push({ route: n, from }); };
+  for (const r of C.given) push(r, 'given');
+  for (const l of first.links) if (!l.query) push(l.path, 'nav');
+  for (const r of C.scan) if (!scan.some((s) => s.route === norm(r))) scan.push({ route: norm(r), from: 'repo' });
+  let n = 1;
+  while (n < C.max && (primary.length || scan.length) && Date.now() - t0 < C.budget) {
+    const next = primary.length ? primary.shift() : scan.shift();
+    if (next.from === 'repo') { if (seen.has(next.route) || !routeOk(next.route)) continue; seen.add(next.route); }
+    n++;
+    const v = { route: next.route, from: next.from };
+    try {
+      const resp = await page.goto(C.base + next.route, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      v.status = resp ? resp.status() : null;
+      const type = resp ? String(resp.headers()['content-type'] || '') : '';
+      if (type && !/html/i.test(type)) { v.skip = `not a page (${type.split(';')[0]})`; out.visits.push(v); continue; }
+      await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
+      await page.waitForFunction(() => !!document.querySelector('h1, [role=heading], main, [role=main]'), null, { timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(250);
+      Object.assign(v, await page.evaluate(look, C));
+      for (const l of v.links) if (!l.query) push(l.path, 'nav');
+    } catch (e) {
+      v.error = msg(e);
+    }
+    out.visits.push(v);
+    if (v.signIn && v.path !== first.path) {
+      // Sent to the sign-in page: the session may have ended. Go on only when the ready page still opens.
+      try { await ready(); } catch (e) { out.lost = `the session ended after ${next.route} was opened`; break; }
+    }
+  }
+  return C.mark + JSON.stringify(out);
+}
+
+export function visitScript(cfg) {
+  return [
+    'async page => {',
+    `const C = ${JSON.stringify(cfg)};`,
+    `const SKIP_SEG = new RegExp(${JSON.stringify(SKIP_SEG.source)}, 'i');`,
+    `const routeOk = ${routeOk.toString()};`,
+    `const look = ${warmupLook.toString()};`,
+    `return (${warmupVisit.toString()})(page, C, (p) => routeOk(p, SKIP_SEG), look);`,
+    '}',
+    '',
+  ].join('\n');
+}
+
+// The users the warm-up signs in as: the default user, then the first listed user of each other role.
+export function visitUsers(info) {
+  const roleOf = (id) => (info.list.find((u) => u.id === id) || {}).role || null;
+  const out = [];
+  if (info.def) out.push({ id: info.def, role: roleOf(info.def) || 'default user' });
+  for (const u of info.list) if (u.role && !out.some((o) => o.role === u.role)) out.push({ id: u.id, role: u.role });
+  return out;
+}
+
+function projectInfo(cwd) {
+  const get = (key) => JSON.parse(execFileSync(process.execPath, [LOADER, 'get', key], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const users = get('users');
+  const list = users.list || [];
+  const ready = get('app.ready');
+  return { baseURL: get('app.baseURL'), def: users.default, list, ids: list.map((u) => u.id), readyOf: (id) => ({ ...ready, ...((list.find((u) => u.id === id) || {}).ready || {}) }) };
+}
+
+// A browser folder of its own, as make-pw.sh writes a run folder's: the pw wrapper, the off-machine
+// guard and the config's context options and page scripts.
+function makePw(work, cwd) {
+  const loader = (args) => execFileSync(process.execPath, [LOADER, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const where = JSON.parse(loader(['where']));
+  if (!where.cli) throw new Error('the loader names no Playwright CLI (setup step 6 installs one)');
+  let ctx = {};
+  try { ctx = JSON.parse(loader(['get', 'browser.contextOptions'])) || {}; } catch { /* none */ }
+  fs.mkdirSync(path.join(work, '.playwright'), { recursive: true });
+  const guard = path.join(work, '.playwright', 'local-guard.cjs');
+  fs.copyFileSync(path.join(here, 'local-guard.cjs'), guard);
+  const browser = { initPage: [guard] };
+  if (ctx && typeof ctx === 'object' && Object.keys(ctx).length) browser.contextOptions = ctx;
+  const helpers = (where.helpers || []).filter((h) => fs.existsSync(h));
+  if (helpers.length) browser.initScript = helpers;
+  fs.writeFileSync(path.join(work, '.playwright', 'cli.config.json'), `${JSON.stringify({ browser }, null, 2)}\n`);
+  const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  fs.writeFileSync(path.join(work, '.playwright', 'pw.env'), `CLI=${q(where.cli)}\nTIMEOUT_HELP=${q('check the stack, then run the warm-up again')}\n`);
+  fs.copyFileSync(path.join(here, 'pw-wrapper.sh'), path.join(work, 'pw'));
+  fs.chmodSync(path.join(work, 'pw'), 0o755);
+}
+
+// One role's visit: sign in, open the browser, run the visit script, close. { role, id, visits, lost }.
+function visitAs(work, u, k, info, routes, opts, stateFile) {
+  const failed = (opts.login || realLogin)(u.id, stateFile, opts.cwd);
+  if (failed) return { ...u, visits: [], lost: failed };
+  const browser = `warmup-${k}`;
+  try {
+    pwCall(work, [`-s=${browser}`, 'close'], 30);
+    const open = pwCall(work, [`-s=${browser}`, 'open', '--browser=chromium', info.baseURL], 60);
+    if (open.code !== 0) return { ...u, visits: [], lost: `the browser did not open (exit ${open.code})` };
+    const load = pwCall(work, [`-s=${browser}`, 'state-load', stateFile], 60);
+    if (load.code !== 0) return { ...u, visits: [], lost: `the sign-in state did not load (exit ${load.code})` };
+    const ready = info.readyOf(u.id);
+    const cfg = { mark: MARK, base: info.baseURL, ready: { path: ready.path || '/', waitFor: ready.waitFor || null, goneText: ready.goneText || null, timeoutMs: ready.timeoutMs || 60000 }, given: routes.given, scan: routes.scan, max: MAX_VISITS, budget: VISIT_BUDGET_MS, markers: NOTICE_LIBS.filter((l) => l[2]).map((l) => [l[0][0], l[2]]), attrs: TESTID_ATTRS };
+    const file = `warmup-visit-${k}.js`;
+    fs.writeFileSync(path.join(work, file), visitScript(cfg));
+    const timeout = Math.min(570, 60 + Math.ceil(cfg.ready.timeoutMs / 1000) + VISIT_BUDGET_MS / 1000);
+    const res = pwCall(work, [`-s=${browser}`, '--raw', 'run-code', '--filename', file], timeout);
+    const got = parseResult(res.out);
+    if (!got) return { ...u, visits: [], lost: `the visit script gave no answer (exit ${res.code}${res.out.trim() ? `: ${oneLine(res.out.split('\n').filter(Boolean).pop(), 160)}` : ''})` };
+    return { ...u, visits: got.visits || [], lost: got.lost || null };
+  } finally {
+    pwCall(work, [`-s=${browser}`, 'close'], 30);
+  }
+}
+
+// ---------- the screen map ----------
+
+const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+// A heading or title the map may quote: short, with no digit and no email (a count, a date or a
+// record's value), and no test data; else null.
+const safeText = (s) => { const t = clean(s); return t && t.length <= 60 && !/\d|@/.test(t) && !dataIn(t) ? t : null; };
+// A nav link's label, its count badge ("Inbox (3)", "Inbox3") taken off first.
+const safeLabel = (s) => safeText(clean(s).replace(/\s*\(?\d+\)?$/, ''));
+const reachedOk = (v, route) => !v.error && !v.skip && (v.status == null || v.status < 400) && normRoute(v.path || '') === route && !v.signIn && !(v.heading && ERROR_PAGE.test(v.heading));
+const whyNot = (v) => (v.error ? 'could not open it' : v.signIn ? 'is sent to sign-in' : v.status >= 400 ? `gets ${v.status}` : v.path && normRoute(v.path) !== v.route ? `is sent to ${normRoute(v.path)}` : 'gets an error page');
+
+// The title part every screen shares (the product's name after a separator), so a title says only its own part.
+function titleCore(titles) {
+  const sep = /\s+[|·–—:-]\s+/;
+  const tails = titles.filter(Boolean).map((t) => t.split(sep));
+  if (tails.length < 2) return (t) => t;
+  const last = tails[0][tails[0].length - 1];
+  if (!tails.every((p) => p.length > 1 && p[p.length - 1] === last)) return (t) => t;
+  return (t) => t.split(sep).slice(0, -1).join(' ');
+}
+
+// The Screens lines from every role's visits: one line per screen at least one role reached.
+export function screensMap(roles) {
+  const order = [];
+  const byRoute = new Map();
+  for (const r of roles) {
+    for (const v of r.visits || []) {
+      if (v.skip) continue;
+      const route = normRoute(v.route);
+      if (!byRoute.has(route)) { byRoute.set(route, []); order.push(route); }
+      byRoute.get(route).push({ role: r.role, v: { ...v, route } });
+    }
+  }
+  const links = roles.flatMap((r) => (r.visits || []).filter((v) => !v.error && !v.skip).flatMap((v) => (v.links || []).filter((l) => !l.query).map((l) => ({ ...l, role: r.role, on: normRoute(v.route), onReady: v.from === 'ready' }))));
+  const core = titleCore([...byRoute.values()].flat().filter((s) => reachedOk(s.v, s.v.route)).map((s) => s.v.title));
+  const out = [];
+  for (const route of order) {
+    const all = byRoute.get(route);
+    const ok = all.filter((s) => reachedOk(s.v, route));
+    if (!ok.length) continue;
+    const roleNames = [...new Set(ok.map((s) => s.role))];
+    const not = [...new Set(all.filter((s) => !reachedOk(s.v, route) && !roleNames.includes(s.role)).map((s) => `${s.role} ${whyNot(s.v)}`))];
+    const start = [...new Set(ok.filter((s) => s.v.from === 'ready').map((s) => s.role))];
+    // The nav: the link to this route the ready page shows, in the nav before the header, with its label
+    // when every role sees the same one.
+    const to = links.filter((l) => l.path === route).sort((a, b) => (b.onReady - a.onReady) || (NAV_ORDER.indexOf(a.kind) - NAV_ORDER.indexOf(b.kind)));
+    let nav = 'no link found; open it by its route';
+    let name = null;
+    if (to.length) {
+      const best = to[0];
+      const same = to.filter((l) => l.where === best.where && l.on === best.on);
+      const labels = [...new Set(same.map((l) => clean(l.label).replace(/\s*\(?\d+\)?$/, '')))];
+      const label = labels.length === 1 ? safeLabel(labels[0]) : null;
+      if (label) name = label;
+      const withLink = [...new Set(same.map((l) => l.role))];
+      nav = `${label ? `"${label}"` : 'a link'} in ${best.where}${best.onReady ? '' : ` on \`${best.on}\``}${withLink.length < roleNames.length ? ` (for ${withLink.join(', ')})` : ''}`;
+    }
+    const heads = [...new Set(ok.map((s) => clean(s.v.heading)))];
+    const head = heads.length === 1 ? safeText(heads[0]) : null;
+    const titles = [...new Set(ok.map((s) => clean(core(clean(s.v.title)))))];
+    const title = !head && titles.length === 1 ? safeText(titles[0]) : null;
+    if (!name) name = head || title;
+    const v = ok[0].v;
+    const holds = [v.tables && 'a table', v.forms && 'a form', v.tabs && 'tabs'].filter(Boolean);
+    const sign = head ? `heading "${head}"` : title ? `title "${title}"` : null;
+    const readyText = [sign, ...holds].filter(Boolean).join(', ') || 'no heading or title of its own; wait for its main content';
+    out.push({ route, line: `- \`${route}\`${name ? ` ${name}` : ''}: ${roleNames.join(', ')}${not.length ? ` (${not.join('; ')})` : ''}.${start.length ? ` Start page after sign-in for ${start.join(', ')}.` : ''} Nav: ${nav}. Ready: ${readyText}.` });
+  }
+  return out;
+}
+
+const INTRO = /^Mapped by setup's warm-up\b/;
+
+// notes.md with its Screens heading written: the map's lines first, then the lines of the old section
+// whose route the map does not have (a person's own lines stay). The other headings are left as they are.
+export function mergeScreens(text, intro, entries) {
+  const lines = String(text || '').replace(/\s+$/, '').split('\n');
+  const at = lines.findIndex((l) => /^## Screens\s*$/.test(l));
+  let end = lines.length;
+  if (at >= 0) { end = lines.findIndex((l, i) => i > at && /^## /.test(l)); if (end < 0) end = lines.length; }
+  const routes = new Set(entries.map((e) => e.route));
+  const old = at >= 0 ? lines.slice(at + 1, end).filter((l) => l.trim() && !INTRO.test(l) && !routes.has((/^- `([^`]+)`/.exec(l) || [])[1])) : [];
+  const block = ['## Screens', intro, ...entries.map((e) => e.line), ...old];
+  const next = at >= 0 ? [...lines.slice(0, at), ...block, ...(end < lines.length ? ['', ...lines.slice(end)] : [])] : [...(lines.length === 1 && !lines[0] ? [] : [...lines, '']), ...block];
+  return `${next.join('\n')}\n`;
+}
+
+// How many map lines a notes file's Screens heading holds, or null when it has none.
+function screensIn(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const at = lines.findIndex((l) => /^## Screens\s*$/.test(l));
+  if (at < 0) return null;
+  let n = 0;
+  for (let i = at + 1; i < lines.length && !/^## /.test(lines[i]); i++) if (/^- `\//.test(lines[i])) n++;
+  return n;
+}
+
+const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+
+// ---------- warmup ----------
+
+export function warmup(opts = {}) {
+  const lines = [];
+  const say = (l) => lines.push(l);
+  const library = libraryOf(opts);
+  const have = readFolder(library);
+  let notes = opts.notes ? path.resolve(opts.notes) : null;
+  if (!opts.notes && !opts.info) {
+    try { notes = JSON.parse(execFileSync(process.execPath, [LOADER, 'where'], { cwd: opts.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).notes; } catch { notes = null; }
+  }
+  const alone = !have.length;
+  if (opts.dryRun) {
+    say(alone ? `warm-up: runs by itself: ${library} holds no helper yet` : `warm-up: offered: ${library} holds ${plural(have.length, 'helper')}, so it runs only on a yes (warmup --again)`);
+    const n = screensIn(notes);
+    say(!notes ? 'screens: no notes.md, so there is no map to write' : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
+    return lines;
+  }
+  if (!alone && !opts.again) {
+    say(`warm-up: offered: ${library} already holds ${plural(have.length, 'helper')}; it runs only on a yes (warmup --again)`);
+    return lines;
+  }
+  say(alone ? `warm-up: ${library} holds no helper yet, so the warm-up runs` : `warm-up: run again on a yes; ${library} holds ${plural(have.length, 'helper')}, which stay as they are`);
+  const starters = readStarters(opts.starters || STARTERS);
+  const work = opts.work ? path.resolve(opts.work) : fs.mkdtempSync(path.join(os.tmpdir(), 'kept-warmup-'));
+  const auth = path.join(work, '.auth');
+  const problems = [];
+  try {
+    fs.mkdirSync(auth, { recursive: true });
+    let info;
+    try { info = opts.info || projectInfo(opts.cwd); } catch (e) { throw new Error(`the config could not be read: ${oneLine(e.stderr || e.message, 160)}`); }
+    let root = opts.root;
+    if (!root) { try { root = execFileSync('git', ['-C', opts.cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { root = opts.cwd; } }
+    let sha = null;
+    try { sha = execFileSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { /* no commit */ }
+    if (!fs.existsSync(path.join(work, 'pw'))) makePw(work, opts.cwd);
+
+    // 1. The screens, as one user of each role.
+    const given = (opts.routes || []).map(normRoute).filter((r) => routeOk(r));
+    const routes = { given, scan: scanRoutes(root) };
+    const users = visitUsers(info);
+    const states = new Map();
+    const roles = users.map((u, k) => {
+      const stateFile = path.join(auth, `${k}.json`);
+      const r = visitAs(work, u, k, info, routes, opts, stateFile);
+      if (fs.existsSync(stateFile)) states.set(u.id, stateFile);
+      const reached = r.visits.filter((v) => reachedOk(v, normRoute(v.route))).length;
+      say(`signed in as ${u.role} (${u.id}): ${plural(r.visits.length, 'page')} opened, ${reached} reached${r.lost ? `; stopped: ${r.lost}` : ''}`);
+      if (r.lost && !r.visits.length) problems.push(`${u.role}: ${r.lost}`);
+      return r;
+    });
+
+    // 2. The fit and the check, as the default user.
+    const facts = fitFacts(root, roles);
+    say(`notices: ${facts.libs.length ? `role alert and role status, and ${facts.libs.map((l) => `${l.name} (${l.from})`).join(', ')}` : 'role alert and role status; no UI library notifications found in the repo or on the ready page'}`);
+    say(`test ids: ${facts.testId ? `${facts.testId.attr} (${facts.testId.from})` : 'none found'}`);
+    const fitted = fitStarters(starters, facts);
+    const mine = new Set(have.map((k) => k.name));
+    const result = new Map();
+    for (const k of fitted) {
+      if (mine.has(k.name)) { result.set(k.name, { skip: true }); continue; }
+      const p = problemsOf(k, fitted.filter((h) => !h.problems.length).map(asLib), info.ids);
+      if (p.length) result.set(k.name, { ok: false, why: p[0] });
+    }
+    const members = fitted.filter((k) => !result.has(k.name));
+    const app = { baseURL: info.baseURL, user: info.def, ready: info.readyOf(info.def), ids: info.ids };
+    const reuse = (user, stateFile, cwd) => {
+      if (states.has(user)) { fs.copyFileSync(states.get(user), stateFile); return null; }
+      return (opts.login || realLogin)(user, stateFile, cwd);
+    };
+    for (const [n, r] of runChecks(work, fitted, members, { ...opts, app, login: reuse }, 'warmup')) result.set(n, r);
+    // A starter that calls one left out, in its body or its check, is left out too.
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const k of members) {
+        if (!result.get(k.name)?.ok) continue;
+        const dep = helpersFor(fitted.filter((h) => h.name !== k.name).map(asLib), [k.decl.split('\n').slice(1).join('\n'), k.check]).find((d) => !mine.has(d.name) && !result.get(d.name)?.ok);
+        if (dep) { result.set(k.name, { ok: false, why: `it needs ${dep.name}, which is left out` }); grew = true; }
+      }
+    }
+
+    // 3. Keep the ones that passed, never over a file the library has, within 600 lines.
+    const kept = [];
+    const out = [];
+    const lineCount = (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length;
+    withLock(library, () => {
+      let total = readFolder(library).reduce((n, k) => n + lineCount(k.raw), 0);
+      for (const k of fitted) {
+        const r = result.get(k.name);
+        if (r.skip) { out.push(`left as it is ${k.name}: the library has its own`); continue; }
+        if (!r.ok) { out.push(`left out ${k.name}: ${r.notChecked ? `not checked: ${r.why}` : r.why}`); continue; }
+        const text = sha ? keptText(k, stamped(k.header, sha)) : k.raw;
+        if (total + lineCount(text) > MAX_LINES) { out.push(`left out ${k.name}: the library would pass ${MAX_LINES} lines`); continue; }
+        try {
+          fs.writeFileSync(path.join(library, `${k.name}.js`), text, { flag: 'wx' });
+          total += lineCount(text);
+          kept.push(k.name);
+          out.push(`ok ${k.name}: ${r.said}`);
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+          out.push(`left as it is ${k.name}: another run added one of that name`);
+        }
+      }
+    });
+    lines.push(...out);
+    const leftOut = fitted.filter((k) => !result.get(k.name).skip && !kept.includes(k.name)).map((k) => k.name);
+    const candidatesN = fitted.filter((k) => !result.get(k.name).skip).length;
+    say(`kept: ${kept.length ? `${kept.length} starter helpers in ${library}${sha ? `, Checked on ${sha}` : ', not stamped (no commit to name)'}` : `none in ${library}`}`);
+
+    // 4. The Screens heading.
+    const entries = screensMap(roles);
+    let screensLine;
+    if (!notes) screensLine = 'screens: no notes.md, so the map was not written';
+    else if (!entries.length) screensLine = `screens: none reached, so ${notes} was left as it was`;
+    else {
+      const intro = `Mapped by setup's warm-up on ${today()}${sha ? ` at ${sha}` : ''}, signed in as one test user of each role (${roles.filter((r) => r.visits.length).map((r) => r.role).join(', ')}), opening each route read only. Routes and labels only.`;
+      const existed = fs.existsSync(notes);
+      const before = existed ? fs.readFileSync(notes, 'utf8') : '';
+      const after = mergeScreens(before, intro, entries);
+      let bak = null;
+      if (existed && after !== before) { bak = `${notes}.${stampNow()}.bak`; fs.copyFileSync(notes, bak); }
+      if (after !== before) writeAtomic(notes, after);
+      screensLine = `screens: ${plural(entries.length, 'screen')} under ## Screens in ${notes}${bak ? ` (the old file copied to ${path.basename(bak)})` : ''}`;
+    }
+    say(screensLine);
+    const roleNames = roles.filter((r) => r.visits.length).map((r) => r.role);
+    say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
+  } catch (e) {
+    if (e instanceof Usage) throw e;
+    say(`Warm-up: not done: ${oneLine(e.message, 240)}`);
+  } finally {
+    fs.rmSync(auth, { recursive: true, force: true });
+    if (!opts.work) fs.rmSync(work, { recursive: true, force: true });
+  }
+  return lines;
+}
+
+// ---------- self-test ----------
+
+async function selfTest() {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kept-helpers-test-')));
+  let failed = 0;
+  const expect = (name, got, want) => {
+    const ok = want instanceof RegExp ? want.test(String(got)) : JSON.stringify(got) === JSON.stringify(want);
+    if (!ok) failed++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: got ${JSON.stringify(got)}, want ${want instanceof RegExp ? want : JSON.stringify(want)}`}`);
+  };
+  const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const sh = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    // The format.
+    const good = [
+      '// pageTitle(page): the page title, read once. Touches: any page. Checked on abc1234 (2026-11-01).',
+      'const pageTitle = async (page) => {',
+      '  return await page.title();',
+      '};',
+      '// check: const t = await pageTitle(page);',
+      "// check: if (!t) throw new Error('no title');",
+      '// check: return t;',
+    ].join('\n');
+    const k = parseKept(good, '/x/pageTitle.js');
+    expect('a kept file reads', [k.name, k.problems, k.touches, k.check.split('\n').length], ['pageTitle', [], 'any page', 3]);
+    expect('its lib/ copy is the header and the declaration', k.decl.split('\n').length, 4);
+    expect('a file named after another helper is refused', parseKept(good, '/x/other.js').problems, [/the file is other\.js/].map(() => 'the file is other.js and its header names pageTitle'));
+    expect('a file with no self-check is refused', parseKept(good.split('\n').slice(0, 4).join('\n')).problems.join(' '), /no self-check/);
+    expect('a header with no stamp is refused', parseKept(good.replace(' Checked on abc1234 (2026-11-01).', '')).problems.join(' '), /Checked on <sha>/);
+    expect('Not checked yet is a stamp', parseKept(good.replace('Checked on abc1234 (2026-11-01)', 'Not checked yet')).problems, []);
+    expect('Touches that names no file and does not start with any is refused', parseKept(good.replace('Touches: any page.', 'Touches: the Team screen.')).problems.join(' '), /names no source file/);
+    expect('a check line in the middle is refused', parseKept(good.replace('  return await page.title();', '// check: x\n  return await page.title();')).problems.join(' '), /at the end/);
+    expect('two declarations are refused', parseKept(good.replace('};', '};\nconst other = 1;')).problems.join(' '), /declares pageTitle, other/);
+    expect('a check that does not parse is refused', parseKept(`${good}\n// check: if (`).problems.join(' '), /does not parse/);
+
+    // Touches and the diff.
+    expect('touch tokens', touchTokens('/ (src/pages/expenses.js usage section), app/ui/, /team'), { files: ['src/pages/expenses.js', 'app/ui/'], routes: ['/', '/team'], any: false });
+    expect('a file hits the same file', touchHit('src/pages/team.js', ['README.md', 'src/pages/team.js']), 'src/pages/team.js');
+    expect('a short file name hits the full path', touchHit('team.js', ['src/pages/team.js']), 'src/pages/team.js');
+    expect('a folder hits a file in it', touchHit('src/pages/', ['src/pages/team.js']), 'src/pages/team.js');
+    expect('a route hits a file named like it', touchHit('/team', ['src/pages/team.js']), 'src/pages/team.js');
+    expect('the root route alone hits nothing', touchHit('/', ['src/pages/team.js']), null);
+    expect('any page hits nothing', touchHit('any page', ['src/pages/team.js']), null);
+    expect('another file hits nothing', touchHit('src/pages/expenses.js', ['src/pages/team.js', 'src/limits.js']), null);
+
+    // Test data.
+    expect('an email is test data', dataIn("fill('ada@example.com')"), /an email address/);
+    expect('a phone number is test data', dataIn("fill('+1 555 010 4477')"), /a phone number/);
+    expect('a short phone number is test data', dataIn("fill('555-0142')"), /a phone number/);
+    expect('an id is test data', dataIn("goto('/records/5f1d7c2e9b3a4c0012345678')"), /an id/);
+    expect('a data prefix is test data', dataIn("fill('LITE-C1-used8')"), /data prefix/);
+    expect('a host is refused', dataIn("goto('http://localhost:3100/team')"), /a host/);
+    expect("a seeded user's id is test data", dataIn("pick('owner2')", ['owner2']), /seeded user's id/);
+    expect('a timeout is not', dataIn('waitFor({ timeout: 120000 })'), null);
+
+    // A checkout with a branch that changes src/team.js, a run folder and a library.
+    const repo = path.join(tmp, 'repo');
+    write(path.join(repo, 'src/team.js'), 'one\n');
+    write(path.join(repo, 'src/home.js'), 'one\n');
+    sh(tmp, 'init', '-q', '-b', 'main', repo);
+    sh(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '.');
+    sh(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base');
+    const base = sh(repo, 'rev-parse', 'HEAD');
+    write(path.join(repo, 'src/team.js'), 'two\n');
+    sh(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-am', 'change');
+    const sha = sh(repo, 'rev-parse', '--short', 'HEAD');
+    write(path.join(repo, 'notes.txt'), 'untracked\n');
+    expect('the changed files are the diff and the untracked ones', changedFiles(base, sha, repo).sort(), ['notes.txt', 'src/team.js']);
+    expect('git that cannot say gives null', changedFiles('nope', sha, repo), null);
+
+    const library = path.join(tmp, 'home', 'helpers', 'page');
+    const kept = (name, decl, check, touches = 'any page') => write(path.join(library, `${name}.js`), [
+      `// ${name}(page): ${name} for the test. Touches: ${touches}. Checked on abc1234 (2026-11-01).`, ...decl, ...check.map((l) => `// check: ${l}`)].join('\n') + '\n');
+    kept('pageTitle', ['const pageTitle = async (page) => await page.title();'], ['return await pageTitle(page);']);
+    kept('teamCount', ["const teamCount = async (page) => page.count('team');"], ["const n = await teamCount(page);", "if (n == null) throw new Error('no team table');", 'return `${n} rows`;'], 'src/team.js');
+    kept('homeCount', ["const homeCount = async (page) => page.count('home');"], ["const n = await homeCount(page);", "if (n == null) throw new Error('no home list');", 'return `${n} rows`;'], 'src/home.js');
+    kept('homeLine', ["const homeLine = async (page) => 'home: ' + await homeCount(page);"], ['return await homeLine(page);'], 'src/home.js');
+    kept('slow', ['const slow = async (page) => page.never();'], ['return await slow(page);']);
+    kept('alerts', ['const alerts = async (page) => page.evaluate(() => 1);'], ["await page.evaluate(() => window.alert('x'));", 'return await alerts(page);']);
+    write(path.join(library, 'broken.js'), '// broken(page): no check. Touches: any page. Checked on abc1234 (2026-11-01).\nconst broken = (page) => 1;\n');
+    const libLines = () => fs.readdirSync(library).filter((f) => f.endsWith('.js')).sort();
+
+    // A fake Playwright CLI: it runs a run-code file in node with a page whose answers the test sets.
+    const run = path.join(tmp, 'run');
+    fs.mkdirSync(run);
+    const fakePw = (counts) => {
+      write(path.join(run, 'pw'), `#!/usr/bin/env node
+const fs = require('fs'); const vm = require('vm');
+const a = process.argv.slice(2); const i = a.indexOf('--filename');
+fs.appendFileSync(${JSON.stringify(path.join(run, 'pw.calls'))}, a.filter((x) => !x.startsWith('-s=')).join(' ') + '\\n');
+if (i < 0) process.exit(0);
+if (fs.readFileSync(a[i + 1], 'utf8').includes('window.alert(')) process.exit(0);
+let url = 'http://app.test/';
+const counts = ${JSON.stringify(counts)};
+const page = {
+  url: () => url,
+  goto: async (u) => { url = u; },
+  title: async () => 'Team Expenses',
+  count: async (what) => (what in counts ? counts[what] : null),
+  never: () => new Promise(() => {}),
+  waitForTimeout: (ms) => new Promise((r) => setTimeout(r, 30)),
+  locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+  waitForFunction: async () => {},
+};
+const fn = vm.runInNewContext('(' + fs.readFileSync(a[i + 1], 'utf8') + ')', {});
+fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v)); });
+`);
+      fs.chmodSync(path.join(run, 'pw'), 0o755);
+    };
+    fakePw({ team: 4 });
+    const app = { baseURL: 'http://app.test', user: 'owner', ready: { path: '/', waitFor: 'text=Signed in', goneText: null, timeoutMs: 5000 }, ids: ['owner'] };
+    const opts = { library, app, cwd: repo, login: () => null, ids: ['owner'] };
+    const lines = check(run, opts);
+    expect('check: a helper whose check returns is ok', lines.find((l) => l.startsWith('ok pageTitle')), 'ok pageTitle: Team Expenses');
+    expect('check: a check that throws is off', lines.find((l) => /homeCount/.test(l)), 'OFF homeCount: no home list');
+    expect('check: a helper that calls an off one is off', lines.find((l) => /homeLine/.test(l)), 'OFF homeLine: needs homeCount, which is off');
+    expect('check: a check that never answers is off', lines.find((l) => /slow/.test(l)), 'OFF slow: the check took over 20 s');
+    expect('check: a file with no self-check is off without a browser', lines.find((l) => /broken/.test(l)), /^OFF broken: no self-check/);
+    expect('check: a check that opens a native dialog is off, alone', lines.find((l) => /alerts/.test(l)), /^OFF alerts: its check gave no answer/);
+    expect('check: the last line counts them', lines[lines.length - 1], 'kept helpers: 2 of 7 in lib/; off for this run: alerts, broken, homeCount, homeLine, slow');
+    expect('check: the stuck dialog was dismissed and the batch run again one by one', fs.readFileSync(path.join(run, 'pw.calls'), 'utf8').split('\n').filter((l) => l === 'dialog-dismiss').length, 2);
+    expect('check: only the ones that passed are in lib/', fs.readdirSync(path.join(run, 'lib')).filter((f) => f.endsWith('.js')).sort(), ['pageTitle.js', 'teamCount.js']);
+    expect('check: the lib/ copy has no check lines', fs.readFileSync(path.join(run, 'lib', 'pageTitle.js'), 'utf8').includes('// check:'), false);
+    expect('check: lib/.kept marks every helper with its hash and outcome', [...readKept(run)].map(([n, v]) => `${n}:${v.outcome}:${v.hash === sha256(fs.readFileSync(path.join(library, `${n}.js`), 'utf8'))}`),
+      ['alerts:FAIL:true', 'broken:FAIL:true', 'homeCount:FAIL:true', 'homeLine:off:true', 'pageTitle:ok:true', 'slow:FAIL:true', 'teamCount:ok:true']);
+    expect('check: helpers.log has one line per helper', fs.readFileSync(path.join(run, 'helpers.log'), 'utf8').trim().split('\n').length, 7);
+    expect('check: a second check changes nothing', check(run, opts), ['kept helpers: already checked for this run (pageTitle, teamCount in lib/)']);
+    expect('check: the browser was closed', fs.readFileSync(path.join(run, 'pw.calls'), 'utf8').trim().split('\n').pop(), 'close');
+
+    // The run adds helpers to lib/ and a snippet, as step 1's builder does.
+    write(path.join(run, 'lib', 'rowCount.js'), "// rowCount(page): the team rows. Touches: any page.\nconst rowCount = async (page) => page.count('team');\n");
+    write(path.join(run, 'lib', 'teamRows.js'), "// teamRows(page): the team rows. Touches: src/team.js.\nconst teamRows = async (page) => page.count('team');\n");
+    write(path.join(run, 'lib', 'fillAda.js'), "// fillAda(page): types Ada's email. Touches: any form.\nconst fillAda = async (page) => page.fill('ada@example.com');\n");
+    write(path.join(run, 'lib', 'fakeTeam.js'), "// fakeTeam(page): answers the team request with no rows. Touches: any page.\nconst fakeTeam = async (page) => page.route('**/team', (route) => route.fulfill({ status: 200, body: '[]' }));\n");
+    write(path.join(run, 'c1-helpers.snippet'), "  const toCents = (t) => Number(t.replace(/[$,.]/g, ''));\n  const log = [];\n");
+    write(path.join(run, 'case-1.js'), 'async page => {\n// ---- lib/rowCount.js\n// ---- part: c1-helpers.snippet\n}\n');
+    write(path.join(run, 'case-2.js'), 'async page => {\n// ---- lib/rowCount.js\n}\n');
+    const cl = candidates(run, { base, sha, cwd: repo, ids: ['owner'] });
+    expect('candidates: a new generic helper may be kept, with its uses', cl.find((l) => l.startsWith('lib/rowCount.js')), /^lib\/rowCount\.js: may be kept; used in 2 scripts\. rowCount\(page\)/);
+    expect('candidates: one on a changed file may not', cl.find((l) => l.startsWith('lib/teamRows.js')), 'lib/teamRows.js: not kept: touches src/team.js, which this branch changes');
+    expect('candidates: one with test data may not', cl.find((l) => l.startsWith('lib/fillAda.js')), /^lib\/fillAda\.js: not kept: it holds an email address/);
+    expect('candidates: one that answers a request itself may not', cl.find((l) => l.startsWith('lib/fakeTeam.js')), /^lib\/fakeTeam\.js: not kept: it answers a request itself \(route\.fulfill\)/);
+    expect('candidates: kept ones are not listed', cl.some((l) => l.startsWith('lib/pageTitle.js')), false);
+    expect('candidates: a snippet with its uses and names', cl.find((l) => l.startsWith('c1-helpers.snippet')), 'c1-helpers.snippet: pasted in 1 script; declares toCents, log');
+    expect('candidates: the start check failures', cl.find((l) => l.startsWith('kept helpers that failed')), /homeCount, homeLine, slow/);
+
+    // The keeper writes its picks to keep/.
+    const cand = (name, decl, check, touches = 'any page', extra = '', dir = path.join(run, 'keep')) => write(path.join(dir, `${name}.js`), [
+      `// ${name}(page): ${name} for the test.${extra} Touches: ${touches}.`, ...decl, ...check.map((l) => `// check: ${l}`)].join('\n') + '\n');
+    cand('rowCount', ["const rowCount = async (page) => page.count('team');"], ['const n = await rowCount(page);', "if (n == null) throw new Error('no rows');", 'return `${n} rows`;']);
+    cand('toCents', ["const toCents = (t) => Number(String(t).replace(/[$,.]/g, ''));"], ["if (toCents('$1,234.50') !== 123450) throw new Error('wrong cents');", "return 'ok';"]);
+    cand('teamRows', ["const teamRows = async (page) => page.count('team');"], ['return await teamRows(page);'], 'src/team.js');
+    cand('fillAda', ["const fillAda = async (page) => page.fill('ada@example.com');"], ["return 'x';"]);
+    cand('pageTitle', ['const pageTitle = async (page) => 1;'], ['return 1;']);
+    cand('homeCountV2', ["const homeCountV2 = async (page) => page.count('team');"], ['const n = await homeCountV2(page);', "if (n == null) throw new Error('none');", 'return `${n}`;'], 'any list', ' Replaces homeCount: the home list moved.');
+    cand('badCheck', ["const badCheck = async (page) => page.count('nothing');"], ['const n = await badCheck(page);', "if (n == null) throw new Error('nothing there');", 'return n;']);
+    cand('usesRow', ['const usesRow = async (page) => 2 * await rowCount(page);'], ['return await usesRow(page);']);
+    cand('fakeAnswer', ["const fakeAnswer = async (page) => page.route('**/team', (route) => route.fulfill({ status: 200, body: '[]' }));"], ["await fakeAnswer(page);", "return 'faked';"]);
+    const kl = keep(run, { ...opts, base, sha });
+    const has = (re) => kl.some((l) => re.test(l));
+    expect('keep: a generic helper whose check passes is added', has(/^rowCount added: /), true);
+    expect('keep: a pure helper from a snippet is added', has(/^toCents added: /), true);
+    expect('keep: one that calls another added one is added', has(/^usesRow added: /), true);
+    expect('keep: one on a changed file is held back', has(/^teamRows held back: touches src\/team\.js, which this branch changes$/), true);
+    expect('keep: one with test data is held back', has(/^fillAda held back: it holds an email address/), true);
+    expect('keep: one that answers a request itself is held back', has(/^fakeAnswer held back: it answers a request itself \(route\.fulfill\)/), true);
+    expect('keep: a name the library has is held back', has(/^pageTitle held back: the library already has pageTitle/), true);
+    expect('keep: one whose check fails is held back', has(/^badCheck held back: its check failed: nothing there$/), true);
+    expect('keep: a replacement is added and the one it replaces dropped', [has(/^homeCountV2 added: /), has(/^homeCount dropped: replaced by homeCountV2$/)], [true, true]);
+    expect('keep: a failed helper that calls a dropped one is dropped', has(/^homeLine dropped: /), true);
+    expect('keep: a failed one with no fix is dropped', has(/^slow dropped: it failed this run's check$/), true);
+    expect('keep: a broken file is dropped', has(/^broken dropped: /), true);
+    expect('keep: the library now', libLines(), ['homeCountV2.js', 'pageTitle.js', 'rowCount.js', 'teamCount.js', 'toCents.js', 'usesRow.js']);
+    expect('keep: the dropped ones are moved aside, not deleted', fs.readdirSync(path.join(path.dirname(library), 'page-dropped')).sort(), [`alerts-${sha}.js`, `broken-${sha}.js`, `homeCount-${sha}.js`, `homeLine-${sha}.js`, `slow-${sha}.js`]);
+    expect('keep: an added helper is stamped with the sha', fs.readFileSync(path.join(library, 'rowCount.js'), 'utf8').split('\n')[0], `// rowCount(page): rowCount for the test. Touches: any page. Checked on ${sha} (${today()}).`);
+    expect('keep: an added helper carries its check', parseKept(fs.readFileSync(path.join(library, 'rowCount.js'), 'utf8'), 'rowCount.js').problems, []);
+    expect('keep: a kept helper that passed gets the new stamp', fs.readFileSync(path.join(library, 'pageTitle.js'), 'utf8').split('\n')[0], `// pageTitle(page): pageTitle for the test. Touches: any page. Checked on ${sha} (${today()}).`);
+    expect('keep: the last line is for the record', kl[kl.length - 1], /^Page helpers: 2 of 7 kept helpers passed the start check \(off this run: alerts, broken, homeCount, homeLine, slow\)\. Added: rowCount, homeCountV2, toCents, usesRow\. Dropped: .*homeCount.*\. Held back: .*teamRows.*\. The library holds 6 helpers in \d+ lines\.$/);
+    expect('keep: no lock is left', fs.existsSync(path.join(library, '.lock')), false);
+
+    // A helper that failed on a file the branch changes stays; the caps hold.
+    const run2 = path.join(tmp, 'run2');
+    fs.mkdirSync(run2);
+    write(path.join(run2, 'pw'), fs.readFileSync(path.join(run, 'pw'), 'utf8').replace(JSON.stringify(path.join(run, 'pw.calls')), JSON.stringify(path.join(run2, 'pw.calls'))).replace('{"team":4}', '{"home":1}'));
+    fs.chmodSync(path.join(run2, 'pw'), 0o755);
+    check(run2, opts);
+    expect('run 2: teamCount fails its check', readKept(run2).get('teamCount').outcome, 'FAIL');
+    for (let i = 1; i <= 12; i++) cand(`extra${i}`, [`const extra${i} = async (page) => ${i};`], [`return await extra${i}(page);`], 'any page', '', path.join(run2, 'keep'));
+    const k2 = keep(run2, { ...opts, base, sha });
+    expect('run 2: a helper that failed on a changed file is kept', k2.some((l) => /^teamCount kept: it failed this run's check on src\/team\.js, which this branch changes/.test(l)), true);
+    expect('run 2: at most 10 are added a run', k2.filter((l) => / added: /.test(l)).length, 10);
+    expect('run 2: the others are held back for the cap', k2.filter((l) => /held back: 10 helpers were added this run/.test(l)).length, 2);
+    expect('run 2: teamCount is still in the library', fs.existsSync(path.join(library, 'teamCount.js')), true);
+
+    // A check that cannot sign in: nothing is copied, and keep drops nothing for it.
+    const run3 = path.join(tmp, 'run3');
+    fs.mkdirSync(run3);
+    write(path.join(run3, 'pw'), fs.readFileSync(path.join(run2, 'pw'), 'utf8'));
+    fs.chmodSync(path.join(run3, 'pw'), 0o755);
+    const c3 = check(run3, { ...opts, login: () => 'the sign-in as owner failed (exit 2)' });
+    expect('run 3: a failed sign-in leaves every helper not checked', c3.filter((l) => l.startsWith('not checked ')).length, c3.length - 1);
+    expect('run 3: and nothing in lib/', fs.readdirSync(path.join(run3, 'lib')).filter((f) => f.endsWith('.js')), []);
+    write(path.join(run3, 'keep', 'huge.js'), ['// huge(page): a long one. Touches: any page.', 'const huge = async (page) => {', ...Array.from({ length: 700 }, (_, i) => `  const v${i} = ${i};`), '  return 1;', '};', '// check: return await huge(page);'].join('\n') + '\n');
+    const before = libLines();
+    const k3 = keep(run3, { ...opts, base, sha, login: () => null });
+    expect('run 3: keep drops nothing that was not checked', libLines().filter((f) => !f.startsWith('huge')), before);
+    expect('run 3: a helper that would pass 600 lines is held back', k3.some((l) => /^huge held back: the library would pass 600 lines$/.test(l)), true);
+
+    // A helper another run changed between this run's check and its keep is left as it is.
+    kept('gone', ["const gone = async (page) => page.count('gone');"], ["const n = await gone(page);", "if (n == null) throw new Error('gone');", 'return n;']);
+    const run4 = path.join(tmp, 'run4');
+    fs.mkdirSync(run4);
+    write(path.join(run4, 'pw'), fs.readFileSync(path.join(run2, 'pw'), 'utf8').replace(JSON.stringify(path.join(run2, 'pw.calls')), JSON.stringify(path.join(run4, 'pw.calls'))));
+    fs.chmodSync(path.join(run4, 'pw'), 0o755);
+    check(run4, opts);
+    expect('run 4: gone fails its check', readKept(run4).get('gone').outcome, 'FAIL');
+    fs.writeFileSync(path.join(library, 'gone.js'), fs.readFileSync(path.join(library, 'gone.js'), 'utf8').replace('gone for the test', 'gone, fixed by another run'));
+    const k4 = keep(run4, { ...opts, base, sha });
+    expect('run 4: a helper another run changed is left as it is', k4.some((l) => /^gone left as it is: another run changed it/.test(l)) && fs.existsSync(path.join(library, 'gone.js')), true);
+
+    // A browser that answers no check at all: every helper is not checked, none is off for its own fault.
+    const run5 = path.join(tmp, 'run5');
+    write(path.join(run5, 'pw'), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(run5, 'pw'), 0o755);
+    const c5 = check(run5, opts);
+    expect('run 5: a browser that never answers leaves every helper not checked', c5.slice(0, -1).every((l) => l.startsWith('not checked ') || l.startsWith('OFF broken')), true);
+
+    // keep names a lib/ helper the rules hold back even when the keeper did not offer it.
+    const run6 = path.join(tmp, 'run6');
+    fs.mkdirSync(path.join(run6, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(run6, 'lib', '.kept'), '');
+    write(path.join(run6, 'lib', 'readTeam.js'), "// readTeam(page): the team rows. Touches: src/team.js.\nconst readTeam = async (page) => page.count('team');\n");
+    write(path.join(run6, 'lib', 'anyRows.js'), "// anyRows(page): any rows. Touches: any table.\nconst anyRows = async (page) => page.count('rows');\n");
+    const k6 = keep(run6, { ...opts, base, sha });
+    expect('run 6: a lib/ helper on a changed file the keeper did not offer is held back', k6.includes('readTeam held back: touches src/team.js, which this branch changes (lib/readTeam.js, not offered)'), true);
+    expect('run 6: a generic one the keeper did not pick is not', k6.some((l) => /^anyRows /.test(l)), false);
+    expect('run 6: the summary counts it', k6[k6.length - 1], /Held back: readTeam\. /);
+
+    // ---------- the warm-up ----------
+    expect('routes: plain paths open', ['/', '/team', '/settings/profile'].map((r) => routeOk(r)), [true, true, true]);
+    expect('routes: sign-out, API, ids, params and files do not', ['/logout', '/sign-out', '/api/me', '/items/123', '/x/5f1d7c2e9b3a', '/a/:id', '/[slug]', '/style.css', '/team?x=1', 'team'].map((r) => routeOk(r)), [false, false, false, false, false, false, false, false, false, false]);
+    expect('routes: written with a leading slash and no trailing one', [normRoute('team/'), normRoute('/'), normRoute('//a//b/')], ['/team', '/', '/a/b']);
+
+    const wrepo = path.join(tmp, 'wrepo');
+    write(path.join(wrepo, 'package.json'), JSON.stringify({ name: 'x', dependencies: { 'react-toastify': '9.0.0' } }));
+    write(path.join(wrepo, 'playwright.config.js'), "export default { use: { testIdAttribute: 'data-cy' } };\n");
+    write(path.join(wrepo, 'src/app.js'), "const routes = { 'GET /team': 1, 'GET /review': 2, 'GET /logout': 3, 'GET /api/me': 4, 'GET /records/12345': 5 };\n");
+    write(path.join(wrepo, 'app/(shop)/settings/page.tsx'), 'export default 1;\n');
+    write(path.join(wrepo, 'tests/routes.js'), "const r = { path: '/from-a-test' };\n");
+    sh(tmp, 'init', '-q', '-b', 'main', wrepo);
+    sh(wrepo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '.');
+    sh(wrepo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'app');
+    const wsha = sh(wrepo, 'rev-parse', '--short', 'HEAD');
+    expect('scan: the file router and the routes in code, none from tests, none that sign out', scanRoutes(wrepo).sort(), ['/review', '/settings', '/team']);
+    expect('scan: the UI library from package.json', uiLibraries(wrepo), ['react-toastify']);
+    expect("scan: the test id attribute from the repo's Playwright config", testIdFromRepo(wrepo), 'data-cy');
+
+    // The starter set of the test: helpers a stand-in page can answer.
+    const starters = path.join(tmp, 'starters');
+    const st = (name, decl, check, extra = '') => write(path.join(starters, `${name}.js`), [`// ${name}(page): ${name} for the test.${extra} Touches: any page. Not checked yet.`, ...decl, ...check.map((c) => `// check: ${c}`)].join('\n') + '\n');
+    st('pageTitle', ['const pageTitle = async (page) => await page.title();'], ['return await pageTitle(page);']);
+    st('watchNotices', [`const watchNotices = async (page, sel = ${NOTICE_DEFAULT}) => sel;`], ['return await watchNotices(page);']);
+    st('byTestId', [`const byTestId = (page, id, attr = ${TESTID_DEFAULT}) => attr;`], [`const attr = ${TESTID_DEFAULT};`, 'return byTestId(page, 1) === attr ? attr : null;']);
+    st('needsTable', ["const needsTable = async (page) => page.count('table');"], ["if (await needsTable(page) == null) throw new Error('no table on the ready page');", "return 'a table';"]);
+    st('usesNeeds', ['const usesNeeds = async (page) => 2 * await needsTable(page);'], ["return 'x';"]);
+    write(path.join(starters, 'pageTitle.js'), `// Generated from shared/starter-helpers/pageTitle.js by tools/sync.mjs. Edit the source, not this copy.\n${fs.readFileSync(path.join(starters, 'pageTitle.js'), 'utf8')}`);
+
+    // A stand-in browser for the warm-up: each user sees its own site, and every page it opens is logged.
+    const wwork = path.join(tmp, 'wwork');
+    fs.mkdirSync(wwork);
+    const looks = (heading, title, links = [], more = {}) => ({ heading, title, links, ...more });
+    const navLink = (p, label, kind = 'nav', where = 'nav "Main"') => ({ path: p, query: false, label, kind, where });
+    const site = {
+      'member@test': {
+        '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/settings', 'Settings', 'side bar', 'the side bar'), navLink('/records/12345', 'A record')], { tables: 1, markers: [], ids: { 'data-cy': 4 } }) },
+        '/team': { status: 403, look: looks('Admins only', 'Admins only | Demo') },
+        '/review': { status: 200, final: '/', look: looks('Home', 'Home | Demo') },
+        '/settings': { status: 200, look: looks('Your settings', 'Settings | Demo', [], { forms: 1 }) },
+      },
+      'admin@test': {
+        '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/team', 'Team (3)'), navLink('/review', 'Review')], { tables: 1, markers: ['react-toastify'] }) },
+        '/team': { status: 200, look: looks('Team of 3', 'Team | Demo', [], { tables: 1 }) },
+        '/review': { status: 200, look: looks('Review', 'Review | Demo') },
+        '/settings': { status: 200, look: looks('Admin settings', 'Settings | Demo', [], { forms: 1 }) },
+      },
+    };
+    write(path.join(wwork, 'pw'), `#!/usr/bin/env node
+const fs = require('fs'); const vm = require('vm'); const path = require('path');
+const dir = ${JSON.stringify(wwork)};
+const a = process.argv.slice(2);
+fs.appendFileSync(path.join(dir, 'pw.calls'), a.join(' ') + '\\n');
+const s = (a.find((x) => x.startsWith('-s=')) || '-s=none').slice(3);
+const userFile = path.join(dir, 'pw.user.' + s);
+const li = a.indexOf('state-load');
+if (li >= 0) { fs.writeFileSync(userFile, JSON.parse(fs.readFileSync(a[li + 1], 'utf8')).user); process.exit(0); }
+const i = a.indexOf('--filename');
+if (i < 0) process.exit(0);
+const user = fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8') : 'nobody';
+const site = ${JSON.stringify(site)}[user] || {};
+const base = 'http://app.test';
+let url = base + '/';
+const pathOf = (u) => u.replace(base, '') || '/';
+const blank = { path: '/', title: '', heading: null, tables: 0, forms: 0, tabs: 0, signIn: false, markers: [], ids: {}, links: [] };
+const page = {
+  url: () => url,
+  goto: async (u) => {
+    const p = pathOf(u);
+    fs.appendFileSync(path.join(dir, 'gotos'), user + ' ' + p + '\\n');
+    const x = site[p] || { status: 404, look: { heading: 'Page not found' } };
+    url = base + (x.final || p);
+    return { status: () => x.status, headers: () => ({ 'content-type': 'text/html' }) };
+  },
+  title: async () => 'Home | Demo',
+  count: async (what) => (what === 'table' ? null : 2),
+  waitForLoadState: async () => {}, waitForFunction: async () => {},
+  waitForTimeout: () => new Promise((r) => setTimeout(r, 5)),
+  locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+  evaluate: async () => { const p = pathOf(url); return { ...blank, ...((site[p] || { look: { heading: 'Page not found' } }).look), path: p }; },
+};
+const fn = vm.runInNewContext('(' + fs.readFileSync(path.join(dir, a[i + 1]), 'utf8') + ')', {});
+fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v)); });
+`);
+    fs.chmodSync(path.join(wwork, 'pw'), 0o755);
+    const winfo = {
+      baseURL: 'http://app.test', def: 'member@test', ids: ['member@test', 'admin@test', 'viewer@test'],
+      list: [{ id: 'member@test', role: 'member' }, { id: 'other@test', role: 'member' }, { id: 'admin@test', role: 'admin' }, { id: 'viewer@test', role: 'viewer' }],
+      readyOf: () => ({ path: '/', waitFor: 'text=Home', timeoutMs: 5000 }),
+    };
+    expect('warm-up: one user of each role, the default first', visitUsers(winfo).map((u) => `${u.role}:${u.id}`), ['member:member@test', 'admin:admin@test', 'viewer:viewer@test']);
+    const wlogin = (user, stateFile) => { if (user === 'viewer@test') return 'the sign-in as viewer@test failed (exit 2)'; fs.writeFileSync(stateFile, JSON.stringify({ user })); return null; };
+    const whome = path.join(tmp, 'whome');
+    const wlib = path.join(whome, 'helpers', 'page');
+    const wnotes = path.join(whome, 'notes.md');
+    write(wnotes, '## Known failures\n\n## App quirks\n- A quirk.\n\n## Screens\n- `/team` Team: an old line.\n- `/old` Old: a line a person wrote.\n\n## Words\n- Use: team.\n');
+    const wopts = { cwd: wrepo, root: wrepo, library: wlib, notes: wnotes, routes: ['reports', '/logout'], work: wwork, starters, info: winfo, login: wlogin };
+    const notesBefore = fs.readFileSync(wnotes, 'utf8');
+    const dry = warmup({ ...wopts, dryRun: true });
+    expect('warm-up: a dry run on an empty library says it runs by itself', dry[0], `warm-up: runs by itself: ${wlib} holds no helper yet`);
+    expect('warm-up: and writes nothing', [fs.existsSync(wlib), fs.readFileSync(wnotes, 'utf8') === notesBefore, fs.existsSync(path.join(wwork, 'pw.calls'))], [false, true, false]);
+    expect('warm-up: the dry run reads the Screens heading', dry[1], `screens: ${wnotes} maps 2 screens`);
+    const w1 = warmup(wopts);
+    const wl = (re) => w1.find((l) => re.test(l));
+    expect('warm-up: each role signs in and opens its pages', [wl(/^signed in as member /), wl(/^signed in as admin /)], ['signed in as member (member@test): 5 pages opened, 2 reached', 'signed in as admin (admin@test): 5 pages opened, 4 reached']);
+    expect('warm-up: a role whose sign-in fails is named, and the rest goes on', w1[w1.length - 1], /viewer: the sign-in as viewer@test failed/);
+    const gotos = fs.readFileSync(path.join(wwork, 'gotos'), 'utf8');
+    expect('warm-up: never opens a sign-out, an API or a record route', /\/logout|\/api\/|\/records\//.test(gotos), false);
+    expect('warm-up: opens the given routes and the repo routes', ['/reports', '/settings', '/team', '/review'].every((r) => gotos.includes(`member@test ${r}\n`)), true);
+    expect('warm-up: the notices fit from package.json', wl(/^notices: /), 'notices: role alert and role status, and react-toastify (in package.json)');
+    expect("warm-up: the test id attribute from the repo's Playwright config", wl(/^test ids: /), "test ids: data-cy (the repo's Playwright config)");
+    expect('warm-up: a fitted helper says what it was fitted to', wl(/^ok watchNotices: /), 'ok watchNotices: [role=alert], [role=status], .Toastify__toast');
+    expect('warm-up: byTestId fitted in its body and its check', wl(/^ok byTestId: /), 'ok byTestId: data-cy');
+    expect('warm-up: a starter whose check fails is left out with one line', wl(/needsTable/), 'left out needsTable: no table on the ready page');
+    expect('warm-up: one that needs a left-out starter is left out too', wl(/usesNeeds/), 'left out usesNeeds: it needs needsTable, which is left out');
+    expect('warm-up: the passing ones are in the library, stamped', fs.readdirSync(wlib).sort(), ['byTestId.js', 'pageTitle.js', 'watchNotices.js']);
+    expect('warm-up: a kept starter is a sound kept file with the sha', [parseKept(fs.readFileSync(path.join(wlib, 'watchNotices.js'), 'utf8'), 'watchNotices.js').problems, fs.readFileSync(path.join(wlib, 'watchNotices.js'), 'utf8').split('\n')[0]], [[], `// watchNotices(page): watchNotices for the test. Fitted at setup to react-toastify (in package.json). Touches: any page. Checked on ${wsha} (${today()}).`]);
+    expect("warm-up: the sync tool's line is not copied", fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').startsWith('// pageTitle(page)'), true);
+    const notesAfter = fs.readFileSync(wnotes, 'utf8');
+    const screens = notesAfter.split('\n').filter((x) => x.startsWith('- `'));
+    expect('warm-up: the start page, with the nav label and the heading', screens[0], '- `/` Home: member, admin. Start page after sign-in for member, admin. Nav: "Home" in nav "Main". Ready: heading "Home", a table.');
+    expect('warm-up: a screen one role reaches, with why the other does not', screens.find((x) => x.startsWith('- `/team`')), '- `/team` Team: admin (member gets 403). Nav: "Team" in nav "Main". Ready: title "Team", a table.');
+    expect('warm-up: a redirect is not a reach', screens.find((x) => x.startsWith('- `/review`')), '- `/review` Review: admin (member is sent to /). Nav: "Review" in nav "Main". Ready: heading "Review".');
+    expect('warm-up: headings that differ by role give way to the title', screens.find((x) => x.startsWith('- `/settings`')), '- `/settings` Settings: member, admin. Nav: "Settings" in the side bar (for member). Ready: title "Settings", a form.');
+    expect('warm-up: a route no role reached is not on the map', screens.some((x) => x.startsWith('- `/reports`')), false);
+    expect("warm-up: a person's line for another route stays, the old line of a mapped route goes", [screens.includes('- `/old` Old: a line a person wrote.'), notesAfter.includes('an old line')], [true, false]);
+    expect('warm-up: the other headings stay, in their order', notesAfter.split('\n').filter((x) => x.startsWith('## ')), ['## Known failures', '## App quirks', '## Screens', '## Words']);
+    expect('warm-up: the old notes are copied first', fs.readdirSync(whome).filter((f) => /^notes\.md\.\d{8}-\d{6}\.bak$/.test(f)).length, 1);
+    expect('warm-up: no sign-in state is left', fs.existsSync(path.join(wwork, '.auth')), false);
+    expect('warm-up: the last line is for the summary', w1[w1.length - 1], /^Warm-up: 3 of 5 starter helpers kept \(left out: needsTable, usesNeeds\); 4 screens mapped for member, admin; viewer: /);
+
+    // Run again: offered only, until --again; then nothing in the library is written over.
+    const libBefore = fs.readdirSync(wlib).map((f) => fs.readFileSync(path.join(wlib, f), 'utf8')).join('');
+    expect('warm-up: a library with helpers is offered, and nothing is written', [warmup(wopts), fs.readdirSync(wlib).map((f) => fs.readFileSync(path.join(wlib, f), 'utf8')).join('') === libBefore], [[`warm-up: offered: ${wlib} already holds 3 helpers; it runs only on a yes (warmup --again)`], true]);
+    expect('warm-up: its dry run says so', warmup({ ...wopts, dryRun: true })[0], /^warm-up: offered: .* holds 3 helpers, so it runs only on a yes/);
+    fs.writeFileSync(path.join(wlib, 'pageTitle.js'), fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').replace('for the test', 'as the project keeps it'));
+    const w2 = warmup({ ...wopts, again: true });
+    expect('warm-up: --again leaves the library its own helpers', [w2.includes('left as it is pageTitle: the library has its own'), fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').includes('as the project keeps it')], [true, true]);
+
+    // The map's text rules.
+    expect('map: a label loses its count badge', [safeLabel('Inbox (3)'), safeLabel('Inbox3'), safeLabel('Review')], ['Inbox', 'Inbox', 'Review']);
+    expect('map: a heading with a digit or an email is left out', [safeText('Team of 3'), safeText('Hello ada@example.test'), safeText('Review')], [null, null, 'Review']);
+    expect('map: a new notes file gets the heading alone', mergeScreens('', 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/` Home.' }]), "## Screens\nMapped by setup's warm-up on a day.\n- `/` Home.\n");
+
+    // lint.
+    const l = lint([library]);
+    expect('lint: the library is sound', l.bad, 0);
+    write(path.join(tmp, 'seed', 'reachOut.js'), "// reachOut(page): x. Touches: any page. Not checked yet.\nconst reachOut = (page) => page.fill('+44 20 7946 0958');\n// check: return 1;\n");
+    expect('lint: a seed with a phone number is bad', lint([path.join(tmp, 'seed')]).lines[0], /^BAD reachOut\.js: it holds a phone number/);
+    write(path.join(tmp, 'seed2', 'fakeList.js'), "// fakeList(page): x. Touches: any page. Not checked yet.\nconst fakeList = async (page) => page.route('**/list', (route) => route.fulfill({ json: [] }));\n// check: return 1;\n");
+    expect('lint: a helper that answers a request itself is bad', lint([path.join(tmp, 'seed2')]).lines[0], /^BAD fakeList\.js: it answers a request itself \(route\.fulfill\)/);
+    write(path.join(tmp, 'seed3', 'holdOne.js'), "// holdOne(page): x. Touches: any page. Not checked yet.\nconst holdOne = async (page) => page.route('**/one', async (route) => { await new Promise((r) => setTimeout(r, 10)); await route.fallback(); });\n// check: return 1;\n// check: await page.route('**/two', (route) => route.fulfill({ status: 500 }));\n");
+    expect('lint: so is a self-check that does', lint([path.join(tmp, 'seed3')]).lines[0], /^BAD holdOne\.js: it answers a request itself/);
+    if (fs.existsSync(STARTERS)) {
+      const starters = readStarters(STARTERS);
+      expect('lint: the starter set holds no faked answer', starters.filter((k) => problemsOf(k, starters.filter((h) => !h.problems.length).map(asLib), []).length).map((k) => k.name), []);
+    }
+  } catch (e) {
+    failed++;
+    console.log(`FAIL the self-test stopped: ${e.stack || e.message}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(failed ? `${failed} failed` : 'all passed');
+  return failed;
+}
+
+// ---------- the command line ----------
+
+function isMain() {
+  try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+function flags(args) {
+  const out = { rest: [] };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (['--base', '--sha', '--library', '--user', '--notes', '--work', '--route'].includes(a)) {
+      if (i + 1 >= args.length) throw new Usage(`${a} needs a value`);
+      if (a === '--route') (out.routes ||= []).push(args[++i]);
+      else out[a.slice(2)] = args[++i];
+    } else if (a === '--again' || a === '--dry-run') {
+      out[a === '--again' ? 'again' : 'dryRun'] = true;
+    } else if (a.startsWith('--')) {
+      throw new Usage(`unknown option ${a}`);
+    } else {
+      out.rest.push(a);
+    }
+  }
+  return out;
+}
+
+if (isMain()) {
+  const [cmd, ...args] = process.argv.slice(2);
+  const usage = 'usage: node kept-helpers.mjs check <run folder> | candidates <run folder> --base <base sha> [--sha <sha>] | keep <run folder> --base <base sha> --sha <sha> | warmup [--dry-run] [--again] [--notes <file>] [--route <path>]... [--work <folder>] | lint <file or folder> ... | --self-test; check, candidates, keep and warmup take [--library <folder>], and the first three [--user <id>]';
+  try {
+    if (cmd === '--self-test') {
+      selfTest().then((n) => { process.exitCode = n ? 1 : 0; });
+    } else if (cmd === 'warmup') {
+      const f = flags(args);
+      if (f.rest.length || f.user || f.base || f.sha) throw new Usage(usage);
+      console.log(warmup({ cwd: process.cwd(), library: f.library, notes: f.notes, routes: f.routes, work: f.work, again: f.again, dryRun: f.dryRun }).join('\n'));
+    } else if (['check', 'candidates', 'keep'].includes(cmd)) {
+      const f = flags(args);
+      if (f.rest.length !== 1 || f.notes || f.routes || f.work || f.again || f.dryRun) throw new Usage(usage);
+      const run = path.resolve(f.rest[0]);
+      const opts = { cwd: process.cwd(), library: f.library, user: f.user, base: f.base, sha: f.sha };
+      if (cmd === 'candidates') { try { opts.ids = appInfo(opts.cwd, opts.user).ids; } catch { opts.ids = []; } }
+      const lines = cmd === 'check' ? check(run, opts) : cmd === 'candidates' ? candidates(run, opts) : keep(run, opts);
+      console.log(lines.join('\n'));
+    } else if (cmd === 'lint') {
+      const f = flags(args);
+      if (!f.rest.length) throw new Usage(usage);
+      const r = lint(f.rest);
+      console.log(r.lines.join('\n'));
+      process.exitCode = r.bad ? 1 : 0;
+    } else {
+      throw new Usage(usage);
+    }
+  } catch (e) {
+    console.log(`kept-helpers: ${e instanceof Usage ? e.message : (e.stack || e.message)}`);
+    process.exitCode = 2;
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "contract": 1,
+  "about": "What this version of Flawless writes on purpose for optional add-ons. An add-on relies only on what is listed here, and Flawless works fully without any add-on.",
+  "writes": {
+    "fold-marks": "A run's final message prints each comment in a code block whose opening line carries fold=\"<Pass|Bug|Round> comment for <TICKET>\" (comment-formats.md 10.2)."
+  }
+}

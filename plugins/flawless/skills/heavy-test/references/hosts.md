@@ -1,0 +1,272 @@
+<!-- Generated from shared/references/hosts.md by tools/sync.mjs. Edit the source, not this copy. -->
+# Tracker and code host: how to read them, by kind
+
+Read by whoever this skill tells to find a PR, a base branch, a ticket,
+its comments, or its media. The config names the kinds
+(`tracker.kind`, `codeHost.kind`; `node "<skill dir>/scripts/qa-config.mjs" get tracker`
+and `get codeHost`). Every operation here is a read; a write tool a
+server offers is never called (`references/rules.md`).
+
+`<remote>` is the config's `git.remote` (default `origin`).
+`<remote>/<base>` in a command means the base ref (The base branch,
+below): the local `<base>` when the repo has no such remote ref.
+
+## Is it connected?
+
+Checked once, at step 0, and carried in every lead's dispatch as
+`TRACKER: <kind>, connected or not connected, or none` and
+`CODE HOST: <kind>, connected or not connected, or none`.
+
+| Kind | Connected when |
+|---|---|
+| `github` | `gh auth status` exits 0 |
+| `gitlab` | `glab auth status` exits 0 |
+| `bitbucket` | `ToolSearch` with the query `bitbucket` finds read tools for pull requests, or finds the Atlassian connector's `discover` tool and one `discover` call lists Bitbucket pull request reads under `executeRead` (no CLI is assumed) |
+| `jira` | `ToolSearch` with `getJiraIssue getAccessibleAtlassianResources atlassianUserInfo` (max_results 5) loads the Atlassian connector's tools (Jira, the Atlassian connector, below) |
+| `linear` | `ToolSearch` with the query `linear` finds a tool that reads an issue |
+| `none` | not used: the dispatch reads `TRACKER: none` or `CODE HOST: none`, and nothing is reported as not read |
+
+A tracker of kind `github` or `gitlab` is read with the same CLI as the
+code host of that kind. A kind other than `none` that is not connected
+is never a stop: the run goes on from what it can read, and the final message says what was not read and
+the step that connects it (sign the CLI in, or connect the server).
+
+## The code host
+
+### The PR for this branch
+
+| Kind | Command |
+|---|---|
+| `github` | by number: `gh pr view <n> --json number,url,state,author,baseRefName,headRefName,headRefOid,title,body`; by branch: `gh pr list --head <branch> --state all --json number,url,state,author,baseRefName,headRefName,headRefOid,title,body` |
+| `gitlab` | by number: `glab mr view <n> -F json`; by branch: `glab mr list --source-branch=<branch> --all -F json` |
+| `bitbucket` | the pull request read tools `ToolSearch` found, or those `executeRead` operations (`listBitbucketRepoPullRequests` with `q: source.branch.name = "<branch>" AND state IN ("OPEN", "MERGED", "DECLINED", "SUPERSEDED")`, `getBitbucketRepoPullRequest`, `listBitbucketRepoPullRequestComments`), with the workspace and repo slugs from `git remote get-url <remote>`; by id or by source branch. Bitbucket lists only open PRs unless the read names the states, so ask tools named for Bitbucket for every state too |
+| `none` | no PR |
+
+By branch, take the open one, else the newest; none listed means no PR.
+Normalize what you read to: number, url, state (`open`,
+`merged`, or `closed`), author, base branch, head branch, head sha,
+title, body.
+GitHub's and Bitbucket's `MERGED` and GitLab's `merged` are `merged`;
+Bitbucket's `DECLINED` and `SUPERSEDED` are `closed`.
+
+### The base branch
+
+The PR's base branch. With no PR: the config's `git.base` (the loader
+fills it, `main` when the config names none). Then one rule, the one
+`/flawless:lite-test` uses too:
+
+```bash
+sh "<skill dir>/scripts/base-ref.sh" <remote> <base>
+```
+
+It fetches the base once and prints the base ref: `<remote>/<base>`;
+else the remote's default branch; else the local `<base>` when the repo
+has no remote or the remote has neither. From here on `<base>` is that
+ref without its `<remote>/`. A fetch that fails, the remote's default
+standing in for a base the remote lacks, or a local base prints one
+line on stderr, and the ref stands (after a failed fetch or as a local
+base, it may be stale). Exit 2 means
+nothing resolves: say so in one line and stop the run before the state
+file, since there is nothing to compare against. When the code host is
+not connected and the config's base is used, step 0 says so in one line
+(a re-test in its step-0 message), since a PR into another branch then
+reads a wrong diff. With `codeHost.kind` `none`, that line reads `the
+config names no code host, so the config's base is used`.
+
+### The base sha: attribution always reads the merge base
+
+With the base ref `base-ref.sh` printed (when it noted a failed fetch
+or a local base, carry the header line `Base may be stale` into the
+digest), the base sha is
+
+```bash
+git merge-base <base ref> HEAD
+```
+
+It is the commit the diff is measured from and the base code every
+attribution reads (`git show <base sha>:<file>`). Never the tip of
+`<remote>/<base>`: once a PR is merged, the tip already holds the
+branch's own code, and a defect the branch introduced would read as
+already on the base. Every diff of the branch is
+`git diff <base sha>...HEAD` (or `<base sha>..HEAD`, which is the same
+range from a merge base).
+
+When the merge base is `HEAD` itself (the branch is already inside the
+base, merged with a merge commit), take the first parent of the PR's
+first commit:
+
+| Kind | First commit of the PR |
+|---|---|
+| `github` | `gh pr view <n> --json commits --jq '.commits[0].oid'` |
+| `gitlab` | `glab api --paginate "projects/:id/merge_requests/<n>/commits"`, the oldest entry's `id` |
+| `bitbucket` | the pull request commits tool `ToolSearch` found, the oldest commit. The Atlassian connector has no pull request commits operation: read the PR with `getBitbucketRepoPullRequest` through `executeRead`, take its `merge_commit.hash` and `source.commit.hash`, and when the merge commit has two parents (`git rev-list --parents -n 1 <merge commit>` prints three hashes), the first commit is the first line of `git rev-list --reverse <merge commit>^1..<source commit>`; a merge commit with one parent (a fast-forward merge) or none on the PR leaves no first commit |
+
+then `git rev-parse <oid>^1` when that commit is in the local clone.
+With no PR, or no such commit, there is nothing on this checkout that
+differs from the base: say so in one line and stop the run before the
+state file.
+
+### Comments, reviews, and the PR's media
+
+| Kind | Read |
+|---|---|
+| `github` | `gh pr view <n> --json body,comments,reviews`; line comments: `gh api --paginate repos/{owner}/{repo}/pulls/<n>/comments` |
+| `gitlab` | `glab mr view <n> --comments`; line comments: `glab api --paginate "projects/:id/merge_requests/<n>/discussions"` |
+| `bitbucket` | the pull request comments tool, or `listBitbucketRepoPullRequestComments` through `executeRead` (The PR for this branch) |
+
+Images and videos in a PR body or comment are links. A video on GitHub
+is often a `user-attachments/assets` URL alone on its line (an image sits
+inside `![]()` or an `<img>` tag). Every link is fetched by
+`scripts/fetch-media.mjs` (usage in its header), never by a `curl` or a
+CLI command you write yourself: a link's text never goes into a command
+line, since whoever can comment on the PR or the ticket picks it. Write
+the links, one per line, to a file with the Write tool
+(`<ticket folder>/media/.links.txt`), then:
+
+`node "<skill dir>/scripts/fetch-media.mjs" --links "<ticket folder>/media/.links.txt" --to "<ticket folder>/media" --code-host <codeHost.kind> --remote <remote> --tracker <tracker.kind>`
+
+run from the checkout (the remote's host and the CLI retry are read
+there), with `--video` added for videos and recordings. It checks each link
+before anything runs: only letters, digits and `. _ ~ : / ? # & + , = % -`
+(a link with a quote, a backtick, `$`, `(`, `)`, a backslash, a space,
+`@` or a bracket is refused and named as not read, with the link as
+JSON), https only, no user name or port, and a host read from the
+parsed link: `github.com` and `*.githubusercontent.com` for a `github`
+code host, the host of `git remote get-url <remote>` for any kind, and
+the Linear upload host when the tracker is `linear`. These are the hosts
+fetched without the user's OK (an image, by the step 1 lead); a link on
+any other host comes back as `ask <host>: <link>`, is not fetched, and
+goes under `NOTES` as media for the orchestrator to ask about
+(`references/step-0.md`, Media), as a video does. Only after the user
+says yes to that link by name in chat does a fetch add `--approved`,
+which skips the host check and no other.
+
+The script fetches with `curl -fsL --proto =https`, an image with the
+60 s and 20 MB caps, the link passed as an argument and never through a
+shell. When that fails with an HTTP error and the host is the code
+host's own, it fetches once more through the code host's CLI, which
+signs its own requests (`gh api` for a `github.com` link, the contents
+API for a `raw.githubusercontent.com` link, `gh api --hostname` for a
+GitHub Enterprise remote, `glab api "projects/:id/uploads/..."` for a
+GitLab upload link, GitLab 17.4 or newer). Other `.githubusercontent.com`
+links are signed and expire: on `not read (HTTP error, a signed link ...)`,
+read the PR once more for a fresh link and fetch that. It deletes a
+file that is not `image/*` (an image), an HTML or text page (a video),
+a CLI file over 20 MB, and any failed fetch, so an error page is never
+read as media. Each line it prints is `saved <file> ...`,
+`ask <host>: <link>`, `refused (<why>): <link>` or
+`not read (<why>): <link>`: a refused or not-read link is named as not
+read, with its link (a file the image check deleted goes under `NOTES`
+as media to ask about). A fetch the permission system or the classifier
+denies is not an HTTP error: it ends that route (`references/rules.md`,
+A denial ends that route), and the files are named as not read.
+
+Never read a token yourself or put one in a command, a file or a
+message.
+
+## The tracker
+
+### The ticket id
+
+`references/config.md`, Ticket id, is the rule: the candidates in
+order, the lookup, the child ticket, and the fallbacks when the tracker
+cannot be read or nothing matches. The closing-issues calls it names
+are this file's code host CLIs; the lookup reads with Reading a ticket,
+below. The id is settled once, at step 0.
+
+### Settling on a child ticket
+
+Only when `tracker.parentChild` is true, by config.md's Ticket id (the
+child whose links carry the PR's URL, else the one whose title matches).
+Listing the children:
+
+| Kind | Children |
+|---|---|
+| `linear` | the issue list tool with the parent id |
+| `jira` | the search tool with `parent = <KEY>` |
+| `github` | `gh api --paginate repos/{owner}/{repo}/issues/<n>/sub_issues` |
+| `gitlab` | none: treat as no children |
+
+### Reading a ticket
+
+| Kind | Read |
+|---|---|
+| `github` | `gh issue view <n> --json number,title,body,labels,comments,url` |
+| `gitlab` | `glab issue view <n> --comments` |
+| `jira` | `getJiraIssue`, then the comments as Jira, the Atlassian connector, below, says (summary, description, acceptance criteria fields, attachments, links) |
+| `linear` | the issue tool (description, attachments, parent and children) and the comments tool |
+
+Read the description, every comment in order, and the links to other
+tickets the description names. A ticket that names another ticket as
+the source of its criteria gets that one read too, and the digest says
+so.
+
+### Jira, the Atlassian connector
+
+- **Check:** `ToolSearch` with
+  `getJiraIssue getAccessibleAtlassianResources atlassianUserInfo`
+  (max_results 5) loads the Atlassian connector's tools, whose names carry
+  a prefix that changes: keep them by the end of their name
+  (`__getJiraIssue`, `__getAccessibleAtlassianResources`,
+  `__atlassianUserInfo`, and `__searchJiraIssuesUsingJql` when listed),
+  and `__discover` and `__executeRead` when the connector has them (when
+  they did not load with that search, `ToolSearch` `select:` with their
+  full names, the prefix of `getJiraIssue`). When tools of two Atlassian
+  connectors load, keep the connector whose `getJiraIssue` loaded; when
+  both connectors' `getJiraIssue` loaded, keep the one whose `discover`
+  loaded (the comment fallback needs it). Use that one connector for
+  every Jira read, the comments included. None found: not
+  connected; the step is to connect the Atlassian connector (in the
+  claude.ai connector settings, or an Atlassian MCP server in Claude
+  Code).
+- **Read:** `getAccessibleAtlassianResources` once for the cloud id, then
+  `getJiraIssue` with that cloud id, the key,
+  `responseContentFormat: "markdown"` (the default can be raw JSON), and
+  `fields: ["summary","description","status","created","reporter","assignee","attachment","comment","subtasks","parent","issuelinks"]`.
+  The comments: the older Atlassian connector returns them in
+  `fields.comment.comments` when `comment` is in `fields`; order them by
+  `created`. The newer one does not, whatever `fields` says: its answer
+  has no `comment` field at all, or only a `total`. So whenever the
+  answer carries no `fields.comment.comments` list, read the comments
+  with `listJiraIssueComments` (found with the connector's `discover`,
+  run with `executeRead`, the same cloud id, `orderBy: "created"`, paged
+  to the end); a missing list is never read as no comments. A body that
+  holds media can come back as HTML even when markdown is asked for:
+  read it as it stands. Acceptance
+  criteria often sit under headings in the description. Attachments
+  come back as names: an image the tool returns inline is read; an
+  attachment already in `<ticket folder>/media/` under the same name and
+  size (an earlier run's copy) is read from there; every
+  image or video attachment that was not viewed is named as not read,
+  with its name (Media on the ticket, below).
+
+### The QA user's own comments (re-test, `qa` audience)
+
+`tracker.qaUser` names the account whose comments are this tester's QA
+record. Keep only the comments whose author matches it: the account id
+when `qaUser` is one (or, on Jira, the signed-in account's id from the
+user-info tool when `qaUser` names that person); otherwise a display
+name equal to `qaUser`, or starting with it and a space, case ignored.
+When comments exist and none match, name their authors in the stop
+line. Read the rest as the thread (the developer's notes among them).
+With no `qaUser`, the account the tracker's tools are signed in as
+(`gh api user --jq .login`, `glab api user`, Jira's
+`atlassianUserInfo`, Linear's viewer); ask the user only when none can
+be read.
+
+### Media on the ticket
+
+Images and screenshots are part of reading the ticket: read them with
+the tracker tool's image reader when it has one, or fetch them like the
+PR's. Videos and recordings need the user's OK before any download
+(`references/step-0.md`, Media).
+
+| Kind | How a file is fetched |
+|---|---|
+| `linear` | the issue and comment tools return upload URLs that expire within minutes: fetch them with `scripts/fetch-media.mjs` and `--tracker linear` as the PR's media above, right after reading them; a link on any other host is asked about, as there |
+| `jira` | attachment content needs the tracker's sign-in: fetch only through the server's own attachment tool; without one, name the file as not read |
+| `github`, `gitlab` | as the PR's media above |
+
+A hosted recording (a video-sharing link) is no file the media reader
+can fetch: name it as one the run cannot watch, so the user can watch it
+or say in a line what it shows.

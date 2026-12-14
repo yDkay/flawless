@@ -1,0 +1,17 @@
+{
+  "_comment": "The bug ticket drafts: their contract and the script that numbers, checks and saves a draft, compares a pasted ticket with it, and keeps the count toward filing. bug-ticket writes drafts on request; heavy-test and lite-test write one at the end of a run for each Blocker or Serious bug found on the base. bug-ticket also takes the loader, the comment contract it borrows its writing rules from, the writing check, the base ref rule, the owner's rules, and the clip runner with its builder, which reproduce a bug seen by hand.",
+  "references/bug-ticket.md": ["bug-ticket", "heavy-test", "lite-test"],
+  "scripts/bug-ticket.mjs": ["bug-ticket", "heavy-test", "lite-test"],
+  "references/config.md": ["bug-ticket"],
+  "references/commands.md": ["bug-ticket"],
+  "references/rules.md": ["bug-ticket"],
+  "references/comment-formats.md": ["bug-ticket"],
+  "references/what-matters.md": ["bug-ticket"],
+  "references/clip-runner.md": ["bug-ticket"],
+  "scripts/qa-config.mjs": ["bug-ticket"],
+  "scripts/writing-check.py": ["bug-ticket"],
+  "scripts/base-ref.sh": ["bug-ticket"],
+  "scripts/what-matters.mjs": ["bug-ticket"],
+  "scripts/clip-runner.mjs": ["bug-ticket"],
+  "scripts/page-script.mjs": ["bug-ticket"]
+}

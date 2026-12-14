@@ -1,0 +1,13 @@
+{
+  "_comment": "Shared files lite-test uses (owned by the lite builder). The loader and comment-formats.md are also listed by their owners; the duplicates merge.",
+  "scripts/qa-config.mjs": ["lite-test"],
+  "scripts/qa-wait.sh": ["lite-test"],
+  "scripts/prune-traces.sh": ["lite-test"],
+  "scripts/fetch-media.mjs": ["lite-test"],
+  "scripts/writing-check.py": ["lite-test"],
+  "references/comment-formats.md": ["lite-test"],
+  "scripts/attribute.mjs": ["lite-test"],
+  "scripts/returns.sh": ["lite-test"],
+  "scripts/pw-wrapper.sh": ["lite-test"],
+  "scripts/local-guard.cjs": ["lite-test"]
+}

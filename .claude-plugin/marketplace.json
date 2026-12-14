@@ -1,0 +1,23 @@
+{
+  "name": "flawless",
+  "owner": {
+    "name": "Caio Consoli",
+    "url": "https://github.com/yDkay"
+  },
+  "description": "Flawless: end-to-end QA for the branch you have checked out, run against the app on your own machine.",
+  "plugins": [
+    {
+      "name": "flawless",
+      "source": "./plugins/flawless",
+      "description": "End-to-end QA for the branch you have checked out: Claude tests it in headless browsers against the app on your own machine, tells you whether the branch or the base caused each failure, and writes the bug and pass comments, bugfix prompts and screen recordings.",
+      "category": "testing",
+      "keywords": [
+        "qa",
+        "testing",
+        "e2e",
+        "playwright",
+        "bug-report"
+      ]
+    }
+  ]
+}

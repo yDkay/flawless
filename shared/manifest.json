@@ -1,0 +1,7 @@
+{
+  "_comment": "Which skills get a copy of each file in shared/. Builders add their own entries in shared/manifest.d/<name>.json; tools/sync.mjs merges them.",
+  "references/config.md": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test", "onboarding"],
+  "references/audience.md": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test"],
+  "references/rules.md": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "onboarding"],
+  "references/commands.md": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test", "onboarding"]
+}
