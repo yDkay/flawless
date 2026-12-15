@@ -4,6 +4,12 @@ What changed in each version of Flawless, newest first. To get a new version, se
 
 Entries start with version 1.0.0.
 
+## 1.0.2 (2026-12-15)
+
+**Fixed**
+
+- `plugin.json` no longer names the icon file, which the plugin directory's safety scan refused. The icon stays at `.claude-plugin/icon.png`, where the directory finds it. Nothing changes in a run.
+
 ## 1.0.1 (2026-12-14)
 
 **Fixed**
