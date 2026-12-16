@@ -12,15 +12,18 @@
 // The rule, with no call to a code host:
 //   1. The merge base of the base ref and HEAD, when it is not HEAD itself: the branch is not merged.
 //   2. Otherwise HEAD is already inside the base ref. M is the oldest commit on the base ref's
-//      first-parent line that holds HEAD. When HEAD came into M through a parent other than its first
-//      (the PR was merged with a merge commit), the base is the merge base of M's first parent and HEAD:
-//      the base the PR had when it merged, never older, so work the branch merged in from the base
-//      before it landed stays on the base side.
+//      first-parent line that holds HEAD. When HEAD came into M through a parent other than its first,
+//      that parent's own first-parent line is searched the same way, down to the last merge where HEAD
+//      came in through a parent other than the first: the PR's merge commit, even when a later merge
+//      (a pushed `git pull` of a local base branch) brought it in. The base is the merge base of that
+//      merge's first parent and HEAD: the base the PR had when it merged, never older, so work the
+//      branch merged in from the base before it landed stays on the base side.
 //   3. Otherwise HEAD is on the base ref's own first-parent line: a fast-forward, or HEAD is the merge
 //      commit itself. With --first: when HEAD is a merge commit and the first commit came in through a
 //      parent other than its first, HEAD is the PR's merge commit and the base is its first parent; when
-//      no merge commit sits between the first commit's parent and HEAD, the base is that parent. With a
-//      merge commit there (the branch merged its base in, then landed by a fast-forward), no rule tells
+//      no merge between the first commit's parent and HEAD has a parent that lacks the first commit (a
+//      `git pull` of the branch's own remote has none), the base is that parent. With such a merge
+//      there (the branch merged its base in, then landed by a fast-forward), no rule tells
 //      the branch's own commits from the base's: the parent of the first commit is printed as the best
 //      guess, which may be older than work the branch merged in, and the exit is 3.
 //
@@ -79,18 +82,30 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
   // 1. Not merged yet.
   if (base !== H) return { sha: base, code: 0, note: null };
 
-  // 2. HEAD is inside the base ref. Its first-parent line, newest first, down to the commits HEAD holds:
-  // the ones that hold HEAD come first, so the oldest of them is found by halving.
-  const line = g.out(['rev-list', '--first-parent', R, `^${H}`]).split('\n').filter(Boolean);
-  let lo = -1, hi = line.length;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (g.holds(line[mid], H)) lo = mid; else hi = mid;
+  // 2. HEAD is inside the base ref. The oldest commit of a first-parent line that holds HEAD: the line,
+  // newest first, down to the commits HEAD holds, has the ones that hold HEAD first, so it is found by halving.
+  const oldestHolding = (top) => {
+    const line = g.out(['rev-list', '--first-parent', top, `^${H}`]).split('\n').filter(Boolean);
+    let lo = -1, hi = line.length;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (g.holds(line[mid], H)) lo = mid; else hi = mid;
+    }
+    return lo >= 0 ? line[lo] : null;
+  };
+  // Step down into the parent that brought HEAD in, while it is not HEAD itself: a merge on the base's line
+  // may bring in a line that merged the PR (a pushed `git pull` of a local base branch, a stacked branch).
+  // The PR's own merge is the last one found where HEAD came in through a parent other than the first.
+  let M = oldestHolding(R), merge = null;
+  while (M && g.parents(M)[0] !== H) {
+    merge = M;
+    const P = g.parents(M).slice(1).find((p) => g.holds(p, H));
+    if (!P || P === H) break;
+    M = oldestHolding(P);
   }
-  const M = lo >= 0 ? line[lo] : null;
-  if (M && g.parents(M)[0] !== H) {
-    const sha = g.out(['merge-base', g.parents(M)[0], H]);
-    return { sha, code: 0, note: `${head} is already in ${ref}, merged by ${g.short(M)} ("${g.subject(M)}"): the base is the merge base of its first parent and ${head}, ${g.short(sha)}.` };
+  if (merge) {
+    const sha = g.out(['merge-base', g.parents(merge)[0], H]);
+    return { sha, code: 0, note: `${head} is already in ${ref}, merged by ${g.short(merge)} ("${g.subject(merge)}"): the base is the merge base of its first parent and ${head}, ${g.short(sha)}.` };
   }
 
   // 3. HEAD is on the base ref's own line.
@@ -104,9 +119,12 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
   if (pH.length > 1 && !g.holds(pH[0], F) && pH.slice(1).some((p) => g.holds(p, F))) {
     return { sha: pH[0], code: 0, note: `${head} is the pull request's merge commit (its first commit ${g.short(F)} came in through a second parent): the base is its first parent, ${g.short(pH[0])}.` };
   }
-  const merges = g.out(['rev-list', '--merges', `${pF}..${H}`]).split('\n').filter(Boolean);
+  // A merge whose parents all hold the first commit joins two copies of the branch (a `git pull` of its
+  // own remote) and brings in no base work; one with a parent that lacks it may.
+  const merges = g.out(['rev-list', '--merges', `${pF}..${H}`]).split('\n').filter(Boolean)
+    .filter((x) => g.parents(x).some((p) => !g.holds(p, F)));
   if (!merges.length) {
-    return { sha: pF, code: 0, note: `${where}: the base is the parent of the pull request's first commit, ${g.short(pF)}, with no merge commit between them.` };
+    return { sha: pF, code: 0, note: `${where}: the base is the parent of the pull request's first commit, ${g.short(pF)}, with no merge of other work between them.` };
   }
   const m = merges[merges.length - 1];
   return {
@@ -216,6 +234,24 @@ function selfTest() {
     row('a linear branch fast-forwarded, with the first commit: M0', x, { first: x.s.F1 }, 0, 'M0');
     row('   without it: no base', x, {}, 4, 'none');
     row('   a first commit that is not in the history: no base', x, { first: x.s.U }, 4, 'none');
+    // A foxtrot merge: after the PR's merge, someone pushes a local main made by `git pull`, so the base's
+    // first-parent line runs through their own work and the PR's merge sits on a second parent.
+    x = build('foxtrot', 'merge');
+    x.g('checkout', '-q', 'main'); x.w('later.js', 'export const v = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'U2'); x.s.U2 = x.sha('main');
+    x.g('checkout', '-q', 'feature'); x.g('merge', '-q', '--no-edit', 'main'); x.w('f3.js', 'export const h = 3;\n'); x.g('add', '.'); x.g('commit', '-qm', 'F3');
+    x.s.F3 = x.sha('feature');
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature');
+    x.g('checkout', '-q', '-b', 'local', x.s.M0); x.w('local.js', 'export const l = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'L');
+    x.g('merge', '-q', '--no-edit', 'main'); x.g('branch', '-qf', 'main', 'local'); x.g('checkout', '-q', 'feature');
+    row('a foxtrot merge on the base after the PR merged: U2', x, { head: x.s.F3 }, 0, 'U2');
+    // A branch fast-forwarded whose only merges are `git pull` merges of its own remote: no base work.
+    x = build('pullff', 'none');
+    x.g('checkout', '-q', '-b', 'other', 'feature'); x.w('o.js', 'export const o = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'O');
+    x.g('checkout', '-q', 'feature'); x.w('p.js', 'export const p = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'P');
+    x.g('merge', '-q', '--no-edit', 'other', '-m', "Merge branch 'feature' of origin into feature"); x.s.F2 = x.sha('feature');
+    x.g('checkout', '-q', 'main'); x.g('reset', '-q', '--hard', x.s.M0); x.g('merge', '-q', '--ff-only', 'feature'); x.g('checkout', '-q', 'feature');
+    x.s.F1 = x.g('rev-list', '--reverse', `${x.s.M0}..${x.s.F2}`).split('\n')[0];
+    row('a fast-forward whose only merge is a pull of its own remote: M0', x, { first: x.s.F1 }, 0, 'M0');
     x = build('open', 'merge');
     row('a branch not merged yet: its merge base, U', x, {}, 0, 'U');
     const lone = path.join(tmp, 'lone');

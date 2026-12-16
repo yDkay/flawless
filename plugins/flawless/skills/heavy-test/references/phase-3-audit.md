@@ -39,8 +39,8 @@ merged. `<sha>` is the recorded sha: your dispatch's `HEAD:` sha,
 or the sha step 1 moves it to (a subset re-run, a pull). `<baseURL>` is
 the config's `app.baseURL`. `<helper>` is
 `node "<skill dir>/scripts/attribute.mjs"`, the attribution helper, with
-`--base-uncertain` added when your dispatch's `BASE:` line ends in
-`(base uncertain)` (`references/hosts.md`, The base sha). The
+`--base-uncertain` added when your dispatch's `BASE:` field says
+`base uncertain` (`references/hosts.md`, The base sha). The
 options are your dispatch's `OPTIONS:` line, and the data rule its
 `DATA WRITES:` field; a rule that differs by option says so, and you
 branch on the option, never on the audience word.
@@ -948,7 +948,7 @@ session's own words. The dispatch carries:
   the dispatch, and name that path in their place, with the words
   `read only after your observation is written`;
 - the repo path, the base branch with `<base sha>` (and the words
-  `base uncertain` when the `BASE:` line ends in them), the branch and
+  `base uncertain` when the `BASE:` field says them), the branch and
   `<sha>` with the code-read rule's sentence, clean or dirty;
 - the served-code marker pair or `none`;
 - the ticket id and the PR id when there is one;

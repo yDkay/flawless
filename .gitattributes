@@ -33,6 +33,7 @@ plugins/flawless/skills/bug-report/references/comment-formats.md linguist-genera
 plugins/flawless/skills/bug-report/references/config.md linguist-generated=true
 plugins/flawless/skills/bug-report/references/what-matters.md linguist-generated=true
 plugins/flawless/skills/bug-report/scripts/base-ref.sh linguist-generated=true
+plugins/flawless/skills/bug-report/scripts/base-sha.mjs linguist-generated=true
 plugins/flawless/skills/bug-report/scripts/qa-config.mjs linguist-generated=true
 plugins/flawless/skills/bug-report/scripts/what-matters.mjs linguist-generated=true
 plugins/flawless/skills/bug-report/scripts/writing-check.py linguist-generated=true
@@ -73,6 +74,7 @@ plugins/flawless/skills/bugfix-prompt/references/comment-formats.md linguist-gen
 plugins/flawless/skills/bugfix-prompt/references/config.md linguist-generated=true
 plugins/flawless/skills/bugfix-prompt/references/hand-over.md linguist-generated=true
 plugins/flawless/skills/bugfix-prompt/scripts/base-ref.sh linguist-generated=true
+plugins/flawless/skills/bugfix-prompt/scripts/base-sha.mjs linguist-generated=true
 plugins/flawless/skills/bugfix-prompt/scripts/clip-runner.mjs linguist-generated=true
 plugins/flawless/skills/bugfix-prompt/scripts/copy-file.sh linguist-generated=true
 plugins/flawless/skills/bugfix-prompt/scripts/page-script.mjs linguist-generated=true
@@ -191,6 +193,7 @@ plugins/flawless/skills/setup/references/audience.md linguist-generated=true
 plugins/flawless/skills/setup/references/commands.md linguist-generated=true
 plugins/flawless/skills/setup/references/config.md linguist-generated=true
 plugins/flawless/skills/setup/references/rules.md linguist-generated=true
+plugins/flawless/skills/setup/scripts/base-sha.mjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/kept-helpers.mjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/local-guard.cjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/page-script.mjs linguist-generated=true

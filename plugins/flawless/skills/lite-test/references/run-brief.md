@@ -433,15 +433,17 @@ write a step log as mode `rerun` does
 (`agents/retest-steplog-<item>.md`) and attribute it. First find the
 cause file:line and run the helper twice:
 `node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <anchor> --worktree <file:line>`
-and the same with `--base <base sha>`. `introduced` against both is
-`delta`, with no further judgment. `unchanged since base` against the
+and the same with `--base <base sha>`, adding `--base-uncertain` to that
+second call when your dispatch says `base uncertain` beside the base
+sha. `introduced` against both is `delta`, with no further judgment. `unchanged since base` against the
 anchor and `introduced` against the base is `before the anchor`.
 `unchanged` against both leaves only `delta` (a delta hunk opens a new
 way in) against `pre-existing` to judge. `introduced` against the anchor
 and `unchanged` against the base came in with the base (a rebase, or the
 base merged in): judge it `pre-existing` or `delta`, never `delta` on the
 helper's word alone. A `needs judgment` on either side means reading
-both sides. `error` (exit 3) means a cause line was not found in the
+both sides (with `base uncertain`, where each hunk came from, as mode
+`rerun` says). `error` (exit 3) means a cause line was not found in the
 working tree (its line says `not found at head`): check the file:line
 and run the helper again; when no line can be found, decide
 `undecided`, with the helper's line as the WHY. Copy both `RESULT:` lines as

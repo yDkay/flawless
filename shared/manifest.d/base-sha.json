@@ -1,4 +1,11 @@
 {
-  "_comment": "The one rule for a run's base sha, also once the branch is merged: the merge base, else the base the PR had when it merged, else base uncertain. Used by every skill that reads the merged-PR fallback.",
-  "scripts/base-sha.mjs": ["heavy-test", "lite-test", "test"]
+  "_comment": "The one rule for a run's base sha, also once the branch is merged: the merge base, else the base the PR had when it merged, else base uncertain. The run skills use it for the base sha, bug-report and bugfix-prompt for the base they check a defect against, and setup for its migrate dry-run.",
+  "scripts/base-sha.mjs": [
+    "heavy-test",
+    "lite-test",
+    "test",
+    "bug-report",
+    "bugfix-prompt",
+    "setup"
+  ]
 }

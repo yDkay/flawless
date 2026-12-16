@@ -1259,6 +1259,8 @@ user does, at a HOLD with their exact step.
    them. With no `app.migrate`, or writes not allowed, the items that
    need a migration the delta adds are ⬜ with
    `migration <name> not applied`, and Blocked names it; never a HOLD.
+   With the base uncertain (step 0 item 2), `migrate` does not run: the
+   same ⬜, with `migration <name> not applied: base uncertain`.
    A seed the delta adds is the same ⬜ (`seed <name> not applied`).
    Then the rest: when the delta changes what the stack must install or
    build before it serves the head (a dependency manifest or a lockfile,
@@ -1558,8 +1560,9 @@ receives only these inputs. The candidate: the pass line, the sweep
 item, or the filed defect it came from, as written, with its
 expected/got line, what was done and seen, and as which user. The path
 of `<retest folder>/run-record.md` and the candidate's block heading.
-The anchor, `<head sha>`, `<base sha>`, the branch, and whether the
-working tree was dirty. The repo path, the base branch, the PR when
+The anchor, `<head sha>`, `<base sha>` (with the words
+`base uncertain` when item 2's `base-sha.mjs` exited 3), the branch, and
+whether the working tree was dirty. The repo path, the base branch, the PR when
 known, and the ticket id with the record as this session read it (the
 bug comment, the pass lines, the audited verdict list) and the paths of
 the records step 0 found. Every dev note, word for word, with its
@@ -1577,7 +1580,8 @@ any judgment it finds the cause file:line and runs the attribution
 helper twice on it:
 `node "<skill dir>/scripts/attribute.mjs" --repo <repo root> --base <anchor> --head <head sha> <file:line>`
 (is the line in the delta?) and the same with `--base <base sha>` (is it
-in the branch at all?). After a dirty start, `--worktree` replaces
+in the branch at all?), adding `--base-uncertain` to that second call
+when the dispatch says `base uncertain`. After a dirty start, `--worktree` replaces
 `--head <head sha>`. `introduced` against both is `delta, caused`, with
 no further judgment. `introduced` against the anchor but
 `unchanged since base` against the base means the line came in with the
@@ -1587,7 +1591,10 @@ the helper's word. `unchanged` against the anchor but `introduced`
 against the base is `before the anchor`. `unchanged` against both leaves
 only `delta, exposed` against `pre-existing` to judge. A
 `needs judgment` result on either side (moved code, lines deleted at the
-cause, a file the branch deleted, or spacing that may carry meaning) means reading both sides and
+cause, a file the branch deleted, spacing that may carry meaning, a file
+with no line diff, or a base that is uncertain, where a delta hunk may be
+base work a merge brought in: `references/hosts.md`, The base sha, says
+how to tell) means reading both sides and
 deciding among all five; for an edited copy, the base line the helper
 names, and the edit itself counts as the side that made it. It returns both helper `RESULT:` lines as
 `HELPER: delta <...>; branch <...>`, and, with file:line evidence:
