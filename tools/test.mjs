@@ -96,6 +96,7 @@ const CHECKS = [
   // state.sh has no self-test of its own: this calls it from outside.
   { name: 'state-test', group: 'quick', nodeEnv: true, file: 'tools/tests/state.test.sh', lazy: () => scriptCommand('tools/tests/state.test.sh', []) },
   { name: 'refs', group: 'quick', ...node('tools/check-refs.mjs') },
+  { name: 'verdicts', group: 'quick', ...node('tools/verdict-check.mjs') },
   { name: 'validate', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '--profile', 'directory', PLUGIN], show: `claude plugin validate --strict --profile directory ${PLUGIN}` },
   { name: 'validate-marketplace', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '.claude-plugin/marketplace.json'], show: 'claude plugin validate --strict .claude-plugin/marketplace.json' },
   // Every eval case loads, at no cost: a --case filter that matches no case makes the eval load every case

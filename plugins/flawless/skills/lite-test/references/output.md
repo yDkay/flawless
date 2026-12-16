@@ -22,45 +22,45 @@ Blocked or Not covered means the report's.
 - **A suggested verdict.** Lite runs no audit, so each defect carries a
   suggested label with one reason line (2.1, and section 3 here), and
   the verdict built from those labels is a suggestion too: its line reads
-  `**Verdict (suggested):**`. Its words are the `verdict` option's
-  (`comment-formats.md` 2.2), picked by the same table as a full run:
-  - **Fix before review** / **Return to author**: a filed defect labelled
-    Blocker or Serious.
-  - `none, most of the change could not be tested`: no defect labelled
-    Blocker or Serious is filed, more than half of all the cases are ⬜,
-    and `none, nothing could be tested` (below) does not apply; where it
-    does, that one wins. It takes the place of both pass rows below
-    it, Minors filed or not. Lite's cases all come from the change, so the
-    count is over every case of `checklist.md`, with no split by
-    source: a case counts as untested when it ends ⬜ (a ❌ whose re-run
-    could not run included, as `SKILL.md` step 5 leaves it), `x<k>`
-    items are not cases, and exactly half is not more than half.
-  - **Ready for review with notes** / **Greenlight with notes**: only
-    Minors filed, or none filed but a case under "Failed once, passed on
-    re-run", or a ❌ whose re-run could not run (⬜).
-  - **Ready for review** / **Greenlight**: no defect filed, nothing the
-    **with notes** row names, and at least one case passed. A failure that ended
-    as a pre-existing note, a question, or a `REACHABLE: no` line does
-    not count against it.
-  - `none, nothing could be tested`: no case passed, no defect filed,
-    and nothing the **with notes** row names; the clause names why ("the stack
-    stayed down", or "every failure is already on the base").
+  `**Verdict (suggested):**`. Its words are the `verdict` option's,
+  picked by the one ordered table every run shares
+  (`comment-formats.md` 2.2, first match wins). Its terms in lite:
+  - **Items** are the cases of `checklist.md`. `x<k>` items are not
+    cases.
+  - **Untested** is a case that ends ⬜, a ❌ whose re-run could not
+    run included, as `SKILL.md` step 5 leaves it.
+  - **Stated** is every case except one whose `Source:` line is
+    `added: <reason>` (a page's added case included) or
+    `written from the diff`: a plan's case, a criterion's, and a case
+    written from what the ticket, the PR, a commit or a doc describes,
+    in plain prose too. A case that is not stated still counts among
+    all cases.
+  - **A defect** is a filed one, by its suggested label.
+  - **Passed** is a case that ends ✅, a case under "Failed once,
+    passed on re-run" included.
+  - **A failure seen but not confirmed** is a case under "Failed once,
+    passed on re-run", or a ❌ whose re-run could not run.
+  - **A pass not confirmed**: none in lite, which re-runs only failures.
+  - **From an item** is a defect filed from a case; one filed from an
+    `x<k>` item is not.
 
   On a merged PR, `review-gate` uses the `greenlight` words. Questions,
   pre-existing findings, `Changed:` lines, and a failure kept off the
   comments as `REACHABLE: no` never move the verdict. The clause after
   the words counts, in this order: the filed defects by label ("1
   serious and 1 minor filed", or "no defect filed"), the cases ("6 of 9
-  cases passed"), then each ⬜ case that covers a behavior the ticket or
-  the PR states ("case 4 blocked: the export email, with no mail on this
-  stack, see Not covered"), then, only when above zero, the questions ("1 question
-  for you"). Under `none, most of the change could not be tested`, in
-  place of one entry per blocked case, the clause gives how many of all
-  the cases are ⬜ and each cause ("6 of 8 cases blocked: the export
-  service never answered, see Not covered"); its other parts stay as
-  they are, in their order (`no defect filed` word for word when none
-  was). When the reader changes a label before pasting, the same table
-  gives the new verdict.
+  cases passed"), then each ⬜ stated case ("case 4 blocked: the export
+  email, with no mail on this stack, see Not covered"), then, only when
+  above zero, the questions ("1 question for you"). Under
+  `none, nothing could be tested`, the clause names why ("the stack
+  stayed down", or "every failure is already on the base"). Under
+  `none, most of the change could not be tested`, in place of one entry
+  per blocked case, the clause gives how many of the stated cases and
+  how many of all the cases are ⬜, and each cause ("2 of 3 stated
+  cases and 2 of 5 cases blocked: the export service never answered,
+  see Not covered"); its other parts stay as they are, in their order
+  (`no defect filed` word for word when none was). When the reader
+  changes a label before pasting, the same table gives the new verdict.
 - **One set of bugfix prompts per run** whenever a defect was filed, in both
   audiences, whatever the `bugfixPrompt` option says: one bugfix prompt per cause
   group with `fixChain=local`, one file with every group with
@@ -329,7 +329,7 @@ subagent. It holds, in this order:
    file holds them; task suggestions stay whole).
 5. `## Cases`, the appendix a retest reads: one line per case in its
    number order,
-   `<n>. <title> | <✅, ❌, ⬜, or ❌ then ✅ on re-run> | <the clause> | Source: <ticket plan / acceptance criterion <group> / PR plan / commit plan / doc plan / your plan / added: reason / written from the ticket / written from the diff> | Group: <group or none> | Script: <script><, trace <name>>`,
+   `<n>. <title> | <✅, ❌, ⬜, or ❌ then ✅ on re-run> | <the clause> | Source: <ticket plan / acceptance criterion <group> / PR plan / commit plan / doc plan / your plan / written from the ticket / written from the PR / written from a commit / written from a doc / added: reason / written from the diff> | Group: <group or none> | Script: <script><, trace <name>>`,
    the trace named only when section 8 keeps it (a pruned trace is
    never named, as in a round's lines, `retest.md` R6), with, under a
    case that went to a re-run, the re-run's line, its
@@ -478,7 +478,7 @@ section 10, read in full now, filled from the report and nothing else:
   word as in the report.
 - **To do** (10.3), each kind only when it applies: the branch moved
   during the run, from the Run on line (item 2); the `It covers <t> of
-  <N> cases` line under `none, most of the change could not be tested`
+  <N> cases, and <u> of the <S> stated cases were not tested` line under `none, most of the change could not be tested`
   (item 4); each `Resting on a product rule alone` and `Page disagrees`
   defect (item 5); with a filed defect, the suggested severities line
   (item 6); with `qa`, the chat drafts (item 7); the Bugfix prompts

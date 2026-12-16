@@ -1129,6 +1129,10 @@ Rules:
   checklist, variants included, each by its mark here, wherever its
   line sits (a pre-existing one was seen failing, so it counts as
   tested); X lines are not items. Exactly half is not more than half.
+  This is only the run's draft: the audit re-checks the marks and
+  settles the verdict by the one ordered table (`comment-formats.md`
+  2.2, through its step 7), whose rows 2 and 3 count differently
+  (a failure the audit could not re-check counts as untested there).
 - The `Run on:` line is the stale guard's anchor for the audit: take the
   branch from `git branch --show-current` and the sha from
   `git rev-parse --short HEAD` when the run starts.

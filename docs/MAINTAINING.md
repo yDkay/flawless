@@ -22,6 +22,8 @@ tools/
   tests/                          the tests of shared/scripts/state.sh
   check-refs.mjs                  checks that numbered pointers between instruction files land on a heading
   known-broken-refs.txt           the pointers known not to land, left for a person to decide
+  verdict-check.mjs               keeps the one verdict table and the files that point to it aligned
+  verdict-texts.json              its stored copy of the texts that decide a verdict
   manifest.mjs                    reads the manifest for test.mjs and check-refs.mjs
   eval-scaffolds/                 one source per eval scaffold family, and map.json (Evals, below)
   leak-check.mjs                  refuses private names in files, messages and history
@@ -94,17 +96,27 @@ node tools/leak-check.mjs --history
 
 ## Checks
 
-`node tools/test.mjs` runs every check of the plugin itself, prints one line per check with its seconds, and exits 1 when one failed. The quick group, run by default: the sync check, the leak checks (`--all`, then `--history`, about 50 seconds), every script self-test that needs no browser, run on the sources (the sync check proves the copies equal them), the tests of `state.sh`, the reference check, `claude plugin validate --strict --profile directory plugins/flawless` (the directory's own checks that this command runs), `claude plugin validate --strict .claude-plugin/marketplace.json`, and the no-cost load of every eval case (Evals, below). `--browser` adds the self-tests of the clip runner and the replay command, which start Chromium, with a QA home that holds only a link to your Playwright install (`$QA_HOME/.runtime`, else `~/qa/.runtime`), so no project's config loads. `--list` prints the checks and runs nothing, and `--only <name>` runs one. Every check runs from the repo root, with its scratch files in a temp folder the command removes.
+`node tools/test.mjs` runs every check of the plugin itself, prints one line per check with its seconds, and exits 1 when one failed. The quick group, run by default: the sync check, the leak checks (`--all`, then `--history`, about 50 seconds), every script self-test that needs no browser, run on the sources (the sync check proves the copies equal them), the tests of `state.sh`, the reference check, the verdict check, `claude plugin validate --strict --profile directory plugins/flawless` (the directory's own checks that this command runs), `claude plugin validate --strict .claude-plugin/marketplace.json`, and the no-cost load of every eval case (Evals, below). `--browser` adds the self-tests of the clip runner and the replay command, which start Chromium, with a QA home that holds only a link to your Playwright install (`$QA_HOME/.runtime`, else `~/qa/.runtime`), so no project's config loads. `--list` prints the checks and runs nothing, and `--only <name>` runs one. Every check runs from the repo root, with its scratch files in a temp folder the command removes.
 
 The self-tests are listed by hand in `tools/test.mjs`, with a short list of the files that only name a self-test flag. A script under `shared/scripts/`, or a skill's own script, that holds `--self-test` or `--selftest` and is in neither list fails the check, and so does a listed file that is gone: add a new self-test there.
 
 The leak checks need the word list and fail without it, as the hooks do. Where the environment variable `CI` is set and there is no list, they print as skipped. Wherever `claude` is not on the PATH, the three checks that run it print as skipped.
 
+A contributor without the word list runs the checks with `CI` set, so the two leak checks print as skipped and every other check runs:
+
+```
+CI=1 node tools/test.mjs
+```
+
+The hooks still refuse a commit without the list, so a contributor leaves `core.hooksPath` unset. The owner runs the full suite, leak checks included and without `CI`, before every release.
+
 `state.sh` has no self-test of its own: `tools/tests/state.test.sh` calls the real script from outside, with built state files in a temp folder, so it never reaches a run's state. A case marked `finding` records what a script does where a document says otherwise: when the script or the document changes, change the case with it.
+
+`tools/verdict-check.mjs` keeps the verdict rules in one place. Every run picks its verdict from the ordered table of `comment-formats.md` 2.2, and heavy-test's audit step 7 and lite-test's `output.md` 1 only say what an item, untested, passed, stated and a defect are for them. The check splits each text that decides a verdict (that section, heavy-test's step 7 up to the rulings and its paragraph on items left `not re-checked`, and lite-test's verdict bullet) into bullets, rows and paragraphs, and fails on any that is not in its stored copy, `tools/verdict-texts.json`, or that the copy holds and the text no longer does. It also holds the table's words and lite-test's Source values with which of them are stated, runs a model of the table over a list of scenarios (`--print` shows each scenario and its words), fails on an unknown line that names a verdict in those places and in `phase-2-run.md`, and fails on a second verdict table in any source file. After a change made on purpose, run `node tools/verdict-check.mjs --write` and read the diff of `tools/verdict-texts.json` before committing it; when a row changes, change the model and the scenarios in the script too. It cannot catch a rule restated without verdict words outside those texts, such as `docs/DESIGN.md`'s summary, or a change of meaning in a file it does not read.
 
 `tools/check-refs.mjs` finds each pointer from one instruction file to a numbered section of another (`comment-formats.md` 4.5, section 8 of `comment-formats.md`) and checks that it lands on a heading of that file, looked up in the skill that reads it. A pointer in a shared file is looked up in every skill that gets that file: it passes when one of them has the heading, and the command, run on its own, prints a note for the others. A pointer that does not land, and that a person should decide on, goes in `tools/known-broken-refs.txt`, one per line with its file, line, target and reason. The check fails on any other such pointer, and on a line of the list that no longer matches one, so move a line number there when an edit moves the pointer. `node tools/check-refs.mjs --all` prints every pointer it read.
 
-`.github/workflows/test.yml` runs `node tools/test.mjs` with Node 20 on macOS and on Ubuntu, on a push to `main`, on a pull request, and by hand. It holds no secret, so the leak checks and the `claude` checks print as skipped there: run them here before a push. The Ubuntu job may fail without failing the run until it has passed once.
+`.github/workflows/test.yml` runs `node tools/test.mjs` with Node 20 on macOS and on Ubuntu, on a push to `main`, on a pull request, and by hand. It holds no secret, so the leak checks and the `claude` checks print as skipped there: run them here before a push. Both jobs must pass. A third job, on Ubuntu, runs setup's own Playwright install line, read from setup's `SKILL.md` with `--with-deps` added for the system libraries, with a home of its own outside the checkout, then runs `node tools/test.mjs --browser`. So a change to that line is tested as users run it. It may fail without failing the run until it has passed once: drop its `continue-on-error` then.
 
 ## The card run's report
 

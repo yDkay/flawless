@@ -1360,11 +1360,12 @@ section 7); the final message prints them as folded blocks instead
   to post it.
 - Under `none, most of the change could not be tested` only, the
   message's own line before the pass comment ends with how much it
-  covers: `It covers <t> of <N> items: most of the change was not tested.`,
+  covers: `It covers <t> of <N> items, and <u> of the <S> stated items were not tested: most of the change was not tested.` (the part after the first comma left out with no stated item),
   `<t>` the ✅ items the comment's lines rest on (the audited list's ✅,
   less any that 1.2a keeps out of the comment or section 4's hand edit
   deletes) and `<N>` all its numbered
-  items, counted as phase 3's step 7 counts them. With `paste-blocks`
+  items, `<u>` the untested stated items and `<S>` all the stated items, each
+  counted as phase 3's step 7 counts them. With `paste-blocks`
   that line is the pass block's ticket line; with `files` it is one
   line above the text. A `(claims not checked)` of section 4 still ends
   the line, after it. The comment's own text does not change.
@@ -1439,8 +1440,9 @@ bar:
   Where the session can send a file card, that file also has one (5.5).
 - `on-request`: ``**Bugfix prompts:** none written in this run. Run /flawless:bugfix-prompt to build them from the record, `<ticket folder>/reports/report-<sha>.md`, which carries the settled sheets.``
 
-**The Verdict block.** Its words are the `verdict` option's
-(comment-formats.md 2.2): `review-gate` gives **Ready for review**,
+**The Verdict block.** Its words are the `verdict` option's, picked by
+the one ordered table of comment-formats.md 2.2 as phase 3's step 7
+read it: `review-gate` gives **Ready for review**,
 **Ready for review with notes**, or **Fix before review**; `greenlight`
 gives **Greenlight**, **Greenlight with notes**, or **Return to
 author**. Either gives `none, nothing could be tested` when nothing

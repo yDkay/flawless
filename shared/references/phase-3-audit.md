@@ -206,9 +206,11 @@ When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
 line `not re-checked: <that reason>`, enters no write-up, counts as
-still untestable in the Audit line, is named under Blocked, and makes
-the verdict at least "with notes", so no run-seen failure reads as a
-pass; the rest of the audit goes on. When the stack is up but the run
+still untestable in the Audit line, is named under Blocked, and keeps
+the verdict off the plain pass word, so no run-seen result reads as a
+confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
+untested and such a ✅ is tested, a pass not confirmed. The rest of the
+audit goes on. When the stack is up but the run
 folder has no `pw` wrapper, write it with
 `bash "<skill dir>/scripts/make-pw.sh" "<run folder>"` before the first
 re-run.
@@ -1101,59 +1103,45 @@ on the branch.
 
 ## 7. The verdict table, and the rulings
 
-The words come from your `verdict` option, and the same table picks
-them in either:
+The verdict comes from the one ordered table every run shares,
+`comment-formats.md` 2.2: read its rows in order, and the first that
+matches gives the words of your `verdict` option. This step says only
+what that table's terms are in a full run:
 
-| Outcome | `verdict=review-gate` | `verdict=greenlight` |
-|---|---|---|
-| Any confirmed Blocker or Serious defect | Fix before review | Return to author |
-| Most of the change could not be tested: no Blocker or Serious confirmed, and more than half of the items whose behavior the ticket, the PR, a commit or doc, or a test plan case states, or more than half of all items, stayed ⬜, where nothing could be tested does not apply (the bullets below) | `none, most of the change could not be tested` | `none, most of the change could not be tested` |
-| Only Minors confirmed, or no Blocker or Serious confirmed but a failure the run or the audit saw that it could not confirm (`not re-checked`, or `flaky` other than a sweep case's or a pre-existing entry's), or, with at least one ✅, an item stayed ⬜ whose behavior the ticket, the PR, a commit or doc, or a test plan case states | Ready for review with notes | Greenlight with notes |
-| Nothing confirmed, at least one ✅, and every item whose behavior the ticket, the PR, a commit or doc, or a test plan case states was tested | Ready for review | Greenlight |
-| Nothing could be tested | `none, nothing could be tested` | `none, nothing could be tested` |
+- **Items.** The numbered items of the audited list, variants
+  included, each by the mark it ends the audit with, wherever its line
+  sits (an item the audit moved to "Pre-existing, not this branch"
+  counts by its mark). X lines, sweep cases and audit-born sightings
+  are not items.
+- **Untested.** An item that ends ⬜, and a ❌ that keeps
+  `not re-checked` (step 0, for a stack that is down). A ✅ that keeps
+  `not re-checked`, and a `flaky` item, count as tested.
+- **Passed.** An item that ends ✅, with `not re-checked` or without,
+  and a `flaky` item.
+- **Stated.** An item whose `Source:` is the ticket, the PR, or a
+  commit or doc, or that carries a plan tag.
+- **A defect.** A confirmed claim sheet, at the sheet's severity, never
+  the run's and never a first impression. A sheet two items share is
+  one defect, counted once. With a what-matters page, a Minor sheet
+  whose `Page:` line ends `hold` is not counted: the table is read as
+  if that sheet were not there, and the Verdict line's bullets say how
+  many were held back ("3 minors held back by the page"). A sheet that
+  ends `mark`, or reads `disagrees`, counts like any other.
+- **A failure seen but not confirmed.** A ❌ that keeps
+  `not re-checked`, or a `flaky` item other than a sweep case's or a
+  pre-existing entry's. Where a rule of this file makes the verdict at
+  least "with notes", it means row 4 of that table or a row above it.
+- **A pass not confirmed.** A ✅ that keeps `not re-checked`.
+- **From an item.** A defect whose sheet rests on a numbered item; one
+  from an X line or the sweep is not.
+- Questions, pre-existing findings, `reach: no screen` findings, and
+  audit-born sightings left unchecked never flip the verdict.
 
 A `dev` run on a merged PR has no review left to be ready for: the
 orchestrator's step 0 (`references/step-0.md`) already set
 `verdict=greenlight` for it, and when your `PR:` line says `merged`
 while the option still reads `review-gate`, use the `greenlight` words
 anyway.
-
-- Nothing could be tested (every item ⬜ after the audit, or no ✅, no
-  confirmed defect, and no `not re-checked` or `flaky` failure): **no
-  verdict**, never a pass, and the clause names the blocker ("the stack
-  stayed down").
-- Most of the change could not be tested (the second row): **no
-  verdict** either, never a pass. Where the bullet above holds, nothing
-  could be tested wins. Otherwise this row takes the place of both pass
-  rows below it, `with notes` and the plain words: confirmed Minors do
-  not stop it (the clause counts them), and neither does a
-  `not re-checked` or `flaky` failure. Where a rule of this file makes
-  the verdict at least "with notes", this row meets it, since it sits
-  above that row. A confirmed Blocker or Serious defect still gives the
-  first row's words, however much went untested. To count: the numbered
-  items of the audited list, variants included, each by the mark it
-  ends the audit with, wherever its line sits (an item the audit moved
-  to "Pre-existing, not this branch" counts by its mark). X lines, sweep
-  cases and audit-born sightings are not items. Only ⬜ is untested: an
-  item that keeps another mark with `not re-checked` or `flaky` counts
-  as tested. An item on stated behavior is one whose `Source:` is the
-  ticket, the PR, or a commit or doc, or that carries a plan tag.
-  Exactly half is not more than half.
-- Untested is never failed: a ⬜ never makes `Fix before review` or
-  `Return to author`. But a ⬜ on stated behavior (its `Source:` is the
-  ticket, the PR, or a commit or doc, or it carries a plan tag) keeps
-  the verdict off the plain pass word, since nobody saw that behavior
-  work: at `with notes`, or at no verdict when most of the change could
-  not be tested, and the Verdict line's bullets name it.
-- Questions, pre-existing findings, `reach: no screen` findings, and
-  audit-born sightings left unchecked never flip the verdict.
-- Severities are the settled claim sheets', never the run's and never a
-  first impression. A sheet two items share is one defect, counted once.
-- With a what-matters page, a Minor sheet whose `Page:` line ends `hold`
-  is not counted as confirmed: the table is read as if that sheet were
-  not there, and the Verdict line's bullets say how many were held back
-  ("3 minors held back by the page"). A sheet that ends `mark`, or
-  reads `disagrees`, counts like any other.
 
 **The rulings.** Every finding a rule leaves for the user to decide is
 a ruling: a reviewer's `yes`; a flaky failure (not a sweep case's or a pre-existing entry's, which the table keeps out); an undecided attribution;

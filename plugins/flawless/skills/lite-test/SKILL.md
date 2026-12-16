@@ -646,9 +646,15 @@ it are ⬜ with `seed <name> not applied`.
   per small group of related criteria, each tagged with its group, so
   the `criteria-groups` pass layout can tick the groups.
 - **With neither**, write the cases from the ticket (its description,
-  comments) and the diff, one per behavior the change makes a user see,
-  plus a regression check for a flow it touches: the fewest that cover
-  the change.
+  comments), the PR (its description, comments), the branch's own words
+  (a commit message, a spec or goal document it adds or changes) and the
+  diff, one per behavior the change makes a user see, plus a regression
+  check for a flow it touches: the fewest that cover the change. A case
+  for a behavior one of those records describes takes that record as
+  its source (`written from the ticket`, `written from the PR`,
+  `written from a commit (<sha>)`, `written from a doc (<file>)`), even
+  in plain prose: it counts as stated (`output.md` 1). Only a case
+  nothing on record describes is `written from the diff`.
 - **What grounds a Pass when line.** The plan or the criterion grounds
   what its own words state ("send the invite": the invited user gets
   it). A part of the Pass when line they do not state ("the role stays
@@ -724,7 +730,7 @@ it are ⬜ with `seed <name> not applied`.
 **Runner:** <the RUNNER line, or none>
 
 ## 1. <the case's title, the plan's or the criterion's own words>
-- Source: ticket plan (<who, where>) / acceptance criterion (<group>) / PR plan / commit plan (<commit>) / doc plan (<file>) / your plan / added: <reason> / written from the ticket / written from the diff
+- Source: ticket plan (<who, where>) / acceptance criterion (<group>) / PR plan / commit plan (<commit>) / doc plan (<file>) / your plan / written from the ticket / written from the PR / written from a commit (<sha>) / written from a doc (<file>) / added: <reason> / written from the diff
 - Group: <the acceptance-criteria group it belongs to, or none>
 - Steps: <the plan's words, or yours>
 - Pass when: <what proves it, measurable, each part not in the plan with its [source]>

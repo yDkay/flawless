@@ -169,20 +169,20 @@ changing one.
   placeholder value never passes, whatever the item's wording allows. A
   defect a first run had in front of it and set aside reaches the
   author only through a re-test, a round later.
-- **No verdict when most of the change could not be tested.** A run
-  whose items were all untestable says
-  `none, nothing could be tested`, never a pass word. One with no
-  Blocker or Serious defect confirmed, where more than half of the
-  items the ticket, the PR, a commit or doc, or a test plan states, or
-  more than half of all items, stayed untested, says
-  `none, most of the change could not be tested`, never a pass word
-  either, whatever Minors it confirmed (lite-test counts all its
-  cases). A pass word over a handful of tested items would tell the
-  reader the change works when nobody saw most of it. Untested is never failed, but
-  an item the ticket, the PR, a commit or doc, or a test plan states
-  that stayed
-  untested keeps the verdict off the plain pass word and is named
-  under it: nobody saw that behavior work.
+- **One verdict table, and no pass over untested work.** Every run
+  picks its verdict from one ordered table, first match wins
+  (`comment-formats.md` 2.2): a Blocker or Serious defect gives the
+  fail words; nothing tested, or more than half of the stated items or
+  of all items untested, gives no verdict, never a pass word, whatever
+  Minors were found; Minors, or, with at least one pass, a failure or a
+  pass not confirmed or a stated item left untested, give "with notes";
+  only a run with no defect, at least one pass and every stated item
+  tested gives the plain pass word. With no pass and no defect from an
+  item, failures not confirmed give no verdict either. A
+  pass word over a handful of tested items would tell the reader the
+  change works when nobody saw most of it, and nobody saw an untested
+  stated behavior work. Untested is never failed. Heavy and lite share
+  the table and differ only in what they count as an item.
 
 ## Depth
 

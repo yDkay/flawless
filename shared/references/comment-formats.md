@@ -127,24 +127,51 @@ and adds no reason line; the run already gave it.
 ### 2.2 Verdict words
 
 Only a skill that writes a verdict line uses these. The audience's
-`verdict` option picks the words:
+`verdict` option picks the words. Read the rows in order: the first
+that matches gives the verdict, and the rows below it no longer apply.
 
-| Defects confirmed | `review-gate` (dev) | `greenlight` (qa) |
-|---|---|---|
-| Any Blocker or Serious | Fix before review | Return to author |
-| No Blocker or Serious, but most of the change not tested: more than half of the items whose behavior the ticket, the PR, a commit or doc, or a test plan states, or more than half of all items | none, most of the change could not be tested | none, most of the change could not be tested |
-| Only Minors, or a failure seen but not confirmed (not re-checked, or failed once and passed on its re-run) | Ready for review with notes | Greenlight with notes |
-| None, and at least one item passed | Ready for review | Greenlight |
-| Nothing could be tested | none, nothing could be tested | none, nothing could be tested |
+| # | Outcome | `review-gate` (dev) | `greenlight` (qa) |
+|---|---|---|---|
+| 1 | Any Blocker or Serious defect | Fix before review | Return to author |
+| 2 | Nothing could be tested: no item passed and no defect came from an item, whether or not a failure was seen but not confirmed | none, nothing could be tested | none, nothing could be tested |
+| 3 | Most of the change not tested: more than half of the stated items untested, or more than half of all items untested | none, most of the change could not be tested | none, most of the change could not be tested |
+| 4 | Only Minors; or at least one item passed and a failure was seen but not confirmed, a pass was not confirmed, or a stated item stayed untested | Ready for review with notes | Greenlight with notes |
+| 5 | No defect, at least one item passed, and every stated item tested | Ready for review | Greenlight |
 
-- Most of the change not tested is no verdict, never a pass: whenever
-  it applies it takes the place of both pass rows below it, Minors or
-  not, and where nothing could be tested holds, that wins. Each run
-  counts its own items and says how: a full run's audit
-  (`phase-3-audit.md` step 7, in heavy-test), and lite-test, over all
-  its cases with no split by source (`output.md` 1, in lite-test).
-  Exactly half is not more than half. This row is a first pass's: a
-  re-test round's verdict follows its own list (its `retest.md`).
+The terms, the same in every run:
+
+- **An item** is what the run counts: a full run's numbered items of
+  the audited list, variants included (`phase-3-audit.md` step 7, in
+  heavy-test), lite-test's cases of `checklist.md` (`output.md` 1, in
+  lite-test). Each run says there what it leaves out of the count.
+- **Untested** is an item that ends ⬜, and an item seen failing whose
+  re-check could not run (each run says how it marks that). Untested is
+  never failed: it alone never gives row 1.
+- **Passed** is an item that passed, a pass not confirmed and an item
+  that failed once and passed on its re-run included.
+- **A failure seen but not confirmed** is an item seen failing whose
+  re-check could not run, or one that failed once and passed on its
+  re-run. **A pass not confirmed** is an item seen passing whose
+  re-check could not run: it counts as tested, and it keeps the verdict
+  off the plain pass word. Each run says how it marks them.
+- **A pass word needs a pass.** Rows 4 and 5 need at least one item
+  that passed, or a confirmed Minor that came from an item, which shows
+  the behavior working apart from that flaw. With neither, failures not
+  confirmed and Minors found outside the items are row 2, and its
+  clause lists them.
+- **A stated item** is one whose behavior the ticket, the PR, a commit
+  or doc, or a test plan states. Each run says how its items show that.
+- **A defect** is one the run counts: a full run's confirmed claim
+  sheets, lite-test's filed defects by their suggested labels. A defect
+  two items share counts once.
+- Exactly half is not more than half. With no stated item, row 3
+  counts all items only.
+- Row 3 is no verdict, never a pass: Minors and failures not confirmed
+  do not lift it, and the clause counts them. A re-test round's
+  verdict follows its own list (its `retest.md`), not this table.
+
+And around the words:
+
 - A merged PR has no review left to be ready for: `review-gate` then
   uses the `greenlight` words, and the run line says the PR is already
   merged.
@@ -152,9 +179,8 @@ Only a skill that writes a verdict line uses these. The audience's
   verdict's clause counts them ("1 question for you to confirm"), so the
   reader can choose to hold the branch for a question.
 - State the count behind the verdict in one clause ("2 minors only",
-  "1 serious confirmed"), and name what blocked the testing when
-  nothing could be tested, or most of the change could not be.
-- A defect two items share counts once.
+  "1 serious confirmed"), name each stated item left untested under
+  row 4, and name what blocked the testing under rows 2 and 3.
 
 ## 3. The pass comment
 
@@ -1810,7 +1836,7 @@ listing things the record should hold.
    (`These results are for <sha>: the branch moved to <sha>. Run /flawless:lite-test retest before you paste.`).
 3. **The claims were not checked** (the report-claims check ended `not
    checked` or `second check not run`): `The comments were not checked against the run's evidence: read each claim before you paste.`
-4. **Little was tested** (under `none, most of the change could not be tested`): `The pass comment covers <t> of <N> <items / cases>: most of the change was not tested.`
+4. **Little was tested** (under `none, most of the change could not be tested`): `The pass comment covers <t> of <N> <items / cases>, and <u> of the <S> stated ones were not tested: most of the change was not tested.` With no stated item, the part after the first comma is left out. Row 3 of 2.2 may fire on the stated count alone, so the stated count is always given when there are stated items.
 5. **A defect to look at twice**: one line per defect that rests on a
    product rule alone (the defect, the rule, who stated it and when),
    or that a what-matters line calls intended or not worth a bug (the

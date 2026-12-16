@@ -1,8 +1,10 @@
 # The plugin's own checks (node tools/test.mjs), on macOS and Ubuntu with Node 20, the lowest Node the
 # plugin supports. It uses no secret: GitHub sets CI, so the leak checks, which need a private word list,
 # print as skipped, and so do the checks that need claude, which is not installed here.
-# The macOS job must pass. The Ubuntu job may fail without failing the run until it has passed once:
-# drop its continue-on-error then.
+# The macOS and Ubuntu jobs must pass.
+# The browser job adds the browser group (node tools/test.mjs --browser) on Ubuntu. It installs Playwright
+# with setup's own install line, read from setup's SKILL.md, in a home of its own outside the checkout. It
+# may fail without failing the run until it has passed once: drop its continue-on-error then.
 name: test
 
 on:
@@ -30,7 +32,6 @@ jobs:
   ubuntu:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,3 +40,35 @@ jobs:
         with:
           node-version: 20
       - run: node tools/test.mjs
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Not yet seen passing here: see the header.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      # A home of its own under the runner's temp folder, so setup's ~/qa/.runtime and the Chromium cache land there.
+      - name: Point HOME and QA_HOME at a scratch folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "QA_HOME=$RUNNER_TEMP/home/qa" >> "$GITHUB_ENV"
+      # Setup's own install line, read from its SKILL.md, so CI tests what users run. The one CI-only change is
+      # --with-deps, which installs the system libraries Chromium needs on a bare Ubuntu runner.
+      - name: Install Playwright and Chromium with setup's command
+        run: |
+          line=$(grep -m1 -F '( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime &&' plugins/flawless/skills/setup/SKILL.md | sed 's/^ *//' || true)
+          case "$line" in
+            *'cli.js install chromium'*) ;;
+            *) echo "setup's install line was not found in plugins/flawless/skills/setup/SKILL.md"; exit 1 ;;
+          esac
+          line=$(printf '%s\n' "$line" | sed 's/cli\.js install chromium/cli.js install --with-deps chromium/')
+          printf '%s\n' "$line"
+          bash -c "$line"
+      - run: node tools/test.mjs --browser
