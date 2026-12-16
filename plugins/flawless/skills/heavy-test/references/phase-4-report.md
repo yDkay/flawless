@@ -1360,11 +1360,12 @@ section 7); the final message prints them as folded blocks instead
   to post it.
 - Under `none, most of the change could not be tested` only, the
   message's own line before the pass comment ends with how much it
-  covers: `It covers <t> of <N> items: most of the change was not tested.`,
+  covers: `It covers <t> of <N> items, and <u> of the <S> stated items were not tested: most of the change was not tested.` (the part after the first comma left out with no stated item),
   `<t>` the ✅ items the comment's lines rest on (the audited list's ✅,
   less any that 1.2a keeps out of the comment or section 4's hand edit
   deletes) and `<N>` all its numbered
-  items, counted as phase 3's step 7 counts them. With `paste-blocks`
+  items, `<u>` the untested stated items and `<S>` all the stated items, each
+  counted as phase 3's step 7 counts them. With `paste-blocks`
   that line is the pass block's ticket line; with `files` it is one
   line above the text. A `(claims not checked)` of section 4 still ends
   the line, after it. The comment's own text does not change.

@@ -133,9 +133,9 @@ that matches gives the verdict, and the rows below it no longer apply.
 | # | Outcome | `review-gate` (dev) | `greenlight` (qa) |
 |---|---|---|---|
 | 1 | Any Blocker or Serious defect | Fix before review | Return to author |
-| 2 | Nothing could be tested: no item passed, no defect, and no failure seen but not confirmed | none, nothing could be tested | none, nothing could be tested |
+| 2 | Nothing could be tested: no item passed and no defect, whether or not a failure was seen but not confirmed | none, nothing could be tested | none, nothing could be tested |
 | 3 | Most of the change not tested: more than half of the stated items untested, or more than half of all items untested | none, most of the change could not be tested | none, most of the change could not be tested |
-| 4 | Only Minors; or a failure seen but not confirmed (not re-checked, or failed once and passed on its re-run); or at least one item passed and a stated item stayed untested | Ready for review with notes | Greenlight with notes |
+| 4 | Only Minors; or at least one item passed and a failure was seen but not confirmed (not re-checked, or failed once and passed on its re-run); or at least one item passed and a stated item stayed untested | Ready for review with notes | Greenlight with notes |
 | 5 | No defect, at least one item passed, and every stated item tested | Ready for review | Greenlight |
 
 The terms, the same in every run:
@@ -144,8 +144,13 @@ The terms, the same in every run:
   the audited list, variants included (`phase-3-audit.md` step 7, in
   heavy-test), lite-test's cases of `checklist.md` (`output.md` 1, in
   lite-test). Each run says there what it leaves out of the count.
-- **Untested** is an item that ends ⬜. Untested is never failed: a ⬜
-  alone never gives row 1.
+- **Untested** is an item that ends ⬜, and an item seen failing whose
+  re-check could not run (each run says how it marks that). Untested is
+  never failed: it alone never gives row 1.
+- **A pass word needs a pass.** Rows 4 and 5 need at least one item
+  that passed, or a confirmed Minor, which shows the behavior working
+  apart from that flaw. Failures seen but not confirmed, with nothing
+  passed, are row 2, and its clause lists them.
 - **A stated item** is one whose behavior the ticket, the PR, a commit
   or doc, or a test plan states. Each run says how its items show that.
 - **A defect** is one the run counts: a full run's confirmed claim
@@ -1823,7 +1828,7 @@ listing things the record should hold.
    (`These results are for <sha>: the branch moved to <sha>. Run /flawless:lite-test retest before you paste.`).
 3. **The claims were not checked** (the report-claims check ended `not
    checked` or `second check not run`): `The comments were not checked against the run's evidence: read each claim before you paste.`
-4. **Little was tested** (under `none, most of the change could not be tested`): `The pass comment covers <t> of <N> <items / cases>: most of the change was not tested.`
+4. **Little was tested** (under `none, most of the change could not be tested`): `The pass comment covers <t> of <N> <items / cases>, and <u> of the <S> stated ones were not tested: most of the change was not tested.` With no stated item, the part after the first comma is left out. Row 3 of 2.2 may fire on the stated count alone, so the stated count is always given when there are stated items.
 5. **A defect to look at twice**: one line per defect that rests on a
    product rule alone (the defect, the rule, who stated it and when),
    or that a what-matters line calls intended or not worth a bug (the

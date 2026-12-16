@@ -207,9 +207,9 @@ When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
 line `not re-checked: <that reason>`, enters no write-up, counts as
-still untestable in the Audit line, is named under Blocked, and makes
-the verdict at least "with notes", so no run-seen failure reads as a
-pass; the rest of the audit goes on. When the stack is up but the run
+still untestable in the Audit line and in the verdict's count (step
+7), is named under Blocked, and keeps the verdict off the plain pass
+word, so no run-seen failure reads as a pass; the rest of the audit goes on. When the stack is up but the run
 folder has no `pw` wrapper, write it with
 `bash "<skill dir>/scripts/make-pw.sh" "<run folder>"` before the first
 re-run.
@@ -1112,8 +1112,9 @@ what that table's terms are in a full run:
   sits (an item the audit moved to "Pre-existing, not this branch"
   counts by its mark). X lines, sweep cases and audit-born sightings
   are not items.
-- **Untested.** Only ⬜. An item that keeps another mark with
-  `not re-checked` or `flaky` counts as tested.
+- **Untested.** An item that ends ⬜, and a ❌ that keeps
+  `not re-checked` (still untestable, as step 0 says for a stack that is down). A ✅ that keeps
+  `not re-checked`, and a `flaky` item, count as tested.
 - **Stated.** An item whose `Source:` is the ticket, the PR, or a
   commit or doc, or that carries a plan tag.
 - **A defect.** A confirmed claim sheet, at the sheet's severity, never

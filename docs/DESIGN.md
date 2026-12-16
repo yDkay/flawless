@@ -174,9 +174,11 @@ changing one.
   (`comment-formats.md` 2.2): a Blocker or Serious defect gives the
   fail words; nothing tested, or more than half of the stated items or
   of all items untested, gives no verdict, never a pass word, whatever
-  Minors were found; Minors, a failure not confirmed, or a stated item
-  left untested give "with notes"; only a run with no defect, at least
-  one pass and every stated item tested gives the plain pass word. A
+  Minors were found; Minors, or, with at least one pass, a failure not
+  confirmed or a stated item left untested, give "with notes"; only a
+  run with no defect, at least one pass and every stated item tested
+  gives the plain pass word. With no pass and no defect, failures not
+  confirmed give no verdict either. A
   pass word over a handful of tested items would tell the reader the
   change works when nobody saw most of it, and nobody saw an untested
   stated behavior work. Untested is never failed. Heavy and lite share

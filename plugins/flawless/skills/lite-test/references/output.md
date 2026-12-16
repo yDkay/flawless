@@ -29,11 +29,12 @@ Blocked or Not covered means the report's.
     cases.
   - **Untested** is a case that ends ⬜, a ❌ whose re-run could not
     run included, as `SKILL.md` step 5 leaves it.
-  - **Stated** is a case whose `Source:` line is a ticket plan, an
-    acceptance criterion, a PR plan, a commit plan, a doc plan, your
-    plan, or written from the ticket. A case `added: <reason>` or
-    written from the diff is not stated; it still counts among all
-    cases.
+  - **Stated** is every case except one whose `Source:` line is
+    `added: <reason>` (a page's added case included) or
+    `written from the diff`: a plan's case, a criterion's, and a case
+    written from what the ticket, the PR, a commit or a doc describes,
+    in plain prose too. A case that is not stated still counts among
+    all cases.
   - **A defect** is a filed one, by its suggested label.
   - **A failure seen but not confirmed** is a case under "Failed once,
     passed on re-run", or a ❌ whose re-run could not run.
@@ -323,7 +324,7 @@ subagent. It holds, in this order:
    file holds them; task suggestions stay whole).
 5. `## Cases`, the appendix a retest reads: one line per case in its
    number order,
-   `<n>. <title> | <✅, ❌, ⬜, or ❌ then ✅ on re-run> | <the clause> | Source: <ticket plan / acceptance criterion <group> / PR plan / commit plan / doc plan / your plan / added: reason / written from the ticket / written from the diff> | Group: <group or none> | Script: <script><, trace <name>>`,
+   `<n>. <title> | <✅, ❌, ⬜, or ❌ then ✅ on re-run> | <the clause> | Source: <ticket plan / acceptance criterion <group> / PR plan / commit plan / doc plan / your plan / written from the ticket / written from the PR / written from a commit / written from a doc / added: reason / written from the diff> | Group: <group or none> | Script: <script><, trace <name>>`,
    the trace named only when section 8 keeps it (a pruned trace is
    never named, as in a round's lines, `retest.md` R6), with, under a
    case that went to a re-run, the re-run's line, its
@@ -472,7 +473,7 @@ section 10, read in full now, filled from the report and nothing else:
   word as in the report.
 - **To do** (10.3), each kind only when it applies: the branch moved
   during the run, from the Run on line (item 2); the `It covers <t> of
-  <N> cases` line under `none, most of the change could not be tested`
+  <N> cases, and <u> of the <S> stated cases were not tested` line under `none, most of the change could not be tested`
   (item 4); each `Resting on a product rule alone` and `Page disagrees`
   defect (item 5); with a filed defect, the suggested severities line
   (item 6); with `qa`, the chat drafts (item 7); the Bugfix prompts

@@ -2,9 +2,9 @@
 # plugin supports. It uses no secret: GitHub sets CI, so the leak checks, which need a private word list,
 # print as skipped, and so do the checks that need claude, which is not installed here.
 # The macOS and Ubuntu jobs must pass.
-# The browser job adds the browser group (node tools/test.mjs --browser) on Ubuntu, with the Playwright pin
-# setup installs, in a QA home of its own outside the checkout. It may fail without failing the run until it
-# has passed once: drop its continue-on-error then.
+# The browser job adds the browser group (node tools/test.mjs --browser) on Ubuntu. It installs Playwright
+# with setup's own install line, read from setup's SKILL.md, in a home of its own outside the checkout. It
+# may fail without failing the run until it has passed once: drop its continue-on-error then.
 name: test
 
 on:
@@ -46,8 +46,6 @@ jobs:
     timeout-minutes: 45
     # Not yet seen passing here: see the header.
     continue-on-error: true
-    env:
-      QA_HOME: ${{ runner.temp }}/qa
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,12 +53,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-      # Setup's pinned install. The package.json is written by hand, since npm init refuses a folder named .runtime.
-      - name: Install Playwright and Chromium
+      # A home of its own under the runner's temp folder, so setup's ~/qa/.runtime and the Chromium cache land there.
+      - name: Point HOME and QA_HOME at a scratch folder
         run: |
-          mkdir -p "$QA_HOME/.runtime"
-          cd "$QA_HOME/.runtime"
-          echo '{ "name": "qa-runtime", "private": true }' > package.json
-          npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1
-          node node_modules/@playwright/test/cli.js install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "QA_HOME=$RUNNER_TEMP/home/qa" >> "$GITHUB_ENV"
+      # Setup's own install line, read from its SKILL.md, so CI tests what users run. The one CI-only change is
+      # --with-deps, which installs the system libraries Chromium needs on a bare Ubuntu runner.
+      - name: Install Playwright and Chromium with setup's command
+        run: |
+          line=$(grep -m1 -F '( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime &&' plugins/flawless/skills/setup/SKILL.md | sed 's/^ *//')
+          case "$line" in
+            *'cli.js install chromium'*) ;;
+            *) echo "setup's install line was not found in plugins/flawless/skills/setup/SKILL.md"; exit 1 ;;
+          esac
+          line=$(printf '%s\n' "$line" | sed 's/cli\.js install chromium/cli.js install --with-deps chromium/')
+          printf '%s\n' "$line"
+          bash -c "$line"
       - run: node tools/test.mjs --browser
