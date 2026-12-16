@@ -76,8 +76,8 @@ says what failed:
 |---|---|---|
 | 0 | the app answers, the sign-in holds, the page is ready, the probe passed | the stack is up: use it as it is |
 | 1 | no browser could start (Playwright or its browser build missing) | not a stack repair: `HOLD (Chromium build missing)` with the step `<loader> where` makes plain (run /flawless:setup again, or `node <playwright>/cli.js install chromium` with the `playwright` folder it prints) |
-| 2 | the app does not answer, or the sign-in fails or does not hold | When it fails, below |
-| 3 | the page never became ready | When it fails, below |
+| 2 | the app does not answer, the sign-in fails or does not hold, or the ready page answers 401, 403 or 5xx | When it fails, below |
+| 3 | the page never became ready, or the ready page answers another 4xx (a wrong ready path) | When it fails, below |
 | 4 | the probe (a signed-in call) failed | When it fails, below |
 | 5 | no usable config (none for this checkout, more than one, or one `check` rejects) | not a stack repair: `HOLD (config unusable)`, with the step: run `/flawless:setup`, or fix what `<loader> check` prints |
 
@@ -142,6 +142,14 @@ the diff changed, seen in a log the notes name or in the smoke's
 output) is a finding: say so in the HOLD with the lines, so the user can
 fix it before they restart, and append it to `blocked.md` (the run's
 blockers file, `SKILL.md` Leads) so it reaches the final message too.
+
+A ready page that answers 5xx (smoke's exit 2, `answered 500`) while
+`health` passes is the app failing on that page. When its server log
+points into code the diff changed, it is the branch's finding, not a
+stack problem: no repair or restart fixes it, so it is no HOLD. Append
+it to `blocked.md` with the smoke line and the log lines, and every item
+that needs the ready page becomes ⬜ with "the ready page answers <status>
+on this branch". When the log points elsewhere, match it as above.
 
 When the user answers, set the line back to PENDING
 (`state.sh <state file> resume <n>`) and run the ground check again:

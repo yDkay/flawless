@@ -134,7 +134,8 @@ ${dbRead.trim()} "$sql" "$@"
 
 // The ready page: app.ready, or a users.list entry's own ready (its keys replace app.ready's).
 // It waits the way the loader's smoke check does: one deadline for the whole page, `commit`
-// when there is a signal to wait for, the selector attached, the text gone from the body.
+// when there is a signal to wait for, the selector attached, the text gone from the body, and a
+// ready page that answers 400 or more is a failure (so signin.sh exits 2).
 // The base and the ready path are parsed here, where URL exists (the CLI's run-code has none):
 // the origin as the browser spells it (a lowercase host, no default port) and the paths without
 // a trailing slash, so the page's URL is matched as the loader's smoke check matches it.
@@ -156,7 +157,11 @@ function readyScript(r) {
   const r = ${JSON.stringify(spec)};
   const t0 = Date.now();
   const left = () => Math.max(1000, r.timeoutMs - (Date.now() - t0));
-  await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs });
+  const response = await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs });
+  // The main document's own answer after redirects (none for a same-document navigation): an error
+  // page can carry the ready signal, so a 4xx or 5xx is a failed ready page, as in the smoke check.
+  const status = response ? response.status() : null;
+  if (status !== null && status >= 400) throw new Error('the ready page answered ' + status + ' at ' + page.url());
   if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
   if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
   const url = page.url();
