@@ -218,10 +218,16 @@ users from the notes: a cross-account check (sharing, privacy, another
 org's view) needs a user the notes put outside the first user's group,
 never a teammate who sees the same things by design.
 
-**Handles.** Each user's handle names its browser: the `id` up to any
-`@`, lowercased, every character that is not a letter or a digit turned
-into `-` (`owner@example.test` gives `owner`); when two users give the
-same handle, add the role (`owner-admin`). A browser is
+**Handles.** Each user's handle names its browser. `run-folder.mjs`
+computes them, prints them on its `handles:` line and writes them to
+`<run folder>/handles.tsv`: take each handle from there, never work one
+out. The rule it follows: the `id` up to any `@`, lowercased, every run
+of characters that is not a letter or a digit turned into `-`, with no
+`-` at either end (`owner@example.test` gives `owner`); when an earlier user in
+`users.list` already has that handle, the user adds its list position,
+again until it is free (`north@one.test` and `north@two.test` give
+`north` and `north-2`). So no two users share a handle, even with the
+same role. A browser is
 `lite-<TICKET>-<label>-<handle>`, where `<label>` is the dispatch's label
 (`c1` for chain 1, `r1` for re-run 1, `t1` for a retest group):
 `lite-PROJ-123-c1-owner`. Two subagents never drive the same browser

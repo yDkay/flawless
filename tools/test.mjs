@@ -47,6 +47,7 @@ const SELF_TESTS = [
   { file: 'shared/scripts/stage-ledger.sh', flag: '--self-test' },
   { file: 'shared/scripts/tree-id.mjs', flag: '--self-test' },
   { file: 'shared/scripts/what-matters.mjs', flag: '--self-test' },
+  { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
 ];
 
 // Self-tests that start a browser: only with --browser. The clip runner's replay form needs Playwright and
@@ -54,6 +55,7 @@ const SELF_TESTS = [
 const BROWSER_SELF_TESTS = [
   { file: 'shared/scripts/clip-runner.mjs', flag: '--selftest', args: ['--selftest', '--replay', '--out=<out>'] },
   { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest'] },
+  { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
 ];
 
 // Files that name a self-test flag and have no self-test of their own.
