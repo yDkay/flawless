@@ -3,6 +3,7 @@
   "references/what-matters.md": ["onboarding", "heavy-test", "lite-test", "test", "bug-report"],
   "scripts/what-matters.mjs": ["onboarding", "heavy-test", "lite-test", "test", "bug-report"],
   "scripts/qa-config.mjs": ["onboarding"],
+  "scripts/local-guard.cjs": ["onboarding"],
   "scripts/base-ref.sh": ["onboarding"],
   "scripts/returns.sh": ["onboarding"],
   "scripts/writing-check.py": ["onboarding"]

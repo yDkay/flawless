@@ -8,8 +8,9 @@
 // folders agents/, traces/, .auth/ (the storage states) and .playwright/, and writes:
 //
 //   .playwright/cli.config.json   always: the off-machine guard (local-guard.cjs, copied beside it,
-//               as initPage: a navigation off this machine fails with net::ERR_BLOCKED_BY_CLIENT
-//               and a redirect that lands there is replaced with a "Blocked" page), the config's
+//               as initPage: a page headed off this machine, directly or through a redirect, is
+//               stopped before its request is sent, with net::ERR_BLOCKED_BY_CLIENT, and one
+//               found there anyway is replaced with a "Blocked" page), the config's
 //               browser.contextOptions and its page helpers (browser.helpers, as initScript); the
 //               Playwright CLI reads it from the folder it runs in, and the folder also makes this
 //               run folder the CLI's own workspace, so a browser name reaches only the browsers

@@ -22,7 +22,8 @@
 //
 // Both modes also check the one hand copy: shared/scripts/local-guard.cjs carries the loader's localhost
 // rule (NON_LOCAL and isLocalHost of qa-config.mjs), since the Playwright CLI loads it with require() and
-// no loader beside it; exit 1 when the two disagree.
+// no loader beside it; exit 1 when the two disagree. The loader imports the guard's browser-wide stop from
+// it, so every skill that gets qa-config.mjs must get local-guard.cjs too; exit 1 when one does not.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, chmodSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -232,6 +233,8 @@ if (existsSync(guardFile) && existsSync(loaderFile)) {
   const differ = hosts.filter((h) => guard.isLocalHost(h) !== loader.isLocalHost(h));
   if (differ.length) problems.push(`shared/scripts/local-guard.cjs: isLocalHost differs from qa-config.mjs's for ${differ.map((h) => JSON.stringify(h)).join(', ')}`);
 }
+const unguarded = (manifest['scripts/qa-config.mjs'] || []).filter((s) => !(manifest['scripts/local-guard.cjs'] || []).includes(s));
+if (unguarded.length) problems.push(`the manifest gives qa-config.mjs without local-guard.cjs, which it imports, to ${unguarded.join(', ')}: list local-guard.cjs for them too`);
 
 if (problems.length) {
   console.error((check ? 'sync check failed:\n  ' : 'sync problems:\n  ') + problems.join('\n  '));

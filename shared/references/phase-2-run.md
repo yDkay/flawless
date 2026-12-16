@@ -257,9 +257,10 @@ reads from the run folder, so every browser the wrapper opens already
 carries the config's `browser.contextOptions` and runs every script of
 `browser.helpers` in each page, the same as the loader's own sign-in.
 It also loads the off-machine guard (`.playwright/local-guard.cjs`): a
-navigation to a host that is not this machine fails with
-`net::ERR_BLOCKED_BY_CLIENT`, and a redirect that lands on one is
-replaced with a page titled "Blocked: left this machine".
+page that heads to a host that is not this machine, directly or through
+a redirect, is stopped before its request is sent, and the navigation
+fails with `net::ERR_BLOCKED_BY_CLIENT`. A page found on such a host
+anyway is replaced with a page titled "Blocked: left this machine".
 
 `<user>` is the user's `id` in the config's `users.list`. `<state file>`
 is the one the dispatch names: `<run folder>/state/<name>.json`, or

@@ -9,7 +9,7 @@ Flawless has no server and collects nothing about you: no account, no telemetry,
 | Anthropic | What the skills read and write in the session: the diff, the ticket, the pull request, your app's pages and screenshots, command output and the results of SQL reads | Every run, as in any Claude Code session, under your own agreement with Anthropic |
 | Your code host | Requests through `gh` or `glab` for the pull request, its comments, reviews and CI checks, issues (one, a search, or the recent bug ones) and the signed-in user's name, and `git fetch` to your remote | When a skill reads the pull request, the base branch or your issues |
 | Your tracker, and Bitbucket | Read-only requests through the connectors you set up in Claude Code | When a skill reads the ticket or the pull request, looks for a ticket about the same bug, or reads the project's bug tickets |
-| The hosts of linked images and files | Downloads of the images the ticket or the pull request links to, without asking only from your code host and your tracker's upload host; a video, or a link on any other host, only after your yes | When a skill reads the ticket or the pull request |
+| The hosts of linked images and files | Downloads of the images the ticket or the pull request links to, without asking only from your code host (and the storage GitHub and Bitbucket Cloud redirect their uploads to) and your tracker's upload host; a video, or a link or a redirect to any other host, only after your yes | When a skill reads the ticket or the pull request |
 | npm, PyPI and Playwright's download host | Package and browser downloads | Only in `/flawless:setup`, on your yes |
 | Your local app | Every browser and script of a run | Every run. The requests your app makes go where your app sends them |
 
