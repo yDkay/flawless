@@ -973,7 +973,13 @@ before the first reviewer, and with `questions=gate` before the gate's
 dispatch; when neither goes out, it does not run. Give the Bash tool a
 timeout of the config's `app.ready.timeoutMs` plus 250000, at most
 600000 (`references/stack.md`, The ground check). Exit 0: browser mode.
-Exit 1, or an exit 2 whose line says the sign-in failed or did not
+An exit 2 or 3 whose line says the ready page `answered <status>`
+goes through `references/stack.md`'s When it fails, its ready page
+paragraph, first: when the branch causes it, every reviewer and the
+gate run in `code only` mode, the Audit line names the smoke's line as
+the branch's, and no stack flag is set; when nothing points at the
+branch, an `answered 401` or `403` is a sign-in that did not hold and
+any other is a sick stack, as below. Exit 1, or an exit 2 whose line says the sign-in failed or did not
 hold: every reviewer and the gate run in `code only` mode, and the
 Audit line says so. Exit 3 or 4, or an exit 2 whose line says
 the app does not answer: the stack is sick. Append the smoke's line to

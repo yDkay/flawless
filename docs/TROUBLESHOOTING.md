@@ -12,6 +12,16 @@ Smoke exits 1, or a clip or replay says `NOT RUN` and names Playwright or its br
 
 A "Playwright requires Node.js 20" line means the Node on Claude Code's PATH is too old.
 
+## Smoke says the ready page answered 404, and the page works
+
+Smoke and every run's sign-in fail a ready page that answers 400 or more, whatever the page shows. Some static servers send the app with a 404 for every route but the home page (a `404.html` fallback under `serve` or `http-server`, or a catch-all route that answers 404 and sends the app). Check what the page answers:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/dashboard
+```
+
+When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails.
+
 ## The config fails `check`
 
 `check` lists each problem. `/flawless:setup` offers to fix a personal config, and copies it to a `.bak` file first. A config with a `models` key fails on purpose: delete the key, since every subagent runs on the session's model.

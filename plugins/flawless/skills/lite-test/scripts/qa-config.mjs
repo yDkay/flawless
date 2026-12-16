@@ -51,7 +51,7 @@ const DEFAULTS = {
   options: {},
   app: {
     healthChecks: [],
-    ready: { path: '/', waitFor: null, goneText: null, timeoutMs: 120000 },
+    ready: { path: '/', waitFor: null, goneText: null, timeoutMs: 120000, allowStatus: [] },
     probe: null,
     servesWorkingTree: true,
     servedMarker: null,
@@ -636,6 +636,7 @@ function checkReady(r, where, err) {
   if (!(r.waitFor === null || (typeof r.waitFor === 'string' && r.waitFor))) err(`${where}.waitFor: a selector, or null`);
   if (!(r.goneText === null || (typeof r.goneText === 'string' && r.goneText))) err(`${where}.goneText: a text, or null`);
   if (!(Number.isFinite(r.timeoutMs) && r.timeoutMs > 0)) err(`${where}.timeoutMs: a positive number of milliseconds`);
+  if (!(Array.isArray(r.allowStatus) && r.allowStatus.every((n) => Number.isInteger(n) && n >= 400 && n <= 599))) err(`${where}.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []`);
 }
 
 function hasFunction(v) {
@@ -897,9 +898,10 @@ function pathUnder(url, baseURL) {
 // same-document navigation); asked is the ready path and landed the path it ended on. A 304 never
 // gets here: the browser reports the cached page's 200. 401, 403 and 5xx give 2 (the sign-in did not
 // hold, or the app failed), any other 4xx gives 3 (the ready path is wrong). Only the main document
-// counts: the page's other requests stay what a not-ready message lists.
-function readyStatus(status, asked, landed) {
-  if (status === null || status === undefined || status < 400) return null;
+// counts: the page's other requests stay what a not-ready message lists. allow is ready.allowStatus,
+// the error statuses an app's working ready page answers (a 404 fallback that serves the app).
+function readyStatus(status, asked, landed, allow = []) {
+  if (status === null || status === undefined || status < 400 || allow.includes(status)) return null;
   const at = `${asked} answered ${status}${landed && landed !== asked ? ` (after a redirect to ${landed})` : ''}`;
   if (status === 401 || status === 403) return { code: 2, line: `${at}: the sign-in did not hold, or this user may not open the ready page` };
   if (status >= 500) return { code: 2, line: `${at}: the app failed on the ready page (read its server log; a failure the branch causes is the app's, not the stack's)` };
@@ -1113,6 +1115,16 @@ async function cmdSmoke(cfg, root, userArg) {
   try {
     const failedRequests = [];
     rawPage.on('response', (r) => { if (r.status() >= 400 && failedRequests.length < 3) failedRequests.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+    // The last answer of a main-frame navigation, so a page that moves on by itself (location.replace)
+    // to an error page is read too.
+    let lastNav = null;
+    rawPage.on('response', (r) => { try { if (r.request().isNavigationRequest() && r.frame() === rawPage.mainFrame()) lastNav = r; } catch { /* a frame that is gone */ } });
+    const asked = pathUnder(cfg.app.baseURL + ready.path, cfg.app.baseURL);
+    const statusFailed = (r) => {
+      const bad = state.violation || !r ? null : readyStatus(r.status(), asked, pathUnder(r.url(), cfg.app.baseURL), ready.allowStatus);
+      if (bad) console.error(`smoke failed: ${who}: ${bad.line}`);
+      return bad ? bad.code : 0;
+    };
     const t0 = Date.now();
     const url = cfg.app.baseURL + ready.path;
     let response = null;
@@ -1125,8 +1137,8 @@ async function cmdSmoke(cfg, root, userArg) {
       return 2;
     }
     // An error page can carry the ready selector, so the main document's own answer is read first.
-    const bad = state.violation || !response ? null : readyStatus(response.status(), pathUnder(url, cfg.app.baseURL), pathUnder(response.url(), cfg.app.baseURL));
-    if (bad) { console.error(`smoke failed: ${who}: ${bad.line}`); return bad.code; }
+    const early = statusFailed(response);
+    if (early) return early;
     const left = () => Math.max(1000, ready.timeoutMs - (Date.now() - t0));
     const orAway = (p) => Promise.race([p, state.away.then(() => { throw new Error('left this machine'); })]);
     let notReady = null;
@@ -1138,6 +1150,9 @@ async function cmdSmoke(cfg, root, userArg) {
         .catch(() => { notReady = `"${ready.goneText}" was still on the page`; });
     }
     if (state.violation) { console.error(`smoke failed: ${who}: the page tried to leave this machine for ${state.violation} (blocked); the sign-in did not hold or the app sent it away`); return 2; }
+    // The page may have moved on by itself since: the answer of the page it is on now counts too.
+    const late = statusFailed(lastNav);
+    if (late) return late;
     if (notReady) {
       const why = failedRequests.length ? `; first failed requests: ${failedRequests.join(', ')}` : '';
       console.error(`smoke failed: ${who}: the page at ${rawPage.url()} was not ready after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`);
@@ -1546,6 +1561,14 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     rs('smoke: a 404 ready page gives 3', readyStatus(404, '/home', '/home'), 3, 'check ready.path');
     rs('smoke: a 500 ready page gives 2, as the app failing', readyStatus(500, '/home', '/home'), 2, 'the app failed on the ready page');
     rs('smoke: a redirect to an error page is named', readyStatus(401, '/home', '/signin'), 2, '/home answered 401 (after a redirect to /signin)');
+    rs('smoke: a status in ready.allowStatus passes', readyStatus(404, '/', '/', [404]), null);
+    rs('smoke: a status not in ready.allowStatus still fails', readyStatus(500, '/', '/', [404]), 2, 'answered 500');
+    const ready = (r) => { const errs = []; checkReady({ path: '/', waitFor: null, goneText: null, timeoutMs: 1000, allowStatus: [], ...r }, 'app.ready', (m) => errs.push(m)); return errs.join('; '); };
+    const said = (name, got, want) => { if (got === want) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${JSON.stringify(got)}`); } };
+    said('check: ready.allowStatus [404] is valid', ready({ allowStatus: [404] }), '');
+    said('check: ready.allowStatus refuses a status below 400', ready({ allowStatus: [200] }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
+    said('check: ready.allowStatus refuses a word', ready({ allowStatus: ['404'] }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
+    said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
   }
   run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
   run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });

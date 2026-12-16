@@ -40,8 +40,12 @@ browser.
 - `<cfg> smoke [user]` starts a headless browser, signs in, waits for the
   ready signal (`app.ready`), and runs the signed-in probe (`app.probe`)
   when the config has one. Exit 0 ok; 1 no browser could start
-  (Playwright or its browser missing); 2 the app does not answer or the
-  sign-in fails; 3 the page never gets ready; 4 the probe fails. It takes
+  (Playwright or its browser missing); 2 the app does not answer, the
+  sign-in fails, or the ready page answers 401, 403 or 5xx; 3 the page
+  never gets ready, or the ready page answers another 4xx (a wrong ready
+  path, or a route the branch renamed); 4 the probe fails. The ready
+  page's own answer counts whatever the page shows, unless
+  `app.ready.allowStatus` names it. It takes
   up to the ready timeout plus the sign-in and the probe, so run it in
   the foreground with the Bash tool's timeout at `app.ready.timeoutMs`
   (for `smoke <user>`, or `users.default` when no user is given, that
@@ -123,8 +127,15 @@ most one start a run, as with a repair.
 ### Does the branch break the app
 
 Before a smoke failure (exit 2, 3, or 4) goes to the user, ask whether
-the branch is what breaks the app:
+the branch is what breaks the app. For a line that says the ready page
+`answered <status>` while health passes, ask it before any repair: the
+app is up and answered, and no repair fixes a page the branch broke.
 
+- A ready page that answered an error: the diff (or a dirty file)
+  changes that route, its guards, roles, permissions or the sign-in, or
+  the server log `notes.md` names shows an error raised in code the
+  branch changed. The smoke's line holds no failed requests then: read
+  the log.
 - Read the smoke's output: the failed requests and the error text it
   quotes. An error raised in a file the diff or the dirty files change,
   or a request to code the branch added, points at the branch.
@@ -137,7 +148,9 @@ the branch is what breaks the app:
 
 A file the branch changed that fails is the run's result, not a stack
 problem: stop with "the app does not load on this branch", the file, and
-the error's first lines, for the user to file. Nothing found: the
+the error's first lines, for the user to file. A ready page the branch
+breaks stops the same way, with "the ready page answers <status> on this
+branch", the smoke's line, and the lines that point at the branch. Nothing found: the
 user's.
 
 ## Served code: is it the run's branch

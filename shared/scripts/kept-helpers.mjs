@@ -285,7 +285,7 @@ function pwCall(run, args, timeout) {
 // The run-code script that runs the checks of `members` on the ready page, with every helper in
 // `decls` declared.
 export function checkScript(decls, members, app) {
-  const r = { url: `${app.baseURL}${app.ready.path || '/'}`, waitFor: app.ready.waitFor || null, goneText: app.ready.goneText || null, timeoutMs: app.ready.timeoutMs || 60000 };
+  const r = { url: `${app.baseURL}${app.ready.path || '/'}`, waitFor: app.ready.waitFor || null, goneText: app.ready.goneText || null, timeoutMs: app.ready.timeoutMs || 60000, allowStatus: Array.isArray(app.ready.allowStatus) ? app.ready.allowStatus : [] };
   const lines = [
     'async page => {',
     `const __khR = ${JSON.stringify(r)};`,
@@ -295,7 +295,7 @@ export function checkScript(decls, members, app) {
     "  const res = await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs });",
     // An error page is no ready page: its helpers are not checked, rather than failed.
     "  const status = res ? res.status() : null;",
-    "  if (status !== null && status >= 400) throw new Error('the ready page answered ' + status + ' at ' + page.url());",
+    "  if (status !== null && status >= 400 && !__khR.allowStatus.includes(status)) throw new Error('the ready page answered ' + status + ' at ' + page.url());",
     "  if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
     "  if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
     '};',
@@ -1482,6 +1482,11 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       const el = check(errRun, opts);
       expect('check: on a ready page that answers 500, a helper is not checked', el.find((l) => /teamCount/.test(l)), /^not checked teamCount: the ready page did not load: the ready page answered 500 at /);
       expect('check: on a ready page that answers 500, no helper is off', el.some((l) => /^OFF (pageTitle|teamCount|homeCount)/.test(l)), false);
+      const allowRun = path.join(tmp, 'run-404-allowed');
+      fs.mkdirSync(allowRun);
+      fakePw({ team: 4 }, 404, allowRun);
+      const al = check(allowRun, { ...opts, app: { ...app, ready: { ...app.ready, allowStatus: [404] } } });
+      expect('check: a ready page that answers a status in ready.allowStatus is checked', al.find((l) => l.startsWith('ok pageTitle')), 'ok pageTitle: Team Expenses');
     }
 
     // The run adds helpers to lib/ and a snippet, as step 1's builder does.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The ready page's own answer, in a real browser: the loader's smoke and lite-test's generated ready
-// scripts fail a ready page that answers 400 or more, even when it shows the ready signal.
+// scripts fail a ready page that answers 400 or more, even when it shows the ready signal, unless
+// ready.allowStatus names that status.
 //
 //   node tools/tests/smoke-status.mjs --self-test
 //
@@ -40,6 +41,8 @@ function app() {
     if (u.pathname === '/signin') return send(200, page('Sign in', true));
     if (u.pathname === '/to-signin-401') return send(302, '', { location: '/signin-401' });
     if (u.pathname === '/signin-401') return send(401, page('Sign in', true));
+    // A 200 page with no ready signal that moves on by itself to an error page that has one.
+    if (u.pathname === '/client-to-401') return send(200, '<!doctype html><html><head><script>location.replace("/ready/401")</script></head><body>Loading</body></html>');
     return send(404, page('Not found', false));
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -91,6 +94,8 @@ try {
     ['bare500', { path: '/bare/500', waitFor: null }],
     ['to-signin-401', { path: '/to-signin-401' }],
     ['to-signin', { path: '/to-signin' }],
+    ['allow404', { path: '/ready/404', allowStatus: [404] }],
+    ['client-to-401', { path: '/client-to-401' }],
   ];
   writeFileSync(path.join(qaHome, 'status', 'qa.config.mjs'), `export default {
   project: 'status',
@@ -112,6 +117,8 @@ try {
     ['a bare 500 page with no ready signal (waitFor null) gives 2', 'bare500', 2, /\/bare\/500 answered 500: the app failed/],
     ['a redirect to a 401 page gives 2 and names where it ended', 'to-signin-401', 2, /\/to-signin-401 answered 401 \(after a redirect to \/signin-401\)/],
     ['a redirect to a 200 sign-in page passes with its note', 'to-signin', 0, /ok: .*note: the page ended on \/signin, not \/to-signin/],
+    ['a 404 ready page whose ready.allowStatus names 404 passes', 'allow404', 0, /^ok: .*\/ready\/404 ready in /m],
+    ['a 200 page that moves on by itself to a 401 page gives 2', 'client-to-401', 2, /\/client-to-401 answered 401 \(after a redirect to \/ready\/401\)/],
   ];
   for (const [name, user, code, re] of smoke) {
     const r = await run(process.execPath, [LOADER, 'smoke', user]);
@@ -137,6 +144,7 @@ try {
         ['a 500 ready page throws', 'ready-u3.js', /^throws: the ready page answered 500 at /],
         ['a bare 500 page with waitFor null throws', 'ready-u4.js', /^throws: the ready page answered 500 at .*\/bare\/500$/],
         ['a redirect to a 401 page throws and names where it ended', 'ready-u5.js', /^throws: the ready page answered 401 at .*\/signin-401$/],
+        ['a 404 ready page whose ready.allowStatus names 404 is on the ready path', 'ready-u7.js', /"onReadyPath":true/],
       ];
       for (const [name, file, re] of lite) {
         const p = await browser.newPage();

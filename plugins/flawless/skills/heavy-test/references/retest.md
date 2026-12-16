@@ -1309,7 +1309,14 @@ user does, at a HOLD with their exact step.
    the smoke's output, pointing into code the delta changed) is a
    finding, not a repair. The HOLD says so with the lines, the items
    left are ⬜ with "stack was down" unless the user brings the stack
-   back, and the crash goes to step 3 as a new-defect candidate. When
+   back, and the crash goes to step 3 as a new-defect candidate. A
+   ready page that answers an error (smoke's `answered <status>` line
+   while `health` passes) is asked about first, before any repair, as
+   stack.md's When it fails says: one the delta causes (the delta
+   changes that route, its guards, roles or sign-in, or the server log
+   points into code the delta changed) is no HOLD and no repair. It goes
+   to step 3 as a new-defect candidate with the smoke's line and those
+   lines, and the round carries on. When
    the user says the stack is up, run the ground check again; still
    failing, ask once more with what it shows now; when they say to skip
    it, every item that needs the stack is ⬜ with "stack was down".

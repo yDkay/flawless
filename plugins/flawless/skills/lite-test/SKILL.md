@@ -455,10 +455,15 @@ file is never re-attached.
      once the stack is up.
    - Smoke exit 1 (no browser could start): stop with the step `stack.md`
      gives (Exit 1, no browser).
-   - Smoke exit 2 (the app does not answer, or the sign-in fails), 3 (the
-     page never gets ready), or 4 (the signed-in probe fails): a symptom
+   - Smoke exit 2 (the app does not answer, the sign-in fails, or the
+     ready page answers 401, 403 or 5xx), 3 (the page never gets ready, or
+     the ready page answers another 4xx), or 4 (the signed-in probe
+     fails). A line that says the ready page `answered <status>` while
+     health passes: check first whether the branch breaks the app
+     (`stack.md`, Does the branch break the app), before any repair, and
+     stop as it says when it does. Otherwise, a symptom
      that matches an `app.repairs` entry gets that repair, then the smoke
-     once more. Otherwise, check first whether the branch breaks the app
+     once more. Otherwise, check whether the branch breaks the app
      (`stack.md`, Does the branch break the app), and stop as it says
      when it does; when nothing is found, stop with the smoke's line and
      the rest as for health exit 2. A missing column or table the branch

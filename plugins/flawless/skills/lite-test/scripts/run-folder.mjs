@@ -135,7 +135,8 @@ ${dbRead.trim()} "$sql" "$@"
 // The ready page: app.ready, or a users.list entry's own ready (its keys replace app.ready's).
 // It waits the way the loader's smoke check does: one deadline for the whole page, `commit`
 // when there is a signal to wait for, the selector attached, the text gone from the body, and a
-// ready page that answers 400 or more is a failure (so signin.sh exits 2).
+// ready page that answers 400 or more is a failure (so signin.sh exits 2), unless ready.allowStatus
+// names that status.
 // The base and the ready path are parsed here, where URL exists (the CLI's run-code has none):
 // the origin as the browser spells it (a lowercase host, no default port) and the paths without
 // a trailing slash, so the page's URL is matched as the loader's smoke check matches it.
@@ -150,6 +151,7 @@ function readyScript(r) {
     waitFor: r.waitFor || null,
     goneText: r.goneText || null,
     timeoutMs: Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 120000,
+    allowStatus: Array.isArray(r.allowStatus) ? r.allowStatus : [],
   };
   const wanted = new URL(base + spec.path).pathname.slice(basePath.length).replace(/\/+$/, '') || '/';
   return `async page => {
@@ -161,7 +163,7 @@ function readyScript(r) {
   // The main document's own answer after redirects (none for a same-document navigation): an error
   // page can carry the ready signal, so a 4xx or 5xx is a failed ready page, as in the smoke check.
   const status = response ? response.status() : null;
-  if (status !== null && status >= 400) throw new Error('the ready page answered ' + status + ' at ' + page.url());
+  if (status !== null && status >= 400 && !r.allowStatus.includes(status)) throw new Error('the ready page answered ' + status + ' at ' + page.url());
   if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
   if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
   const url = page.url();
