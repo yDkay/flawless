@@ -308,7 +308,7 @@ function install(target) {
 
 // A ticket folder's copy stays as it was installed, so a plugin update never changes it in the middle of a
 // fix. Its verdicts may then be older than the skill's: a re-test and a new set of bugfix prompts run this
-// first, and it installs again only when the folder's runner judges by an older verdict logic. Only the three
+// first, and it installs again only when the folder's runner judges by an older verdict logic. Only the four
 // tool files and the command are written, never a defect script or groups.json. A folder with no copy is left
 // alone.
 function refresh(target) {
