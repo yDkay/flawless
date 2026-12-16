@@ -33,7 +33,7 @@ command.
 - **Read it:** `gh pr view <n> --json title,body,author,comments,reviews,files`,
   and its review threads,
   `gh api --paginate repos/{owner}/{repo}/pulls/<n>/comments --jq '.[] | .path + ": " + .body'`.
-- **Its first commit** (the merged-PR base fallback of step 0):
+- **Its first commit** (step 0 item 4's `--first`, for a merged PR):
   `gh pr view <n> --json commits --jq '.commits[0].oid'`.
 - **Merged:** `state` is `MERGED`.
 - **Images** it links: fetched only with `fetch-media.mjs`, never a
@@ -104,7 +104,7 @@ the states, so ask tools named for Bitbucket for every state too. The
 head hash comes back 12 characters long: compare it with
 `git rev-parse HEAD` by prefix.
 
-**Its first commit** (the merged-PR base fallback of step 0): with a
+**Its first commit** (step 0 item 4's `--first`, for a merged PR): with a
 tool named for Bitbucket, the oldest entry of its pull request commits
 list; with only the Atlassian connector, which has no pull request
 commits operation, `getBitbucketRepoPullRequest`'s `merge_commit.hash`
@@ -112,11 +112,12 @@ and `source.commit.hash`, then, when both are in the local clone
 (`git cat-file -e`) and the merge commit has two parents
 (`git rev-list --parents -n 1 <merge commit>` prints three hashes), the
 first line of `git rev-list --reverse <merge commit>^1..<source commit>`;
-otherwise none, and step 0 stops as for Neither.
+otherwise none, and step 0 item 4 runs without `--first`.
 
 Neither: the PR is skipped without a word in the checklist message, the
-base comes from `git.base` (`SKILL.md` step 0, `base-ref.sh`), and the
-merged-PR fallback of step 0 is not available (that case stops).
+base comes from `git.base` (`SKILL.md` step 0, `base-ref.sh`), and step
+0 item 4 runs without `--first` (a branch on the base's own line then
+stops).
 
 ### `none`
 

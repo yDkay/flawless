@@ -36,6 +36,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SELF_TESTS = [
   { file: 'shared/scripts/attribute.mjs', flag: '--self-test' },
   { file: 'shared/scripts/base-ref.sh', flag: '--self-test' },
+  { file: 'shared/scripts/base-sha.mjs', flag: '--self-test' },
   { file: 'shared/scripts/bug-ticket.mjs', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
   { file: 'shared/scripts/fetch-media.mjs', flag: '--self-test' },

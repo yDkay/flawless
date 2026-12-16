@@ -163,7 +163,7 @@ echo "== NEW MIGRATIONS"
 mig_prefixes=$(printf '%s\n' "$prefixes" | cut -f1 | grep -i 'migration' || true)
 mig=""
 if [ -n "$mig_prefixes" ]; then
-  added=$(git diff --diff-filter=A --name-only "$range")
+  added=$(git diff --no-renames --diff-filter=A --name-only "$range")
   while read -r mp; do
     [ -n "$mp" ] || continue
     m=$(printf '%s\n' "$added" | awk -v p="$mp" 'index($0, p "/")==1')

@@ -110,10 +110,14 @@ changing one.
   investigation that cannot run makes it flaky too, never untestable.
   Never a second investigation.
 - **Blame reads the merge base, mechanically first.** Every attribution
-  compares against `git merge-base <remote>/<base> HEAD` (with the
-  first-parent fallback for a merged PR), never the tip of the base
-  branch. Once a PR is merged, the tip already holds the branch's own
-  code, and a defect it introduced would read as already on the base.
+  compares against `git merge-base <remote>/<base> HEAD`, and for a
+  merged PR against the base it had when it merged
+  (`scripts/base-sha.mjs`), never the tip of the base branch. Once a PR
+  is merged, the tip already holds the branch's own code, and a defect
+  it introduced would read as already on the base. When git alone
+  cannot tell the branch's commits from base work it merged in (it
+  landed by a fast-forward), the base is uncertain: no migration is
+  applied on its own, and no blame is definite.
   Before any model judges blame, the attribution helper
   (`scripts/attribute.mjs`) says whether each cause line sits in a hunk
   this branch changed (`introduced`) or was already on the base
@@ -122,7 +126,9 @@ changing one.
   helper is refused. A whitespace-only edit counts as unchanged only when
   it is re-indentation or spacing between code tokens; spacing inside
   quoted text, a pattern, markup or styles goes to judgment, since
-  `"not approved"` and `"notapproved"` are different values. Blame used to move by tiebreak votes; the
+  `"not approved"` and `"notapproved"` are different values. The helper
+  pins how git diffs (algorithm, context, textconv, binary detection),
+  so a user's git config cannot change a verdict. Blame used to move by tiebreak votes; the
   helper settles most such cases without a vote.
 - **Disagreements go to the user, never to a vote.** No check sends
   more agents to break a tie between two others. Debate and majority

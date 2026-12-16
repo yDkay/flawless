@@ -2,13 +2,15 @@
 // Generated from shared/scripts/attribute.mjs by tools/sync.mjs. Edit the source, not this copy.
 // Mechanical attribution: is a defect's cause line in code this branch changed?
 //
-//   node attribute.mjs [--repo <dir>] --base <sha> --head <sha> <file>:<line>[-<line>] ...
-//   node attribute.mjs [--repo <dir>] --base <sha> --worktree <file>:<line>[-<line>] ...
+//   node attribute.mjs [--repo <dir>] --base <sha> --head <sha> [--base-uncertain] <file>:<line>[-<line>] ...
+//   node attribute.mjs [--repo <dir>] --base <sha> --worktree [--base-uncertain] <file>:<line>[-<line>] ...
 //   node attribute.mjs --self-test
 //
 // <file> is repo-relative (an absolute path inside the repo is accepted), and <line> is a line
 // number in the head version (the recorded sha, or the working tree with --worktree). --base is
 // the merge base every blame reads (or, for a re-test, the anchor its delta starts from).
+// --base-uncertain: base-sha.mjs exited 3, so --base may be older than the true base and a hunk may be
+// base work the branch merged in; the RESULT is then never a definite one (below).
 // Give the cause line itself, the first wrong step, not the lines of the path that reaches it.
 //
 // One line per cause, then one RESULT line:
@@ -19,8 +21,9 @@
 //   <file>:<lines> | unchanged | base <file>:<line>                    (plus a note, below)
 //   <file>:<lines> | whitespace changed | base <file>:<line>; <where> (the spacing may carry meaning)
 //   <file>:<lines> | deleted by the branch | base <file>:<line>       (the file is gone at head)
+//   <file>:<lines> | no line diff | <why>                             (the file changed, git shows no line of it)
 //   <file>:<lines> | not found at head
-//   RESULT: introduced | unchanged since base | needs judgment (<why>) | error
+//   RESULT: introduced | unchanged since base | needs judgment (<why>, ...) | error
 //
 // "introduced": a cause line is an added or rewritten line of the diff. Whitespace-only changes do
 // not count, except in files where indentation is syntax (Python, YAML, and the like). "unchanged
@@ -29,8 +32,10 @@
 // line notes a whitespace-only change on it, which is only ever re-indentation, or spacing between
 // the tokens of a code file that changes no token. Any other whitespace-only change is "whitespace
 // changed" and needs judgment: spacing inside quoted text, a template or a pattern, spacing that
-// joins or splits words, indentation inside a multi-line string, or spacing inside a line of a file
-// where it can carry meaning (markup, styles, SQL, Markdown, and any file type not listed below).
+// joins or splits words or operators, indentation or trailing spaces inside a multi-line string,
+// trailing spaces after a line continuation or in a file not listed below as code (TOKEN_CODE and
+// TRAIL_FORMAT), or spacing inside a line of a file where it can carry meaning (markup, styles, SQL,
+// Markdown, and any file type not listed below).
 // "needs judgment" covers the cases git alone cannot settle. Whitespace: see above; the reader
 // compares the two lines and decides whether the change alters what the line does. Moved code: most of the hunk's lines are lines the diff removes elsewhere, or every code
 // line at the cause is a copy of a line the diff removes within 40 lines in another hunk of the
@@ -38,28 +43,49 @@
 // hoisted out of a block), so the code is old even though the lines are new, and an edited copy
 // may or may not be what fails; a rewrite inside one hunk stays introduced. Lines deleted right at
 // the cause: a removed guard leaves the next line unchanged. A cause in a file the branch deleted:
-// its line number is then the base's. A cause not found at head makes the RESULT error, unless
+// its line number is then the base's. No line diff: the file changed but git shows it as binary or with
+// no hunk, so no line can be placed: the reader compares the two versions. Base uncertain (with
+// --base-uncertain): the RESULT is "needs judgment (base uncertain)", with any other reason after it,
+// whatever the lines say, unless it is error; each cause's own line still says what git shows against
+// --base. A cause not found at head makes the RESULT error, unless
 // another cause is introduced, which settles it. A cause pasted from prose with a parenthesis, a bracket, a quote, or a
 // trailing comma or full stop around it is read without them.
 //
 // Exit 0 with a RESULT other than error; 3 when the RESULT is error because a cause was not found
-// at head; 2 on a usage or git error. Read-only: it runs git diff, git show and git rev-parse, never a checkout. The diff is
-// forced to a/ and b/ prefixes and unquoted paths, so a user's git config cannot change what it reads.
+// at head; 2 on a usage or git error. Read-only: it runs git diff, git cat-file and git rev-parse, never a
+// checkout. The diff is pinned, so a user's git config or environment cannot change what it reads: a/ and
+// b/ prefixes, unquoted paths, no hunk context and no inter-hunk context, the myers algorithm (git's
+// default) with the indent heuristic, git's default rename limit, no textconv, no external diff, and GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF and
+// the pathspec variables dropped from its environment. Each hunk is read line by line, so only its '+'
+// lines count as added. A cause's file git shows as binary (a NUL byte, a -diff attribute, a binary diff
+// driver) is read again as text, so it is never "unchanged" for want of a line diff; other changed ones
+// feed the moved-code test up to 8 MiB in all (those an attribute or a driver made binary first), and a
+// note on stderr counts the ones left out. When one an attribute or a driver made binary is left out, an
+// introduced result becomes "needs judgment (moved-code test incomplete: <n> files left out)".
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, statSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 function usage(msg) {
   if (msg) console.error(`attribute: ${msg}`);
-  console.error('usage: node attribute.mjs [--repo <dir>] --base <sha> (--head <sha> | --worktree) <file>:<line>[-<line>] ...');
+  console.error('usage: node attribute.mjs [--repo <dir>] --base <sha> (--head <sha> | --worktree) [--base-uncertain] <file>:<line>[-<line>] ...');
   process.exit(2);
 }
 
-function git(repo, args, { allowFail = false } = {}) {
+// The environment git runs in: the variables that change a diff's output or a pathspec's meaning are dropped,
+// and every pathspec is literal.
+function gitEnv() {
+  const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1' };
+  for (const k of ['GIT_DIFF_OPTS', 'GIT_EXTERNAL_DIFF', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) delete env[k];
+  return env;
+}
+
+function git(repo, args, { allowFail = false, input } = {}) {
   try {
-    return execFileSync('git', ['-c', 'core.quotePath=false', '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('git', ['-c', 'core.quotePath=false', '-c', 'diff.interHunkContext=0', '-C', repo, ...args],
+      { env: gitEnv(), encoding: 'utf8', maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], input });
   } catch (e) {
     if (allowFail) return null;
     console.error(`attribute: git ${args.join(' ')} failed: ${(e.stderr || e.message).toString().trim().split('\n')[0]}`);
@@ -67,16 +93,43 @@ function git(repo, args, { allowFail = false } = {}) {
   }
 }
 
-// Parse `git diff -U0` output into, per head path: its hunks (with the lines each removes), its base
-// path, and whether it is new. Also every removed line, by file and hunk, for the moved-code test.
+// Parse `git diff` output into, per head path: its hunks, its base path, whether it is new or deleted, its
+// blob ids, and whether git showed it as binary. Each hunk body is walked line by line with the counts of
+// its header: a '+' line is an added head line, a '-' line a removed base line, and a context line (' ', or
+// an empty line under diff.suppressBlankEmpty) is neither, with its base line kept, so no context setting
+// can make an untouched line read as added.
 export function parseDiff(text) {
   const files = new Map();
   let cur = null;
   let hunk = null;
+  let oldLeft = 0, newLeft = 0, oldN = 0, newN = 0;
   for (const line of text.split('\n')) {
+    if (hunk && (oldLeft > 0 || newLeft > 0)) {
+      const k = line[0];
+      if (k === '+' && newLeft > 0) {
+        hunk.added.push(newN); hunk.addedSet.add(newN);
+        newN++; newLeft--;
+        continue;
+      }
+      if (k === '-' && oldLeft > 0) {
+        const t = line.slice(1).trim();
+        if (t) hunk.removed.push(t);
+        hunk.removedLines.push({ t, n: oldN });
+        if (hunk.delAt === null) hunk.delAt = newN - 1;
+        oldN++; oldLeft--;
+        continue;
+      }
+      if ((k === ' ' || line === '') && oldLeft > 0 && newLeft > 0) {
+        hunk.context.set(newN, oldN);
+        oldN++; newN++; oldLeft--; newLeft--;
+        continue;
+      }
+      if (k === '\\') continue; // \ No newline at end of file
+      hunk = null; // a line the counts did not expect: read it as a header
+    }
     if (line.startsWith('diff --git ')) {
       const m = line.match(/^diff --git a\/(.*) b\/(.*)$/);
-      cur = { headPath: m ? m[2] : null, basePath: m ? m[1] : null, isNew: false, deleted: false, hunks: [] };
+      cur = { headPath: m ? m[2] : null, basePath: m ? m[1] : null, isNew: false, deleted: false, binary: false, blobs: null, hunks: [] };
       hunk = null;
       if (cur.headPath) files.set(cur.headPath, cur);
       continue;
@@ -89,20 +142,25 @@ export function parseDiff(text) {
       files.delete(cur.headPath);
       cur.headPath = line.slice('rename to '.length);
       files.set(cur.headPath, cur);
-    } else if (line.startsWith('--- ') && !hunk) {
+    } else if (line.startsWith('index ') && !hunk) {
+      const m = line.match(/^index ([0-9a-f]+)\.\.([0-9a-f]+)/);
+      if (m) cur.blobs = [m[1], m[2]];
+    } else if (line.startsWith('Binary files ') || line === 'GIT binary patch') {
+      cur.binary = true;
+    } else if (line.startsWith('--- ') && !cur.hunks.length) {
       if (line === '--- /dev/null') cur.isNew = true;
-    } else if (line.startsWith('+++ ') && !hunk) {
+    } else if (line.startsWith('+++ ') && !cur.hunks.length) {
       if (line === '+++ /dev/null') cur.deleted = true;
     } else if (line.startsWith('@@')) {
       const m = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-      hunk = m ? { a: +m[1], b: m[2] === undefined ? 1 : +m[2], c: +m[3], d: m[4] === undefined ? 1 : +m[4], removed: [] } : null;
-      if (hunk) cur.hunks.push(hunk);
-    } else if (hunk && line.startsWith('-')) {
-      const t = line.slice(1).trim();
-      if (t) hunk.removed.push(t);
-      // With -U0 a hunk's removed lines are the base lines a, a+1, ... in order.
-      hunk.removedLines = hunk.removedLines || [];
-      hunk.removedLines.push({ t, n: hunk.a + hunk.removedLines.length });
+      hunk = m ? { a: +m[1], b: m[2] === undefined ? 1 : +m[2], c: +m[3], d: m[4] === undefined ? 1 : +m[4],
+        added: [], addedSet: new Set(), removed: [], removedLines: [], context: new Map(), delAt: null } : null;
+      if (!hunk) continue;
+      cur.hunks.push(hunk);
+      // With a count of 0, git's start is the line before the change.
+      oldN = hunk.b > 0 ? hunk.a : hunk.a + 1;
+      newN = hunk.d > 0 ? hunk.c : hunk.c + 1;
+      oldLeft = hunk.b; newLeft = hunk.d;
     }
   }
   return files;
@@ -112,11 +170,24 @@ export function parseDiff(text) {
 export function locate(hunks, L) {
   let shift = 0;
   for (const h of hunks) {
-    if (h.d > 0 && L >= h.c && L <= h.c + h.d - 1) return { added: true, hunk: h };
-    const before = h.d > 0 ? h.c + h.d - 1 < L : h.c < L;
-    if (before) shift += h.b - h.d;
+    if (h.addedSet.has(L)) return { added: true, hunk: h };
+    if (h.context.has(L)) return { added: false, baseLine: h.context.get(L) };
+    const end = h.d > 0 ? h.c + h.d - 1 : h.c;
+    if (end < L) shift += h.b - h.d;
   }
   return { added: false, baseLine: L + shift };
+}
+
+// Why a changed file's lines cannot be placed, or null: git showed it as binary, or with no hunk while its
+// content differs (a rename or a mode change keeps the content; a change of line endings alone is what
+// --ignore-cr-at-eol hides).
+export function lineDiffGap(entry, baseText, headText) {
+  if (!entry) return null;
+  if (entry.binary) return 'git shows the file as binary';
+  if (entry.hunks.length) return null;
+  const norm = (t) => (t === null || t === undefined ? null : t.replace(/\r\n/g, '\n'));
+  if (norm(baseText) === norm(headText)) return null;
+  return 'the file changed, and git shows no line of it';
 }
 
 function meaningful(t) {
@@ -157,83 +228,133 @@ const INDENT_SYNTAX =/\.(py|pyi|yaml|yml|coffee|pug|jade|haml|slim|sass|styl|nim
 
 // Whitespace that changes no token. In these code files, spacing between tokens is formatting: a space
 // added after a comma or around an operator, or a run of spaces made longer or shorter. Spacing inside a
-// quoted text, a template, or a pattern is not, and neither is spacing that joins or splits a word.
+// quoted text, a template, or a pattern is not, and neither is spacing that joins or splits a word or an operator.
 // Files where spacing outside quotes can change meaning (Ruby and Swift operators, JSX text, markup,
 // selectors, SQL, Markdown) are not on the list, so a change inside one of their lines needs judgment.
 const TOKEN_CODE = /\.(m?js|cjs|ts|mts|cts|java|kts?|scala|go|rs|c|h|cc|cpp|cxx|hpp|hh|cs|php|dart|json|jsonc|groovy|gradle)$/i;
 // Where indentation can carry meaning without being syntax.
 const INDENT_MEANING = /\.(md|mdx|markdown|rst)$/i;
+// Where trailing spaces outside a multi-line string carry no meaning: code whose strings stringOpen guards.
+// In any other file (Markdown, YAML block scalars, heredocs, Makefile values, SQL, CSV, markup) they may.
+const TRAIL_FORMAT = /\.(jsx|tsx|py|pyi|css|scss|less)$/i;
 // Multi-line strings that keep their indentation: backtick templates and raw strings, and triple quotes.
 const BACKTICK_STRINGS = /\.(m?js|cjs|jsx|ts|mts|cts|tsx|vue|svelte|go)$/i;
 const TRIPLE_STRINGS = /\.(java|kts?|scala|swift|dart|groovy|cs)$/i;
+const PY_STRINGS = /\.(py|pyi)$/i;
 const TAG = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*)?\/?>/;
 // A slash where an expression starts reads as a pattern literal (/a b/), not a division.
 const PATTERN_START = /(?:^|[=(,:[!&|?{};]|\breturn)\s*\/(?![/*])/;
-const tokensOf = (t) => (code(t).match(/[A-Za-z0-9_$]+|\S/g) || []).join('\u0000');
+// Tokens by maximal munch, as a lexer reads them: a number with its dots and exponent (never a range's
+// `..`), a word, the longest
+// operator of the languages in TOKEN_CODE first, then any other character. So `a + ++b` and `a++ + b`, or
+// `a & &b` and `a && b`, or `1 . 2` and `1.2`, are different tokens, while spacing between tokens is not.
+// An operator missing from this list could only make two spacings read the same; one that a language
+// lacks only splits differently, which sends the line to judgment.
+const OPS = ['>>>=', '...?', '<<=', '>>=', '**=', '...', '===', '!==', '>>>', '<=>', '??=', '&&=', '||=', '&^=', '->*', '?->', '..=', '..<', '==~', '?..',
+  '->', '=>', '::', '++', '--', '&&', '||', '??', '?.', '?:', '?[', '!!', '**', '==', '!=', '<=', '>=', '<<', '>>', '<>', '<-', '..', '.*', '.=', '.@', '.&', '*.',
+  '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', ':=', '=~', '~/', '&^', '##', '//', '/*', '*/']
+  .sort((a, b) => b.length - a.length).map((o) => o.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|');
+const TOKEN = new RegExp(`\\.?\\d(?:[eE][+-]?\\d|\\.(?!\\.)|\\w)*|[\\p{L}\\p{Nl}_$][\\p{L}\\p{N}\\p{Mn}\\p{Mc}\\p{Pc}_$]*|${OPS}|\\S`, 'gu');
+export const tokensOf = (t) => (code(t).match(TOKEN) || []).join('\u0000');
 const quotedOf = (t) => (t.match(STRING) || []).join('\n');
 
-// Whether a head line sits inside a multi-line string that started on an earlier line: an odd number of
-// unescaped backticks (or of triple quotes) above it. A comment holding one unpaired backtick can make a
-// line look inside one; that only ever sends it to judgment.
-function insideMultiline(f, lines, L) {
-  const fence = BACKTICK_STRINGS.test(f) ? /(?<!\\)`/g : TRIPLE_STRINGS.test(f) ? /"""/g : null;
-  if (!fence) return false;
+// The fence of a multi-line string that keeps its spacing, by file type: backtick templates and raw
+// strings, and triple quotes.
+const fenceOf = (f) => (BACKTICK_STRINGS.test(f) ? /(?<!\\)`/g : TRIPLE_STRINGS.test(f) ? /"""/g : PY_STRINGS.test(f) ? /"""|'''/g : null);
+
+// Whether a multi-line string is open where a head line starts and where it ends: an odd number of
+// unescaped backticks (or of triple quotes) above it, and through it. A comment holding one unpaired
+// backtick can make a line look inside one; that only ever sends it to judgment.
+function stringOpen(f, lines, L) {
+  const fence = fenceOf(f);
+  if (!fence) return { atStart: false, atEnd: false };
   let n = 0;
   for (let i = 0; i < L - 1; i++) n += ((lines[i] || '').match(fence) || []).length;
-  return n % 2 === 1;
+  const atStart = n % 2 === 1;
+  n += ((lines[L - 1] || '').match(fence) || []).length;
+  return { atStart, atEnd: n % 2 === 1 };
 }
 
-// Why a whitespace-only change on a line may carry meaning, or null when it is formatting.
-export function whitespaceMeaning(f, head, base, inside) {
+// A line cut where a multi-line string open at its start closes, and where one open at its end opens:
+// the string part before, the code between, and the string part after.
+function stringSplit(f, line, { atStart, atEnd }) {
+  const fence = fenceOf(f);
+  const hits = fence ? [...line.matchAll(fence)] : [];
+  const a = atStart ? (hits.length ? hits[0].index + hits[0][0].length : line.length) : 0;
+  const z = Math.max(a, atEnd ? (hits.length ? hits[hits.length - 1].index : 0) : line.length);
+  return { pre: line.slice(0, a), mid: line.slice(a, z), post: line.slice(z) };
+}
+
+const leadOf = (t) => t.match(/^\s*/)[0];
+const trailOf = (t) => t.match(/\s*$/)[0];
+
+// Why a whitespace-only change on a line may carry meaning, or null when it is formatting. `open` says
+// whether a multi-line string is open where the head line starts and where it ends (stringOpen): spacing
+// inside that string's part of the line carries meaning, and the code between is judged on its own.
+export function whitespaceMeaning(f, head, base, open = {}) {
   if (head === base) return null;
-  if (inside) return 'indentation or spacing inside a multi-line string';
-  if (head.trim() === base.trim()) return INDENT_MEANING.test(f) ? 'indentation in a file where it can carry meaning' : null;
+  if (open.atStart || open.atEnd) {
+    const h = stringSplit(f, head, open), b = stringSplit(f, base, open);
+    if (h.pre !== b.pre) return 'indentation or spacing inside a multi-line string';
+    if (h.post !== b.post) return 'spacing inside a multi-line string';
+    // The cut holds only when the code between has whole quoted strings: a fence inside one ("a ` mark")
+    // is no fence, so the line is read as inside a multi-line string, as a whole.
+    const balanced = (t) => ['"', "'"].every((q) => (t.replace(/\\./g, '').split(q).length - 1) % 2 === 0);
+    if (!balanced(h.mid) || !balanced(b.mid)) return open.atStart ? 'indentation or spacing inside a multi-line string' : 'spacing inside a multi-line string';
+    return whitespaceMeaning(f, h.mid, b.mid);
+  }
+  const inner = head.trim() !== base.trim();
+  const leadChanged = leadOf(head) !== leadOf(base);
+  if (trailOf(head) !== trailOf(base)) {
+    if (/\\$/.test(head.trimEnd()) || /\\$/.test(base.trimEnd())) return 'trailing spaces after a line continuation';
+    if (!TOKEN_CODE.test(f) && !TRAIL_FORMAT.test(f)) return 'trailing spaces in a file where they can carry meaning';
+  }
+  if (!inner) return leadChanged && INDENT_MEANING.test(f) ? 'indentation in a file where it can carry meaning' : null;
   if (quotedOf(head) !== quotedOf(base)) return 'spacing inside quoted text';
   if (!TOKEN_CODE.test(f)) return 'spacing inside the line, in a file where it can carry meaning';
   if (TAG.test(head) || TAG.test(base)) return 'spacing in a line with markup, where it can carry meaning';
   if (PATTERN_START.test(code(head)) || PATTERN_START.test(code(base))) return 'spacing in a line with a pattern literal';
   if (/^\s*#\s*define\b/.test(head)) return 'spacing in a macro definition';
-  if (tokensOf(head) !== tokensOf(base)) return 'spacing that joins or splits words';
+  if (tokensOf(head) !== tokensOf(base)) return 'spacing that joins or splits words or operators';
   return null;
 }
 
-export function attribute({ repo, base, head, worktree, causes }) {
-  const top = git(repo, ['rev-parse', '--show-toplevel']).trim();
-  const diffFor = (ws) => {
-    const args = ['diff', '-U0', '-M', ws, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', base];
-    if (!worktree) args.push(head);
-    args.push('--');
-    return parseDiff(git(top, args));
-  };
-  const filesW = diffFor('-w');                       // whitespace ignored
-  const filesE = diffFor('--ignore-space-at-eol');    // indentation counts
-  // Every removed line of the diff, with where it was removed, for the moved-code test.
-  const removedAt = new Map();
-  for (const [f, e] of filesE) e.hunks.forEach((h, i) => h.removed.forEach((t) => { if (!removedAt.has(t)) removedAt.set(t, []); removedAt.get(t).push(`${f}#${i}`); }));
-  const headText = new Map();
-  const readHead = (f) => {
-    if (headText.has(f)) return headText.get(f);
-    let t = null;
-    if (worktree) t = existsSync(path.join(top, f)) ? readFileSync(path.join(top, f), 'utf8') : null;
-    else t = git(top, ['show', `${head}:${f}`], { allowFail: true });
-    headText.set(f, t);
-    return t;
-  };
-  const onBase = (f) => git(top, ['cat-file', '-e', `${base}:${f}`], { allowFail: true }) !== null;
-  const baseText = new Map();
-  const baseLineOf = (f, n) => {
-    if (!baseText.has(f)) {
-      const t = git(top, ['show', `${base}:${f}`], { allowFail: true });
-      baseText.set(f, t === null ? null : t.split('\n'));
-    }
-    const ls = baseText.get(f);
-    return ls ? ls[n - 1] ?? null : null;
-  };
+// A file git shows as binary is read again as text when it is a cause's file. For the moved-code test, a
+// changed or deleted one (a new file has no removed lines) is read again too, while the sizes of those
+// read so far stay under this total; the rest are left out of the test, and a note says how many.
+const TEXT_CAP = 8 * 1024 * 1024;
 
-  const out = [];
-  let anyIntroduced = false, anyMissing = false;
-  const judge = new Set();
-  for (const given of causes) {
+// Lockfiles: generated, never a source of moved code, and often marked -diff.
+const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Gemfile\.lock|Cargo\.lock|composer\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|mix\.lock|pubspec\.lock|Podfile\.lock|packages\.lock\.json|flake\.lock|gradle\.lockfile)$/;
+
+// The blobs, of those given, with no NUL byte in their first 8000 bytes: git's own test for text. Read with
+// `git cat-file --batch` in groups of at most 16 MiB; a blob over 32 MiB is taken as not text.
+function startsAsText(top, ids, sizes) {
+  const ok = new Set();
+  const todo = ids.filter((id) => (sizes.get(id) ?? Infinity) <= 32 * 1048576);
+  for (let i = 0; i < todo.length;) {
+    const group = [];
+    let total = 0;
+    while (i < todo.length && (!group.length || total + sizes.get(todo[i]) <= 16 * 1048576)) { total += sizes.get(todo[i]); group.push(todo[i++]); }
+    const buf = execFileSync('git', ['-C', top, 'cat-file', '--batch'], { env: gitEnv(), input: group.join('\n') + '\n', maxBuffer: total + 128 * group.length + 1024 });
+    let p = 0;
+    while (p < buf.length) {
+      const nl = buf.indexOf(10, p);
+      if (nl < 0) break;
+      const [id, type, n] = buf.toString('utf8', p, nl).split(' ');
+      p = nl + 1;
+      if (type === 'missing' || n === undefined) continue;
+      if (!buf.subarray(p, p + Math.min(+n, 8000)).includes(0)) ok.add(id);
+      p += +n + 1;
+    }
+  }
+  return ok;
+}
+
+export function attribute({ repo, base, head, worktree, causes, baseUncertain = false, textCap = TEXT_CAP }) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']).trim();
+  // The causes first, so the diff knows which files must be read line by line whatever git calls them.
+  const parsed = causes.map((given) => {
     // A cause copied from prose may carry a parenthesis, bracket, quote, or a trailing comma or stop.
     const raw = given.trim().replace(/^[(\[`'"]+/, '').replace(/[)\]`'",.;]+$/, '');
     const m = raw.match(/^(.*):(\d+)(?:-(\d+))?$/);
@@ -243,7 +364,104 @@ export function attribute({ repo, base, head, worktree, causes }) {
     f = f.replace(/^\.\//, '');
     const from = +m[2], to = m[3] ? +m[3] : +m[2];
     if (to < from) usage(`range ends before it starts: ${raw}`);
-    const label = `${f}:${from}${to !== from ? '-' + to : ''}`;
+    return { f, from, to, label: `${f}:${from}${to !== from ? '-' + to : ''}` };
+  });
+  const causeFiles = new Set(parsed.map((c) => c.f));
+  const diffArgs = (ws, text) => ['diff', '-U0', '--inter-hunk-context=0', '-M', '-l1000', ws, '--no-color', '--no-ext-diff', '--no-textconv',
+    '--diff-algorithm=myers', '--indent-heuristic', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', ...(text ? ['--text'] : []),
+    base, ...(worktree ? [] : [head]), '--'];
+  // The size of one side of a binary entry: from the object store, else (a working tree file) from disk.
+  const sizeOf = (sizes, id, file) => {
+    if (!id || /^0+$/.test(id)) return worktree && file && existsSync(path.join(top, file)) ? statSync(path.join(top, file)).size : 0;
+    if (sizes.has(id)) return sizes.get(id);
+    return worktree && file && existsSync(path.join(top, file)) ? statSync(path.join(top, file)).size : Infinity;
+  };
+  const notes = [];
+  // Files left out of the moved-code test that only an attribute or a diff driver made binary.
+  let textLeftOut = 0;
+  // pool: this diff feeds the moved-code test, so changed binaries are read again under the cap.
+  const diffFor = (ws, pool) => {
+    const files = parseDiff(git(top, diffArgs(ws, false)));
+    const bins = [...files.values()].filter((e) => e.binary);
+    if (!bins.length) return files;
+    // Files git showed as binary (by a NUL byte, an attribute or a diff driver), read again with --text,
+    // a rename's two paths together.
+    const again = bins.filter((e) => causeFiles.has(e.headPath));
+    const rest = pool ? bins.filter((e) => !causeFiles.has(e.headPath) && !e.isNew && e.blobs) : [];
+    if (rest.length) {
+      const ids = rest.flatMap((e) => e.blobs).filter((id) => !/^0+$/.test(id));
+      const sizes = new Map();
+      if (ids.length) {
+        const out = git(top, ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { input: ids.join('\n') + '\n' });
+        for (const l of out.split('\n')) { const [id, n] = l.split(' '); if (/^\d+$/.test(n || '')) sizes.set(id, +n); }
+      }
+      // Text a config hid: binary by an attribute or a diff driver (-diff, diff=<driver>), not declared
+      // binary (-text, the binary macro), not a lockfile, and with no NUL byte in the first 8000 bytes of
+      // its base version, git's own test. Only these can hold moved code: they are read first, then the
+      // rest, each smallest first.
+      const attrs = git(top, ['check-attr', '-z', '--stdin', 'diff', 'text'], { input: rest.map((e) => e.headPath).join('\0') + '\0' }).split('\0');
+      const diffSet = new Set(), textUnset = new Set();
+      for (let i = 0; i + 2 < attrs.length; i += 3) {
+        if (attrs[i + 1] === 'diff' && attrs[i + 2] !== 'unspecified') diffSet.add(attrs[i]);
+        if (attrs[i + 1] === 'text' && attrs[i + 2] === 'unset') textUnset.add(attrs[i]);
+      }
+      const maybe = rest.filter((e) => diffSet.has(e.headPath) && !textUnset.has(e.headPath) && !LOCKFILE.test(e.headPath));
+      const texts = startsAsText(top, maybe.map((e) => e.blobs[0]), sizes);
+      const byConfig = new Set(maybe.filter((e) => texts.has(e.blobs[0])).map((e) => e.headPath));
+      const size = (e) => sizeOf(sizes, e.blobs[0], null) + sizeOf(sizes, e.blobs[1], e.headPath);
+      rest.sort((a, b) => (byConfig.has(b.headPath) - byConfig.has(a.headPath)) || size(a) - size(b));
+      let used = 0, left = 0;
+      for (const e of rest) {
+        const n = size(e);
+        if (used + n <= textCap) { used += n; again.push(e); } else { left++; if (byConfig.has(e.headPath)) textLeftOut++; }
+      }
+      const cap = textCap >= 1048576 ? `${Math.round(textCap / 1048576)} MiB` : `${Math.round(textCap / 1024)} KiB`;
+      if (left) notes.push(`${left} changed file${left === 1 ? '' : 's'} git shows as binary, past ${cap} in all, ${left === 1 ? 'was' : 'were'} not read for the moved-code test`);
+    }
+    const units = again.map((e) => [...new Set([e.headPath, e.basePath])]);
+    for (let i = 0; i < units.length; i += 200) {
+      const chunk = units.slice(i, i + 200);
+      const read = parseDiff(git(top, [...diffArgs(ws, true), ...chunk.flat()]));
+      // A file the text diff leaves out has no change this diff sees (a whitespace-only one, with -w).
+      for (const [p] of chunk) if (!read.has(p)) files.delete(p);
+      for (const [k, v] of read) files.set(k, v);
+    }
+    return files;
+  };
+  const filesW = diffFor('-w', false);                  // whitespace ignored
+  const filesE = diffFor('--ignore-cr-at-eol', true);    // every space counts; only a carriage return before a newline is ignored
+  // Every removed line of the diff, with where it was removed, for the moved-code test.
+  const removedAt = new Map();
+  for (const [f, e] of filesE) e.hunks.forEach((h, i) => h.removed.forEach((t) => { if (!removedAt.has(t)) removedAt.set(t, []); removedAt.get(t).push(`${f}#${i}`); }));
+  const headText = new Map();
+  const readHead = (f) => {
+    if (headText.has(f)) return headText.get(f);
+    let t = null;
+    if (worktree) t = existsSync(path.join(top, f)) ? readFileSync(path.join(top, f), 'utf8') : null;
+    else t = git(top, ['cat-file', 'blob', `${head}:${f}`], { allowFail: true });
+    headText.set(f, t);
+    return t;
+  };
+  const onBase = (f) => git(top, ['cat-file', '-e', `${base}:${f}`], { allowFail: true }) !== null;
+  const baseRaw = new Map();
+  const baseTextOf = (f) => {
+    if (!baseRaw.has(f)) baseRaw.set(f, git(top, ['cat-file', 'blob', `${base}:${f}`], { allowFail: true }));
+    return baseRaw.get(f);
+  };
+  const baseText = new Map();
+  const baseLineOf = (f, n) => {
+    if (!baseText.has(f)) {
+      const t = baseTextOf(f);
+      baseText.set(f, t === null ? null : t.split('\n'));
+    }
+    const ls = baseText.get(f);
+    return ls ? ls[n - 1] ?? null : null;
+  };
+
+  const out = [];
+  let anyIntroduced = false, anyMissing = false;
+  const judge = new Set();
+  for (const { f, from, to, label } of parsed) {
     const text = readHead(f);
     const gone = (filesE.get(f) || filesW.get(f) || {}).deleted;
     if (text === null && gone && onBase(f)) {
@@ -264,23 +482,33 @@ export function attribute({ repo, base, head, worktree, causes }) {
       anyIntroduced = true;
       continue;
     }
-    const indentSyntax = INDENT_SYNTAX.test(f);
     const basePath = (eW || eE || {}).basePath || f;
+    // A changed file whose lines git does not show: no line can be placed, never "unchanged".
+    const gap = lineDiffGap(eE, baseTextOf(basePath), text) || (eW && eW.binary ? lineDiffGap(eW) : null);
+    if (gap) {
+      out.push(`${label} | no line diff | ${gap}`);
+      judge.add('no line diff');
+      continue;
+    }
+    const indentSyntax = INDENT_SYNTAX.test(f);
     const added = [];
     const wsMeaning = [];
     let firstBase = null, wsOnly = false;
     for (let L = from; L <= to; L++) {
       const rW = eW ? locate(eW.hunks, L) : { added: false, baseLine: L };
       const rE = eE ? locate(eE.hunks, L) : { added: false };
+      // The same line on the base, as the whitespace-blind diff pairs them; null when it cannot be read.
+      const was = rW.added ? null : baseLineOf(basePath, rW.baseLine);
+      const now = lines[L - 1] || '';
+      // Trailing spaces alone are never indentation, even where indentation is syntax.
+      const trailingOnly = was !== null && leadOf(now) === leadOf(was) && now.trim() === was.trim();
       if (rW.added) added.push({ L, hunk: rE.added ? rE.hunk : rW.hunk });
-      else if (rE.added && indentSyntax) added.push({ L, hunk: rE.hunk, indent: true });
+      else if (rE.added && indentSyntax && !trailingOnly) added.push({ L, hunk: rE.hunk, indent: true });
       else {
         if (rE.added) {
           wsOnly = true;
-          // The same line on the base, as the whitespace-blind diff pairs them. A base line it cannot
-          // read is never taken as formatting.
-          const was = baseLineOf(basePath, rW.baseLine);
-          const why = was === null ? 'the base line could not be read' : whitespaceMeaning(f, lines[L - 1] || '', was, insideMultiline(f, lines, L));
+          // A base line it cannot read is never taken as formatting.
+          const why = was === null ? 'the base line could not be read' : whitespaceMeaning(f, now, was, stringOpen(f, lines, L));
           if (why) wsMeaning.push({ base: rW.baseLine, why });
         }
         if (firstBase === null) firstBase = rW.baseLine;
@@ -295,9 +523,13 @@ export function attribute({ repo, base, head, worktree, causes }) {
     if (!added.length) {
       const notes = [];
       if (wsOnly) notes.push('whitespace-only change on this line');
-      // Lines deleted right at the cause: a pure deletion after head line c, with c in [from-1, to].
-      const del = (eE ? eE.hunks : []).find((h) => h.d === 0 && h.c >= from - 1 && h.c <= to);
-      if (del) { notes.push(`lines deleted right at it (base lines ${del.a}-${del.a + del.b - 1})`); judge.add('lines deleted at the cause'); }
+      // Lines deleted right at the cause: a hunk that only deletes, after head line c, with c in [from-1, to].
+      const del = (eE ? eE.hunks : []).find((h) => !h.added.length && h.removedLines.length && h.delAt >= from - 1 && h.delAt <= to);
+      if (del) {
+        const ns = del.removedLines.map((r) => r.n);
+        notes.push(`lines deleted right at it (base lines ${ns[0]}-${ns[ns.length - 1]})`);
+        judge.add('lines deleted at the cause');
+      }
       out.push(`${label} | unchanged | base ${basePath}:${firstBase}${notes.length ? '; ' + notes.join('; ') : ''}`);
       continue;
     }
@@ -307,8 +539,7 @@ export function attribute({ repo, base, head, worktree, causes }) {
     const h = first.hunk;
     const own = `${f}#${(eE || eW).hunks.indexOf(h)}`;
     const movedElsewhere = (t) => (removedAt.get(t) || []).some((at) => at !== own);
-    const hunkLines = [];
-    for (let L = h.c; L <= h.c + h.d - 1; L++) hunkLines.push((lines[L - 1] || '').trim());
+    const hunkLines = h.added.map((L) => (lines[L - 1] || '').trim());
     const sig = hunkLines.filter(meaningful);
     const moved = sig.filter(movedElsewhere);
     const causeText = (lines[first.L - 1] || '').trim();
@@ -338,21 +569,48 @@ export function attribute({ repo, base, head, worktree, causes }) {
       anyIntroduced = true;
     }
   }
-  const result = anyIntroduced ? 'introduced' : anyMissing ? 'error' : judge.size ? `needs judgment (${[...judge].join(', ')})` : 'unchanged since base';
+  // An introduced line may be code moved from a file left out of the moved-code test.
+  const incomplete = anyIntroduced && textLeftOut
+    ? [`moved-code test incomplete: ${textLeftOut} file${textLeftOut === 1 ? '' : 's'} left out`] : [];
+  const reasons = [...(baseUncertain ? ['base uncertain'] : []), ...judge, ...incomplete];
+  const result = anyMissing && !anyIntroduced ? 'error'
+    : baseUncertain || incomplete.length || (!anyIntroduced && reasons.length) ? `needs judgment (${reasons.join(', ')})`
+      : anyIntroduced ? 'introduced' : 'unchanged since base';
   out.push(`RESULT: ${result}`);
-  return { lines: out, result };
+  return { lines: out, result, notes };
 }
 
 function selfTest() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'attribute-test-'));
+  const scratch = mkdtempSync(path.join(tmpdir(), 'attribute-test-'));
+  const dir = path.join(scratch, 'repo');
+  mkdirSync(dir);
+  // The fixture is built, and the first round runs, with an empty git config; the second round runs every
+  // check again under a hostile one.
+  const savedEnv = { ...process.env };
+  const clean = path.join(scratch, 'clean-gitconfig');
+  writeFileSync(clean, '');
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: clean, GIT_CONFIG_NOSYSTEM: '1' });
+  for (const k of ['GIT_DIFF_OPTS', 'GIT_EXTERNAL_DIFF', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_WORK_TREE']) delete process.env[k];
   const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const w = (f, s) => { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), s); };
   let failed = 0;
+  let round = '';
   const expect = (name, got, want) => {
     const ok = got === want;
     if (!ok) failed++;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: got "${got}", want "${want}"`}`);
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${round}${name}${ok ? '' : `: got "${got}", want "${want}"`}`);
   };
+  // A textconv that adds a line at the top, so its line numbers are one off the file's.
+  const shift = path.join(scratch, 'shift.sh');
+  writeFileSync(shift, '#!/bin/sh\necho "// a line the textconv adds"\ncat "$1"\n');
+  chmodSync(shift, 0o755);
+  const fib = (head) => (head
+    ? ['#include <stdio.h>', '', 'int fib(int n)', '{', '    if(n > 2)', '    {', '        return fib(n-1) + fib(n-2);', '    }', '    return 1;', '}', '',
+      '// Frobs foo heartily', 'int frobnitz(int foo)', '{', '    int i;', '    for(i = 0; i < 10; i++)', '    {', '        printf("%d\\n", foo);', '    }', '}', '',
+      'int main(int argc, char **argv)', '{', '    frobnitz(fib(10));', '}', '']
+    : ['#include <stdio.h>', '', '// Frobs foo heartily', 'int frobnitz(int foo)', '{', '    int i;', '    for(i = 0; i < 10; i++)', '    {', '        printf("Your answer is: ");',
+      '        printf("%d\\n", foo);', '    }', '}', '', 'int fact(int n)', '{', '    if(n > 1)', '    {', '        return fact(n-1) * n;', '    }', '    return 1;', '}', '',
+      'int main(int argc, char **argv)', '{', '    frobnitz(fact(10));', '}', '']).join('\n');
   try {
     g('init', '-q', '-b', 'main');
     w('src/a.js', ['function total(items) {', '  let sum = 0;', '  for (const i of items) sum += i.price;', '  return sum;', '}', 'export const label = "Total";',
@@ -381,6 +639,45 @@ function selfTest() {
     w('src/view.jsx', ['export const V = () => <p>Hello world</p>;', ''].join('\n'));
     w('src/style.css', ['.card .title { color: red; }', '.box { margin: 0; }', ''].join('\n'));
     w('docs/guide.md', ['Steps:', '', 'run the build', ''].join('\n'));
+    // What git config, attributes and the environment could change: hunks git may fuse, files it may
+    // call binary or show through a textconv, a NUL byte, and the algorithm.
+    w('.gitattributes', ['bin/edited.js -diff', 'gen/** -diff', 'src/tc.js diff=shift', '*.png binary', 'package-lock.json -diff', 'data/*.dat -diff', ''].join('\n'));
+    g('config', 'diff.shift.textconv', shift);
+    w('src/hunk.js', ['export const a = load(1);', 'export const cause = compute(total);', 'export const b = load(2);', ''].join('\n'));
+    w('bin/edited.js', ['export function f() {', '  return price * 0.1;', '}', ''].join('\n'));
+    w('src/tc.js', ['export function f() {', '  return price * 0.1;', '  // untouched', '}', ''].join('\n'));
+    w('src/nul.js', ['export const sep = "a";', 'export const v = 1;', ''].join('\n'));
+    w('src/m.c', fib(false));
+    w('src/old-name.js', ['export function renamed(value) {', '  const doubled = value * 2;', '  return doubled;', '}', ''].join('\n'));
+    w('src/crlf.js', ['export const one = 1;', 'export const two = 2;', ''].join('\n'));
+    // Spacing that changes tokens, and spacing that only formats.
+    w('src/tok.js', ['export function g(a, b) {', '  return a + ++b;', '}', ''].join('\n'));
+    w('src/tok.c', ['int g(int a, int *b) {', '  return a & &b == 0;', '}', ''].join('\n'));
+    w('src/tok.php', ['<?php', '$v = 1 . 2;', ''].join('\n'));
+    w('src/fmt.js', ['export const f = (x)=>x;', 'export const big = 1e-5*n;', ''].join('\n'));
+    // Trailing spaces: a Markdown hard break, inside a template, and at the end of a code line.
+    w('docs/trail.md', ['Line one', 'Line two', ''].join('\n'));
+    w('src/trail.js', ['export const t = `first', 'second', '`;', 'export const z = 1;', ''].join('\n'));
+    // Formatter output: trailing spaces stripped, spacing on the code side of a line that opens a
+    // template, and a range.
+    w('src/view.tsx', ['export const V = () => <p>Hi</p>;  ', ''].join('\n'));
+    w('tool2.py', ['def f():  ', '    return 1', ''].join('\n'));
+    w('src/site.css', ['.a { color: red; }  ', ''].join('\n'));
+    w('src/sql.js', ['export const q = prefix+`', 'SELECT  id', '`;', ''].join('\n'));
+    w('src/range.rs', ['fn r(n: u32) { for i in 0 .. n { use_it(i); } }', ''].join('\n'));
+    // Trailing spaces in files not listed as code, and a backtick inside an ordinary string.
+    w('ci.yaml', ['script: |', '  echo "a  b"', ''].join('\n'));
+    w('Makefile', ['SEP := ,', 'all:', ''].join('\n'));
+    w('src/help.js', ['const tip = "Wrap code in a ` mark";', ''].join('\n'));
+    // Binaries: changed ones feed the moved-code test under a cap, new ones never do.
+    const blob = (k, v) => Array.from({ length: 200 }, (_, i) => `row ${k} ${i} ${v}\u0000 ${'x'.repeat(40)}`).join('\n') + '\n';
+    for (let k = 0; k < 5; k++) w(`assets/b${k}.bin`, blob(k, 'old'));
+    // Images under the binary macro and a lockfile under -diff: binary by an attribute, never moved code.
+    const png = (k, v) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]), Buffer.from(blob(k, v))]);
+    for (let k = 0; k < 3; k++) w(`assets/shot${k}.png`, png(k, 'old'));
+    const lock = (v) => JSON.stringify({ name: 'app', lockfileVersion: 3, packages: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`node_modules/p${i}`, { version: i === 7 ? v : '1.0.0' }])) }, null, 2) + '\n';
+    w('package-lock.json', lock('1.0.0'));
+    w('data/x.dat', blob(9, 'old'));
     g('add', '.'); g('commit', '-q', '-m', 'base');
     const base = g('rev-parse', 'HEAD').trim();
     g('checkout', '-q', '-b', 'feature');
@@ -417,13 +714,43 @@ function selfTest() {
     w('src/view.jsx', ['export const V = () => <p>Helloworld</p>;', ''].join('\n'));
     w('src/style.css', ['.card.title { color: red; }', '  .box { margin: 0; }', ''].join('\n'));
     w('docs/guide.md', ['Steps:', '', '    run the build', ''].join('\n'));
+    w('src/hunk.js', ['export const a = load(10);', 'export const cause = compute(total);', 'export const b = load(20);', ''].join('\n'));
+    w('bin/edited.js', ['export function f() {', '  return price * 10;', '}', ''].join('\n'));
+    w('gen/added.js', ['export const brandNew = compute(1);', ''].join('\n'));
+    w('src/tc.js', ['export function f() {', '  return price * 10;', '  // untouched', '}', ''].join('\n'));
+    w('src/nul.js', ['export const sep = "a\u0000";', 'export const v = 2;', ''].join('\n'));
+    w('src/m.c', fib(true));
+    g('mv', 'src/old-name.js', 'src/new-name.js');
+    w('src/new-name.js', ['export function renamed(value) {', '  const doubled = value * 3;', '  return doubled;', '}', ''].join('\n'));
+    w('src/crlf.js', ['export const one = 1;', 'export const two = 2;', ''].join('\r\n'));
+    w('src/tok.js', ['export function g(a, b) {', '  return a++ + b;', '}', ''].join('\n'));
+    w('src/tok.c', ['int g(int a, int *b) {', '  return a && b == 0;', '}', ''].join('\n'));
+    w('src/tok.php', ['<?php', '$v = 1.2;', ''].join('\n'));
+    w('src/fmt.js', ['export const f = (x) => x;', 'export const big = 1e-5 * n;', ''].join('\n'));
+    w('docs/trail.md', ['Line one  ', 'Line two', ''].join('\n'));
+    w('src/trail.js', ['export const t = `first  ', 'second', '`;', 'export const z = 1;  ', ''].join('\n'));
+    w('src/view.tsx', ['export const V = () => <p>Hi</p>;', ''].join('\n'));
+    w('tool2.py', ['def f():', '    return 1', ''].join('\n'));
+    w('src/site.css', ['.a { color: red; }', ''].join('\n'));
+    w('src/sql.js', ['export const q = prefix + `', 'SELECT  id', '`;', ''].join('\n'));
+    w('src/range.rs', ['fn r(n: u32) { for i in 0..n { use_it(i); } }', ''].join('\n'));
+    w('ci.yaml', ['script: |', '  echo "a  b"  ', ''].join('\n'));
+    w('Makefile', ['SEP := ,  ', 'all:', ''].join('\n'));
+    w('src/help.js', ['const tip = "Wrap code  in a ` mark";', ''].join('\n'));
+    for (let k = 0; k < 5; k++) w(`assets/b${k}.bin`, blob(k, 'new'));
+    for (let k = 0; k < 3; k++) w(`assets/shot${k}.png`, png(k, 'new'));
+    w('package-lock.json', lock('1.0.1'));
+    w('data/x.dat', blob(9, 'new'));
+    for (let k = 0; k < 3; k++) w(`assets/n${k}.bin`, blob(k, 'added'));
     g('add', '.'); g('commit', '-q', '-m', 'feature');
     const head = g('rev-parse', 'HEAD').trim();
     // A user's git config must not change what the helper reads.
     g('config', 'diff.noprefix', 'true');
     g('config', 'diff.mnemonicPrefix', 'true');
     g('config', 'core.quotePath', 'true');
-    const one = (cause) => attribute({ repo: dir, base, head, worktree: false, causes: [cause] });
+    const wsJudge = 'needs judgment (whitespace that may carry meaning)';
+    const one = (cause, opts = {}) => attribute({ repo: dir, base, head, worktree: false, causes: [cause], ...opts });
+    const checks = () => {
     expect('rewritten line is introduced', one('src/a.js:4').result, 'introduced');
     expect('inserted line is introduced', one('src/a.js:1').result, 'introduced');
     expect('unchanged line below an insert maps to its base line', one('src/a.js:5').lines[0], 'src/a.js:5 | unchanged | base src/a.js:4');
@@ -456,7 +783,6 @@ function selfTest() {
     expect('a bare argument line removed nearby is introduced', one('src/copies.js:7').result, 'introduced');
     expect('an edit inside its own hunk is introduced, not a copy of its old line', one('src/inplace.js:2').result, 'introduced');
     expect('a hoisted call with a short name is introduced', one('src/short.js:2').result, 'introduced');
-    const wsJudge = 'needs judgment (whitespace that may carry meaning)';
     expect('a space removed inside quoted text needs judgment', one('src/ws.js:1').result, wsJudge);
     expect('and its line says so and names the base line', one('src/ws.js:1').lines[0], 'src/ws.js:1 | whitespace changed | base src/ws.js:1; spacing inside quoted text');
     expect('a space added after a comma is formatting', one('src/ws.js:2').result, 'unchanged since base');
@@ -476,8 +802,88 @@ function selfTest() {
     w('src/untracked.js', ['export const brandNew = "not in git yet";', ''].join('\n'));
     expect('worktree edit is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/c.js:2'] }).result, 'introduced');
     expect('untracked file is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/untracked.js:1'] }).result, 'introduced');
+    // Hunks git could fuse: an untouched line between two edited ones.
+    expect('an untouched line between two edits is unchanged', one('src/hunk.js:2').lines[0], 'src/hunk.js:2 | unchanged | base src/hunk.js:2');
+    // Files git could show as binary or through a textconv.
+    expect('an edited line in a -diff file is introduced', one('bin/edited.js:2').result, 'introduced');
+    expect('an untouched line in a -diff file is unchanged', one('bin/edited.js:1').result, 'unchanged since base');
+    expect('a new file under a -diff rule is introduced', one('gen/added.js:1').lines[0], 'gen/added.js:1 | introduced | hunk +1,1 (new file)');
+    expect('an edited line under a textconv that adds a line is introduced', one('src/tc.js:2').result, 'introduced');
+    expect('an untouched line under that textconv is unchanged', one('src/tc.js:3').lines[0], 'src/tc.js:3 | unchanged | base src/tc.js:3');
+    expect('an edited line in a file with a NUL byte is introduced', one('src/nul.js:2').result, 'introduced');
+    expect('a line of a renamed and edited file maps to its old path', one('src/new-name.js:3').lines[0], 'src/new-name.js:3 | unchanged | base src/old-name.js:3');
+    expect('a change of line endings alone is unchanged', one('src/crlf.js:1').result, 'unchanged since base');
+    // The algorithm: myers, whatever diff.algorithm or a diff driver says.
+    expect('fib/frobnitz: the brace git pairs with the old one is unchanged', one('src/m.c:4').lines[0], 'src/m.c:4 | unchanged | base src/m.c:5');
+    expect('fib/frobnitz: the new condition is introduced', one('src/m.c:5').lines[0], 'src/m.c:5 | introduced | hunk +5,1');
+    expect('fib/frobnitz: the new base case is introduced', one('src/m.c:9').lines[0], 'src/m.c:9 | introduced | hunk +9,1');
+    // Tokens by maximal munch.
+    expect('a + ++b to a++ + b needs judgment', one('src/tok.js:2').lines[0], `src/tok.js:2 | whitespace changed | base src/tok.js:2; spacing that joins or splits words or operators`);
+    expect('a & &b to a && b needs judgment', one('src/tok.c:2').result, wsJudge);
+    expect('1 . 2 to 1.2 needs judgment', one('src/tok.php:2').result, wsJudge);
+    expect('spacing around an arrow is formatting', one('src/fmt.js:1').result, 'unchanged since base');
+    expect('spacing around a number with an exponent is formatting', one('src/fmt.js:2').result, 'unchanged since base');
+    // Trailing spaces.
+    expect('a trailing double space in Markdown needs judgment', one('docs/trail.md:1').lines[0], 'docs/trail.md:1 | whitespace changed | base docs/trail.md:1; trailing spaces in a file where they can carry meaning');
+    expect('trailing spaces inside a template needs judgment', one('src/trail.js:1').lines[0], 'src/trail.js:1 | whitespace changed | base src/trail.js:1; spacing inside a multi-line string');
+    expect('trailing spaces after a code line are formatting', one('src/trail.js:4').result, 'unchanged since base');
+    expect('trailing spaces stripped in a .tsx file are formatting', one('src/view.tsx:1').result, 'unchanged since base');
+    expect('trailing spaces stripped in a .py file are formatting', one('tool2.py:1').result, 'unchanged since base');
+    expect('trailing spaces stripped in a .css file are formatting', one('src/site.css:1').result, 'unchanged since base');
+    expect('spacing on the code side of a line that opens a template is formatting', one('src/sql.js:1').result, 'unchanged since base');
+    expect('a range written 0..n is formatting', one('src/range.rs:1').result, 'unchanged since base');
+    expect('trailing spaces in a YAML block scalar need judgment', one('ci.yaml:2').result, wsJudge);
+    expect('trailing spaces in a Makefile value need judgment', one('Makefile:1').result, wsJudge);
+    expect('a backtick inside an ordinary string is no template fence', one('src/help.js:1').result, wsJudge);
+    // Binaries read again as text stay under the cap; the ones past it are counted in a note.
+    const capped = one('src/a.js:4', { textCap: 30000 });
+    // Text files an attribute made binary are read first, smallest first, so only content binaries are left out.
+    expect('past the cap, with only content binaries left out: the result stands', capped.result, 'introduced');
+    // (Under the hostile config every .js file is binary by an attribute too, so more are left out.)
+    const tiny = one('src/a.js:4', { textCap: 10 }).result;
+    if (round) expect('past the cap, with -diff files left out: introduced needs judgment', /^needs judgment \(moved-code test incomplete: \d+ files left out\)$/.test(tiny), true);
+    else expect('past the cap, with a -diff text file left out: introduced needs judgment, the images and the lockfile not counted', tiny, 'needs judgment (moved-code test incomplete: 1 file left out)');
+    if (!round) expect('past the cap, with only images under binary, a -diff lockfile and a -diff file with NUL bytes left out: introduced', one('src/a.js:4', { textCap: 200 }).result, 'introduced');
+    expect('past the cap: an unchanged line stays unchanged', one('src/c.js:2', { textCap: 10 }).result, 'unchanged since base');
+    const capNote = capped.notes.join('|');
+    if (round) expect('past the cap: a note counts the changed binaries left out', /^\d+ changed files git shows as binary, past 29 KiB in all, were not read for the moved-code test$/.test(capNote), true);
+    else expect('past the cap: a note counts the changed binaries left out, never the new ones', capNote, '8 changed files git shows as binary, past 29 KiB in all, were not read for the moved-code test');
+    expect('under the cap: no note', one('src/a.js:4').notes.length, 0);
+    // A base that may be too old: never a definite result.
+    expect('base uncertain: an introduced line needs judgment', one('src/a.js:4', { baseUncertain: true }).result, 'needs judgment (base uncertain)');
+    expect('base uncertain: its line still says what git shows', one('src/a.js:4', { baseUncertain: true }).lines[0], 'src/a.js:4 | introduced | hunk +4,1');
+    expect('base uncertain: an unchanged line needs judgment', one('src/c.js:2', { baseUncertain: true }).result, 'needs judgment (base uncertain)');
+    expect('base uncertain: other reasons follow', one('src/d.js:2', { baseUncertain: true }).result, 'needs judgment (base uncertain, moved code)');
+    expect('base uncertain: a missing cause is still an error', one('src/zzz.js:1', { baseUncertain: true }).result, 'error');
+    };
+    checks();
+    // The same checks under a hostile git config and environment.
+    const attrs = path.join(scratch, 'hostile-attributes');
+    writeFileSync(attrs, ['*.js -diff', '*.c diff=hostile', '*.php diff=hostile', '*.md diff=hostile', ''].join('\n'));
+    const hostile = path.join(scratch, 'hostile-gitconfig');
+    writeFileSync(hostile, ['[diff]', '\tinterHunkContext = 3', '\talgorithm = histogram', '\tindentHeuristic = false', '\tcontext = 5', '\tnoprefix = true',
+      '\tmnemonicPrefix = true', '\trenames = false', '\trenameLimit = 1', '\tsuppressBlankEmpty = true', '\trelative = true', '\texternal = /usr/bin/false',
+      '\tcolorMoved = zebra', '[diff "hostile"]', `\ttextconv = ${shift}`, '\talgorithm = patience', '[diff "shift"]', '\tbinary = true',
+      '[color]', '\tui = always', '\tdiff = always', '[core]', '\tquotePath = true', `\tattributesFile = ${attrs}`, '\tpager = cat', ''].join('\n'));
+    Object.assign(process.env, { GIT_CONFIG_GLOBAL: hostile, GIT_DIFF_OPTS: '--unified=3', GIT_EXTERNAL_DIFF: '/usr/bin/false' });
+    round = '[hostile git config] ';
+    checks();
+    round = '';
+    // What the walk of a hunk reads, whatever git prints.
+    const ctx = parseDiff(['diff --git a/x.js b/x.js', 'index 1111111..2222222 100644', '--- a/x.js', '+++ b/x.js', '@@ -1,4 +1,4 @@', ' one', '-two', '+TWO', '', ' four'].join('\n')).get('x.js');
+    expect('a context line of a hunk is not added', JSON.stringify([1, 2, 3, 4].map((L) => locate(ctx.hunks, L))
+      .map((r) => (r.added ? 'added' : `base ${r.baseLine}`))), JSON.stringify(['base 1', 'added', 'base 3', 'base 4']));
+    const bin = parseDiff(['diff --git a/x.png b/x.png', 'index 1111111..2222222 100644', 'Binary files a/x.png and b/x.png differ'].join('\n')).get('x.png');
+    expect('a Binary files line is no line diff', lineDiffGap(bin, 'a', 'b'), 'git shows the file as binary');
+    const patch = parseDiff(['diff --git a/x.bin b/x.bin', 'index 1111111..2222222 100644', 'GIT binary patch', 'literal 3', 'Kc${NkKmY&$0RR600'].join('\n')).get('x.bin');
+    expect('a GIT binary patch is no line diff', lineDiffGap(patch, 'a', 'b'), 'git shows the file as binary');
+    const none = parseDiff(['diff --git a/y.js b/y.js', 'index 1111111..2222222 100644'].join('\n')).get('y.js');
+    expect('a changed file with no hunk is no line diff', lineDiffGap(none, 'a\n', 'b\n'), 'the file changed, and git shows no line of it');
+    expect('a file with no hunk whose line endings alone changed has a line diff', lineDiffGap(none, 'a\n', 'a\r\n'), null);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+    for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+    Object.assign(process.env, savedEnv);
   }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
@@ -490,7 +896,7 @@ function isMain() {
 if (isMain()) {
   const args = process.argv.slice(2);
   if (args[0] === '--self-test') selfTest();
-  let repo = process.cwd(), base = null, head = null, worktree = false;
+  let repo = process.cwd(), base = null, head = null, worktree = false, baseUncertain = false;
   const causes = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -498,11 +904,13 @@ if (isMain()) {
     else if (a === '--base') base = args[++i];
     else if (a === '--head') head = args[++i];
     else if (a === '--worktree') worktree = true;
+    else if (a === '--base-uncertain') baseUncertain = true;
     else if (a.startsWith('--')) usage(`unknown option ${a}`);
     else causes.push(a);
   }
   if (!repo || !base || (!head && !worktree) || (head && worktree) || !causes.length) usage();
-  const { lines, result } = attribute({ repo, base, head, worktree, causes });
+  const { lines, result, notes } = attribute({ repo, base, head, worktree, causes, baseUncertain });
+  for (const n of notes) console.error(`attribute: ${n}`);
   console.log(lines.join('\n'));
   process.exit(result === 'error' ? 3 : 0);
 }

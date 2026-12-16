@@ -30,7 +30,7 @@ STEP: <n> (digest, run, audit, or report)
 SKILL DIR: <skill dir, absolute>
 SWEEP: on or off
 AUDIENCE: dev or qa; OPTIONS: <every option of references/audience.md as key=value, comma-separated>; DATA WRITES: <the state file's DATA WRITES line as it is when you send this lead: read-only, sandbox, or read-only (shared database: the config does not set data.sharedDatabase)>
-REPO: <repo root>; BRANCH: <branch>; HEAD: <short sha now>; REMOTE: <remote>; BASE: <base> at merge base <base sha>; WORKING TREE: clean or dirty, by step-0.md item 1's test, read when you send this lead; dirty adds `(identity <run folder>/tree-id.txt)`
+REPO: <repo root>; BRANCH: <branch>; HEAD: <short sha now>; REMOTE: <remote>; BASE: <base> at merge base <base sha>< (base uncertain)>; WORKING TREE: clean or dirty, by step-0.md item 1's test, read when you send this lead; dirty adds `(identity <run folder>/tree-id.txt)`
 TICKET: <TICKET>< (child of <parent>)>< (ticket <id> found at step 1)>; TRACKER: <kind>, connected or not connected, or none; CODE HOST: <kind>, connected or not connected, or none
 PR: #<number> <url> (<open, merged, or closed>), or none; ARGUMENT: <the skill's argument, or none>
 PROJECT HOME: <project home>; NOTES: <notes path>; CONFIG: <config path>; PAGE: <the what-matters page's path> (match: <the saved match output's path>), or none

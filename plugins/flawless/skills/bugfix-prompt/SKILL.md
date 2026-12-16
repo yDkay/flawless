@@ -237,7 +237,8 @@ before you read or write anything in it:
    first of these that gives one:
    1. When a run's record is the material, the base it or its bugfix
       prompts name: a bugfix prompt's header
-      (`base <base> at merge base <sha>`), or a pre-existing line that
+      (`base <base> at merge base <sha>`, with `; base uncertain` after it
+      when the run's base was), or a pre-existing line that
       names it.
    2. The PR's base branch, read with the read call of the code host
       (section 2; `none` goes to 3), of several PRs the open one, else
@@ -260,10 +261,19 @@ before you read or write anything in it:
    remote's default branch, else the local `<base>`, with a stderr line
    for a failed fetch or a fallback. Exit 2 means there is nothing to
    compare against: every Base branch line says the base could not be
-   read. Otherwise read each defect's code at the merge base
-   (`git merge-base <tested sha> <base ref>`, then
-   `git show <merge base>:<path>`). A finding the user described whose
-   fault the merge base already has, and that the branch does not newly
+   read. Otherwise read each defect's code at the base sha: the
+   `merge base <sha>` a bugfix prompt's header names when item 1 above gave
+   the base (the one the run blamed against), else what
+   `node "${CLAUDE_SKILL_DIR}/scripts/base-sha.mjs" <base ref> --head <tested sha>`
+   prints: the merge base while the branch is open, and the base its PR
+   had when it merged once it is, never the tested commit itself. Its
+   exit 4 or 2 is the same as base-ref.sh's exit 2. A header that says
+   `base uncertain`, or its exit 3, means a base that may be older than the true one, so a
+   fault missing there may still be base work the branch merged in:
+   `git blame -L <line>,<line> <base sha>..<tested sha> -- <path>` names
+   the commit that wrote the line, and a commit a merge of the base
+   brought in is the base's. Then `git show <base sha>:<path>`. A finding the user described whose
+   fault the base sha already has, and that the branch does not newly
    reach, is pre-existing: it goes on the Pre-existing breakage line
    (comment-formats.md 6.5), not into a group.
 5. **Group by cause**, numbered from 1 by their lowest defect

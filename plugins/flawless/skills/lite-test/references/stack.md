@@ -391,7 +391,11 @@ list the loader cannot read), never the branch; try once more before
 the first case, then the cases that need it are ⬜ with the loader's
 line. Any other exit (64, or a signal's) is handled as exit 2.
 Exit 3 or 4 (no `app.migrate`, or writes not allowed): the cases that
-need it are ⬜ with `migration <name> not applied`. A migration that
+need it are ⬜ with `migration <name> not applied`. With the base
+uncertain (`SKILL.md` step 0 item 4), it does not run, since the base
+may be older than migrations the branch merged in from its base: the
+cases that need one are ⬜ with
+`migration <name> not applied: base uncertain`. A migration that
 drops or renames a column or a table, changes a type, adds NOT NULL,
 or tightens a constraint breaks other branches on a shared database
 until this one merges: name it on the On your behalf line. A seed is

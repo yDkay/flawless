@@ -1111,7 +1111,7 @@ read it and fix by hand. A session works through it one group at a time.
 ````markdown
 # Bugfix prompt for <TICKET>, branch `<branch>` at `<sha>`
 
-<n> defects in <M> groups / <n> defects with one cause / One defect>, from the <full run / lite run / QA pass / re-test round> of <date>. You are working in the <repo name> repo, branch `<branch>` (tested at HEAD <sha>, base <base> at merge base <base sha>), in the checkout this session started in. <One line: what the change is.> <One group of two or more defects: Their shared mechanism: <one line, at file:line>.> <With a dirty tree at run time: The run tested uncommitted edits in <files>, which are not on the branch.> <With other dirty files (6.2): Uncommitted edits in <files>, which are not on the branch, may not have been tested.>
+<n> defects in <M> groups / <n> defects with one cause / One defect>, from the <full run / lite run / QA pass / re-test round> of <date>. You are working in the <repo name> repo, branch `<branch>` (tested at HEAD <sha>, base <base> at merge base <base sha><; base uncertain, when the run's base was>), in the checkout this session started in. <One line: what the change is.> <One group of two or more defects: Their shared mechanism: <one line, at file:line>.> <With a dirty tree at run time: The run tested uncommitted edits in <files>, which are not on the branch.> <With other dirty files (6.2): Uncommitted edits in <files>, which are not on the branch, may not have been tested.>
 
 <Two or more groups: The defects are in <M> groups by cause, fixed one group per session, in group order, each with its own commit. Read the whole file first. Then take group 1, or the group the message that gave you this file names, and fix only that group's defects in this session.>
 
@@ -1224,7 +1224,7 @@ A line it prints is rewritten to name the command by its config key.
 ````markdown
 Group <N> of <M> for <TICKET>: <defects <a> and <b> / defect <a>>.< Two or more groups: The other groups have bugfix prompts of their own, beside this one, fixed one group per session in group order.> Fix only this group's defects in this session.
 
-You are working in the <repo name> repo, in the checkout `<checkout path>`, branch `<branch>` (tested at HEAD <sha>, base <base> at merge base <base sha>).
+You are working in the <repo name> repo, in the checkout `<checkout path>`, branch `<branch>` (tested at HEAD <sha>, base <base> at merge base <base sha><; base uncertain, when the run's base was>).
 <One line: what the change is.> <Two or more defects: This group's shared mechanism: <one line, at file:line>.> <With a dirty tree at run time: The run tested uncommitted edits in <files>: they are the developer's work, not yours (step 5).> <With other dirty files (6.2): Uncommitted edits in <files> may not have been tested: they are the developer's work, not yours (step 5).>
 
 Your job, in this order:

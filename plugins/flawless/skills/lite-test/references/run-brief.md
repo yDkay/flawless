@@ -341,16 +341,30 @@ prefix, and `ATTRIBUTE: yes`.
   where the state first goes wrong, and run the attribution helper on
   it before you judge anything:
   `node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
-  (the working tree, since the served code includes the dirty files).
+  (the working tree, since the served code includes the dirty files),
+  with `--base-uncertain` added when your dispatch says `base uncertain`
+  beside the base sha.
   Its `RESULT: introduced` means the line is in a hunk the branch or an
   uncommitted edit changed: `introduced`, with no further judgment.
   `unchanged since base` leaves only `exposed` against `pre-existing`
   to decide; `needs judgment` means the lines are new but the diff
   removes the same lines (or an edited copy, whose base line the helper
   names) elsewhere, lines were deleted right at the cause, the cause
-  is in a file the branch deleted, or the only change is spacing that
-  may carry meaning (inside quoted text, a pattern, markup or styles),
-  so read both sides; a failure that
+  is in a file the branch deleted, the only change is spacing that
+  may carry meaning (inside quoted text, a pattern, markup or styles,
+  or trailing spaces in Markdown), the file changed but git shows no
+  line of it (`no line diff`: compare `git show <base sha>:<file>` with
+  the file), or the base is uncertain (`base uncertain`: the base sha
+  may be older than the true base, so a hunk may be base work the
+  branch merged in; `git blame -L <line>,<line> <base sha>..HEAD -- <file>`
+  names the commit that wrote the line, and it is base work when a
+  merge of the base brought it in, `git log --oneline <merge>^1..<merge>^2`
+  for each merge `git log --merges <base sha>..HEAD` lists), or the
+  moved-code test is incomplete (`moved-code test incomplete: <n> files
+  left out`: decide as `introduced` unless the cause line looks moved
+  from a file that was left out, which
+  `git diff --text <base sha> -- <file>` shows), so read
+  both sides; a failure that
   comes from what an edited copy's edit changed is `introduced`.
   `error` (exit 3) means a cause line was not found in the working tree
   (its line says `not found at head`): check the file:line and run the
@@ -365,7 +379,7 @@ prefix, and `ATTRIBUTE: yes`.
   (neither a hunk nor the base explains it). Under the item's return
   line, add
   `ATTRIBUTION: <introduced, exposed, pre-existing, or undecided>`,
-  `EVIDENCE: <introduced: the branch's file:line; exposed: the base fault's file:line with the sha it has been on the base since, then the hunk that reaches it; pre-existing and undecided: the base's file:line beside the branch's>`,
+  `EVIDENCE: <introduced: the branch's file:line; exposed: the base fault's file:line with the sha it has been on the base since, then the hunk that reaches it; pre-existing and undecided: the base's file:line beside the branch's; with the base uncertain, an introduced or exposed also names the branch's own commit that wrote the hunk>`,
   `MECHANISM: <file:line of the first wrong step>: <what the code does there, one sentence>`,
   and, for undecided, `WHY: <what neither side explains>`.
 - **Reachable**, only with `data.belowUiWrites: sandbox`: when your step
@@ -423,15 +437,17 @@ write a step log as mode `rerun` does
 (`agents/retest-steplog-<item>.md`) and attribute it. First find the
 cause file:line and run the helper twice:
 `node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <anchor> --worktree <file:line>`
-and the same with `--base <base sha>`. `introduced` against both is
-`delta`, with no further judgment. `unchanged since base` against the
+and the same with `--base <base sha>`, adding `--base-uncertain` to that
+second call when your dispatch says `base uncertain` beside the base
+sha. `introduced` against both is `delta`, with no further judgment. `unchanged since base` against the
 anchor and `introduced` against the base is `before the anchor`.
 `unchanged` against both leaves only `delta` (a delta hunk opens a new
 way in) against `pre-existing` to judge. `introduced` against the anchor
 and `unchanged` against the base came in with the base (a rebase, or the
 base merged in): judge it `pre-existing` or `delta`, never `delta` on the
 helper's word alone. A `needs judgment` on either side means reading
-both sides. `error` (exit 3) means a cause line was not found in the
+both sides (with `base uncertain`, where each hunk came from, as mode
+`rerun` says). `error` (exit 3) means a cause line was not found in the
 working tree (its line says `not found at head`): check the file:line
 and run the helper again; when no line can be found, decide
 `undecided`, with the helper's line as the WHY. Copy both `RESULT:` lines as

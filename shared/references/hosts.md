@@ -76,12 +76,14 @@ config names no code host, so the config's base is used`.
 
 With the base ref `base-ref.sh` printed (when it noted a failed fetch
 or a local base, carry the header line `Base may be stale` into the
-digest), the base sha is
+digest), the base sha is what
 
 ```bash
-git merge-base <base ref> HEAD
+node "<skill dir>/scripts/base-sha.mjs" <base ref> [--first <the PR's first commit>]
 ```
 
+prints (`--head <sha>` in place of `HEAD` where a step names another
+head): `git merge-base <base ref> HEAD` while the branch is not merged.
 It is the commit the diff is measured from and the base code every
 attribution reads (`git show <base sha>:<file>`). Never the tip of
 `<remote>/<base>`: once a PR is merged, the tip already holds the
@@ -90,9 +92,20 @@ already on the base. Every diff of the branch is
 `git diff <base sha>...HEAD` (or `<base sha>..HEAD`, which is the same
 range from a merge base).
 
-When the merge base is `HEAD` itself (the branch is already inside the
-base, merged with a merge commit), take the first parent of the PR's
-first commit:
+Once the branch is already inside the base, the merge base is `HEAD`
+itself, and the script finds the base from git alone. It follows the
+merge on the base's own line that brought `HEAD` in, then the parent it
+came through, and so on down. With one merge where `HEAD` came in
+through a second parent, the PR's merge commit, the base is the merge
+base of that commit's first parent and `HEAD`: the base the PR had when
+it merged, so work the branch merged in from the base before it landed
+stays on the base side. With two or more (a pushed `git pull` of a local
+base branch after the PR merged, a stacked branch, or a `git pull` on
+the branch after the tested head), it cannot tell which one is the PR's
+and exits 3 (below), with the outermost one's base. Only
+when `HEAD` is on the base's own line (a fast-forward, or the merge
+commit itself checked out) does it need `--first`, the PR's first
+commit, read for a merged PR only:
 
 | Kind | First commit of the PR |
 |---|---|
@@ -100,10 +113,31 @@ first commit:
 | `gitlab` | `glab api --paginate "projects/:id/merge_requests/<n>/commits"`, the oldest entry's `id` |
 | `bitbucket` | the pull request commits tool `ToolSearch` found, the oldest commit. The Atlassian connector has no pull request commits operation: read the PR with `getBitbucketRepoPullRequest` through `executeRead`, take its `merge_commit.hash` and `source.commit.hash`, and when the merge commit has two parents (`git rev-list --parents -n 1 <merge commit>` prints three hashes), the first commit is the first line of `git rev-list --reverse <merge commit>^1..<source commit>`; a merge commit with one parent (a fast-forward merge) or none on the PR leaves no first commit |
 
-then `git rev-parse <oid>^1` when that commit is in the local clone.
-With no PR, or no such commit, there is nothing on this checkout that
-differs from the base: say so in one line and stop the run before the
-state file.
+Its exit code decides:
+
+- **0**: the base sha. When the branch is already merged, its one line
+  on stderr says how it found the base: it goes on the step-0 message.
+- **3, base uncertain**: the branch merged its base in, then landed by a
+  fast-forward, or came in through two merges or more, so no rule tells
+  its own commits from the base's. The sha it prints is a guess that may
+  be older than the true base, never inside the branch. Carry
+  on with it, its line on the step-0 message, under two rules for the
+  whole run. No migration is applied on its own: `<loader> migrate`
+  does not run, and the items that need a migration the branch adds are
+  ⬜ with `migration <name> not applied: base uncertain`. Every call of
+  the attribution helper adds `--base-uncertain`, so its `RESULT:` is
+  `needs judgment (base uncertain)`, never a definite `introduced` or
+  `unchanged since base`: a hunk may be base work the branch merged in,
+  so the attribution reads where it came from before it blames the
+  branch. `git blame -L <line>,<line> <base sha>..HEAD -- <file>` names
+  the commit that wrote the line; it is base work when a merge of the
+  base brought it in (`git log --merges --format='%h %s' <base sha>..HEAD`
+  lists the merges, and `git log --oneline <merge>^1..<merge>^2` what
+  each one brought in).
+- **4**: nothing on this checkout can be compared (the branch is on the
+  base's own line and there is no PR's first commit): say so in one
+  line, with its line, and stop the run before the state file.
+- **2**: its line; stop the same way.
 
 ### Comments, reviews, and the PR's media
 
