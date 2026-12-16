@@ -206,9 +206,11 @@ When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
 line `not re-checked: <that reason>`, enters no write-up, counts as
-still untestable in the Audit line and in the verdict's count (step
-7), is named under Blocked, and keeps the verdict off the plain pass
-word, so no run-seen failure reads as a pass; the rest of the audit goes on. When the stack is up but the run
+still untestable in the Audit line, is named under Blocked, and keeps
+the verdict off the plain pass word, so no run-seen result reads as a
+confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
+untested and such a ✅ is tested, a pass not confirmed. The rest of the
+audit goes on. When the stack is up but the run
 folder has no `pw` wrapper, write it with
 `bash "<skill dir>/scripts/make-pw.sh" "<run folder>"` before the first
 re-run.
@@ -1112,8 +1114,10 @@ what that table's terms are in a full run:
   counts by its mark). X lines, sweep cases and audit-born sightings
   are not items.
 - **Untested.** An item that ends ⬜, and a ❌ that keeps
-  `not re-checked` (still untestable, as step 0 says for a stack that is down). A ✅ that keeps
+  `not re-checked` (step 0, for a stack that is down). A ✅ that keeps
   `not re-checked`, and a `flaky` item, count as tested.
+- **Passed.** An item that ends ✅, with `not re-checked` or without,
+  and a `flaky` item.
 - **Stated.** An item whose `Source:` is the ticket, the PR, or a
   commit or doc, or that carries a plan tag.
 - **A defect.** A confirmed claim sheet, at the sheet's severity, never
@@ -1123,11 +1127,13 @@ what that table's terms are in a full run:
   if that sheet were not there, and the Verdict line's bullets say how
   many were held back ("3 minors held back by the page"). A sheet that
   ends `mark`, or reads `disagrees`, counts like any other.
-- **A failure seen but not confirmed.** A failure the run or the audit
-  saw that it could not confirm: `not re-checked`, or `flaky` other
-  than a sweep case's or a pre-existing entry's. Where a rule of this
-  file makes the verdict at least "with notes", it means row 4 of that
-  table or a row above it.
+- **A failure seen but not confirmed.** A ❌ that keeps
+  `not re-checked`, or a `flaky` item other than a sweep case's or a
+  pre-existing entry's. Where a rule of this file makes the verdict at
+  least "with notes", it means row 4 of that table or a row above it.
+- **A pass not confirmed.** A ✅ that keeps `not re-checked`.
+- **From an item.** A defect whose sheet rests on a numbered item; one
+  from an X line or the sweep is not.
 - Questions, pre-existing findings, `reach: no screen` findings, and
   audit-born sightings left unchecked never flip the verdict.
 

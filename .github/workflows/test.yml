@@ -63,7 +63,7 @@ jobs:
       # --with-deps, which installs the system libraries Chromium needs on a bare Ubuntu runner.
       - name: Install Playwright and Chromium with setup's command
         run: |
-          line=$(grep -m1 -F '( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime &&' plugins/flawless/skills/setup/SKILL.md | sed 's/^ *//')
+          line=$(grep -m1 -F '( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime &&' plugins/flawless/skills/setup/SKILL.md | sed 's/^ *//' || true)
           case "$line" in
             *'cli.js install chromium'*) ;;
             *) echo "setup's install line was not found in plugins/flawless/skills/setup/SKILL.md"; exit 1 ;;

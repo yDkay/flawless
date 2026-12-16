@@ -133,9 +133,9 @@ that matches gives the verdict, and the rows below it no longer apply.
 | # | Outcome | `review-gate` (dev) | `greenlight` (qa) |
 |---|---|---|---|
 | 1 | Any Blocker or Serious defect | Fix before review | Return to author |
-| 2 | Nothing could be tested: no item passed and no defect, whether or not a failure was seen but not confirmed | none, nothing could be tested | none, nothing could be tested |
+| 2 | Nothing could be tested: no item passed and no defect came from an item, whether or not a failure was seen but not confirmed | none, nothing could be tested | none, nothing could be tested |
 | 3 | Most of the change not tested: more than half of the stated items untested, or more than half of all items untested | none, most of the change could not be tested | none, most of the change could not be tested |
-| 4 | Only Minors; or at least one item passed and a failure was seen but not confirmed (not re-checked, or failed once and passed on its re-run); or at least one item passed and a stated item stayed untested | Ready for review with notes | Greenlight with notes |
+| 4 | Only Minors; or at least one item passed and a failure was seen but not confirmed, a pass was not confirmed, or a stated item stayed untested | Ready for review with notes | Greenlight with notes |
 | 5 | No defect, at least one item passed, and every stated item tested | Ready for review | Greenlight |
 
 The terms, the same in every run:
@@ -147,10 +147,18 @@ The terms, the same in every run:
 - **Untested** is an item that ends ⬜, and an item seen failing whose
   re-check could not run (each run says how it marks that). Untested is
   never failed: it alone never gives row 1.
+- **Passed** is an item that passed, a pass not confirmed and an item
+  that failed once and passed on its re-run included.
+- **A failure seen but not confirmed** is an item seen failing whose
+  re-check could not run, or one that failed once and passed on its
+  re-run. **A pass not confirmed** is an item seen passing whose
+  re-check could not run: it counts as tested, and it keeps the verdict
+  off the plain pass word. Each run says how it marks them.
 - **A pass word needs a pass.** Rows 4 and 5 need at least one item
-  that passed, or a confirmed Minor, which shows the behavior working
-  apart from that flaw. Failures seen but not confirmed, with nothing
-  passed, are row 2, and its clause lists them.
+  that passed, or a confirmed Minor that came from an item, which shows
+  the behavior working apart from that flaw. With neither, failures not
+  confirmed and Minors found outside the items are row 2, and its
+  clause lists them.
 - **A stated item** is one whose behavior the ticket, the PR, a commit
   or doc, or a test plan states. Each run says how its items show that.
 - **A defect** is one the run counts: a full run's confirmed claim

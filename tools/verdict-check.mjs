@@ -3,21 +3,25 @@
 //
 //   node tools/verdict-check.mjs           check, print problems, exit 1 on any
 //   node tools/verdict-check.mjs --print   also print each scenario and the words it gets
+//   node tools/verdict-check.mjs --write   store the texts below as they now read (tools/verdict-texts.json)
 //
-// It reads the sources only (the sync check proves the copies equal them), and holds a copy of every text that
-// decides a verdict, so an edit to one of them fails here until this file is changed with it, on purpose:
-// 1. comment-formats.md 2.2: the table's five rows, word for word (ROWS), and its shared terms (TERMS).
-// 2. A model of the table (row(), below) gives the expected words for each scenario of SCENARIOS. The model is
-//    this file's reading of the rows, not a parse of them: change it with ROWS.
-// 3. heavy-test's audit step 7 and lite-test's output.md 1 define their terms word for word (TERMS), and
-//    point to the table. docs/DESIGN.md points to it too.
-// 4. lite-test's case sources: the Source values its SKILL.md and output.md list are exactly LITE_SOURCES,
-//    each marked stated or not, and the Stated term names the ones that are not.
-// 5. In the guarded places (GUARDED), every line that names a verdict is one this file knows (KNOWN_LINES).
-// 6. No other source file holds a verdict table: a table cell that is only a verdict's words.
-// What it cannot catch: a rule restated without verdict words ("a blocked case does not count") outside the
-// stored terms, a change of meaning in a file it does not guard, and a run that does not follow its documents.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+// It reads the sources only (the sync check proves the copies equal them):
+// 1. The texts that decide a verdict (PLACES): comment-formats.md 2.2, heavy-test's audit step 7 up to the
+//    rulings and its step 0 paragraph on items left `not re-checked`, and lite-test's verdict bullet in
+//    output.md 1. Each is split into blocks (a bullet, a table row, a paragraph), and every block must match
+//    the copy in tools/verdict-texts.json: a changed, added or removed block fails. After a change made on
+//    purpose, run --write and read the diff of that file before committing it.
+// 2. The table's rows hold the words ROWS gives, and a model of the table (row(), below) gives the expected
+//    row for each scenario of SCENARIOS. The model is this file's reading of the rows: change it with them.
+// 3. lite-test's case sources: the Source values its SKILL.md and output.md list are exactly LITE_SOURCES,
+//    each marked stated or not, and its Stated term names the ones that are not.
+// 4. In heavy-test's step 7, lite-test's output.md 1 and phase-2-run.md, every line that names a verdict is
+//    one this file knows (KNOWN_LINES); heavy-test, lite-test and docs/DESIGN.md point to the table.
+// 5. No other source file holds a verdict table: a table cell that is only a verdict's words.
+// What it cannot catch: a rule restated without verdict words outside the stored texts (DESIGN.md's
+// summary, for one), a change of meaning in a file it does not read, and a run that does not follow its
+// documents. --write accepts whatever the texts say: the review of that diff is the check.
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLUGIN, generatedCopies } from './manifest.mjs';
@@ -34,24 +38,12 @@ const flat = (s) => s.replace(/\s+/g, ' ').trim();
 // The table, row for row: its outcome and its words for `review-gate` and `greenlight`.
 const ROWS = [
   { outcome: 'Any Blocker or Serious defect', dev: 'Fix before review', qa: 'Return to author' },
-  { outcome: 'Nothing could be tested: no item passed and no defect, whether or not a failure was seen but not confirmed', dev: 'none, nothing could be tested', qa: 'none, nothing could be tested' },
+  { outcome: 'Nothing could be tested: no item passed and no defect came from an item, whether or not a failure was seen but not confirmed', dev: 'none, nothing could be tested', qa: 'none, nothing could be tested' },
   { outcome: 'Most of the change not tested: more than half of the stated items untested, or more than half of all items untested', dev: 'none, most of the change could not be tested', qa: 'none, most of the change could not be tested' },
-  { outcome: 'Only Minors; or at least one item passed and a failure was seen but not confirmed (not re-checked, or failed once and passed on its re-run); or at least one item passed and a stated item stayed untested', dev: 'Ready for review with notes', qa: 'Greenlight with notes' },
+  { outcome: 'Only Minors; or at least one item passed and a failure was seen but not confirmed, a pass was not confirmed, or a stated item stayed untested', dev: 'Ready for review with notes', qa: 'Greenlight with notes' },
   { outcome: 'No defect, at least one item passed, and every stated item tested', dev: 'Ready for review', qa: 'Greenlight' },
 ];
 const ALL_WORDS = [...new Set(ROWS.flatMap((r) => [r.dev, r.qa]))];
-
-// The bullets that define a term, word for word, by the file and the bold words the bullet starts with.
-const TERMS = [
-  [TABLE, 'Untested', 'is an item that ends ⬜, and an item seen failing whose re-check could not run (each run says how it marks that). Untested is never failed: it alone never gives row 1.'],
-  [TABLE, 'A stated item', 'is one whose behavior the ticket, the PR, a commit or doc, or a test plan states. Each run says how its items show that.'],
-  [TABLE, 'A pass word needs a pass.', 'Rows 4 and 5 need at least one item that passed, or a confirmed Minor, which shows the behavior working apart from that flaw. Failures seen but not confirmed, with nothing passed, are row 2, and its clause lists them.'],
-  [TABLE, 'A defect', "is one the run counts: a full run's confirmed claim sheets, lite-test's filed defects by their suggested labels. A defect two items share counts once."],
-  [HEAVY, 'Untested.', 'An item that ends ⬜, and a ❌ that keeps `not re-checked` (still untestable, as step 0 says for a stack that is down). A ✅ that keeps `not re-checked`, and a `flaky` item, count as tested.'],
-  [HEAVY, 'Stated.', 'An item whose `Source:` is the ticket, the PR, or a commit or doc, or that carries a plan tag.'],
-  [LITE, 'Untested', 'is a case that ends ⬜, a ❌ whose re-run could not run included, as `SKILL.md` step 5 leaves it.'],
-  [LITE, 'Stated', "is every case except one whose `Source:` line is `added: <reason>` (a page's added case included) or `written from the diff`: a plan's case, a criterion's, and a case written from what the ticket, the PR, a commit or a doc describes, in plain prose too. A case that is not stated still counts among all cases."],
-];
 
 // lite-test's Source values, with the parenthesis that follows a value left out.
 const LITE_SOURCES = {
@@ -68,7 +60,7 @@ const GUARDED = [
 ];
 const KNOWN_LINES = {
   [HEAVY]: [
-    'file makes the verdict at least "with notes", it means row 4 of that',
+    'least "with notes", it means row 4 of that table or a row above it.',
     'Under `none, most of the change could not be tested`, the bullets are,',
   ],
   [LITE]: [
@@ -86,23 +78,27 @@ const KNOWN_LINES = {
 };
 
 // The model. An item is { stated, result }: 'pass', 'fail' (its defect is in defects), 'untested' (⬜),
-// 'unchecked' (seen failing, its re-check could not run: untested, and a failure not confirmed), or 'flaky'
-// (failed once and passed on its re-run: tested, a failure not confirmed, not a pass).
+// 'unchecked' (seen failing, its re-check could not run: untested, and a failure not confirmed), 'flaky'
+// (failed once and passed on its re-run: passed, and a failure not confirmed), or 'thin' (seen passing, its
+// re-check could not run: passed, tested, and a pass not confirmed). A defect is its label, with '-x' when
+// it did not come from an item (an X line, the sweep).
 function row({ items, defects = [] }) {
-  const passed = items.filter((i) => i.result === 'pass').length;
-  const unconfirmed = items.filter((i) => i.result === 'unchecked' || i.result === 'flaky').length;
-  const isUntested = (i) => i.result === 'untested' || i.result === 'unchecked';
+  const is = (...r) => (i) => r.includes(i.result);
+  const passed = items.filter(is('pass', 'flaky', 'thin')).length;
+  const notConfirmed = items.some(is('unchecked', 'flaky', 'thin'));
+  const untested = is('untested', 'unchecked');
   const stated = items.filter((i) => i.stated);
-  const most = (list) => list.length > 0 && list.filter(isUntested).length > list.length / 2; // exactly half is not more
-  if (defects.some((d) => d === 'blocker' || d === 'serious')) return 1;
-  if (passed === 0 && defects.length === 0) return 2;
+  const most = (list) => list.length > 0 && list.filter(untested).length > list.length / 2; // exactly half is not more
+  if (defects.some((d) => /^(blocker|serious)/.test(d))) return 1;
+  if (passed === 0 && !defects.some((d) => !d.endsWith('-x'))) return 2;
   if (most(stated) || most(items)) return 3;
-  if (defects.length > 0 || (passed > 0 && (unconfirmed > 0 || stated.some(isUntested)))) return 4;
+  if (defects.length > 0 || (passed > 0 && (notConfirmed || stated.some(untested)))) return 4;
   return 5;
 }
 
-// S = stated, E = extra (not stated); then P pass, F fail, U untested, N not re-checked, K flaky.
-const RESULT = { P: 'pass', F: 'fail', U: 'untested', N: 'unchecked', K: 'flaky' };
+// S = stated, E = extra (not stated); then P pass, F fail, U untested, N failed and not re-checked,
+// K flaky, T passed and not re-checked.
+const RESULT = { P: 'pass', F: 'fail', U: 'untested', N: 'unchecked', K: 'flaky', T: 'thin' };
 const items = (spec) => spec.split(' ').map((w) => ({ stated: w[0] === 'S', result: RESULT[w[1]] }));
 const SCENARIOS = [
   { name: 'zero coverage: every item blocked', run: { items: items('SU SU SU') }, row: 2 },
@@ -115,11 +111,46 @@ const SCENARIOS = [
   { name: 'a blocked extra item only', run: { items: items('SP SP EU') }, row: 5 },
   { name: 'Minors and most blocked', run: { items: items('SF SU SU'), defects: ['minor'] }, row: 3 },
   { name: 'every item failed once, the stack went down before the re-checks', run: { items: items('SN SN SN') }, row: 2 },
-  { name: 'nothing passed, one flaky failure', run: { items: items('SK SU') }, row: 2 },
   { name: 'one pass, one failure not re-checked', run: { items: items('SP SN') }, row: 4 },
   { name: 'one pass, two stated failures not re-checked', run: { items: items('SP SN SN') }, row: 3 },
-  { name: 'only a Minor, nothing passed', run: { items: items('SF'), defects: ['minor'] }, row: 4 },
+  { name: 'only a Minor on an item, nothing passed', run: { items: items('SF'), defects: ['minor'] }, row: 4 },
+  { name: 'every item flaky, each passed on its re-run', run: { items: items('SK SK SK') }, row: 4 },
+  { name: 'one case that failed once on a cold start', run: { items: items('SK') }, row: 4 },
+  { name: 'nothing passed, a Minor from an X line', run: { items: items('SU SU'), defects: ['minor-x'] }, row: 2 },
+  { name: 'every item flaky, plus a Minor from an X line', run: { items: items('SK SK SK'), defects: ['minor-x'] }, row: 4 },
+  { name: 'every pass kept as not re-checked', run: { items: items('ST ST') }, row: 4 },
+  { name: 'one pass not re-checked, two failures not re-checked', run: { items: items('ST SN SN') }, row: 3 },
 ];
+
+// The texts that decide a verdict, each from the text it starts with to the text it ends before.
+const PLACES = [
+  { name: 'table', file: TABLE, start: '### 2.2 Verdict words', end: '\n## 3. ' },
+  { name: 'heavy step 7', file: HEAVY, start: '## 7. The verdict table', end: '\n**The rulings.**' },
+  { name: 'heavy step 0, not re-checked', file: HEAVY, start: 'When your dispatch says `STACK: down`', end: '\n\n' },
+  { name: 'lite verdict', file: LITE, start: '- **A suggested verdict.**', end: '\n- **One set of bugfix prompts' },
+];
+const STORE = 'tools/verdict-texts.json';
+
+// A text split into blocks: each bullet, table row, heading and paragraph, its spaces collapsed.
+function blocks(textOf) {
+  const out = [];
+  let cur = null;
+  for (const line of textOf.split('\n')) {
+    const t = line.trim();
+    if (!t) { cur = null; continue; }
+    if (cur === null || /^(- |\| |#)/.test(t)) { cur = []; out.push(cur); }
+    cur.push(t);
+  }
+  return out.map((b) => flat(b.join(' ')));
+}
+
+function place(p, src) {
+  const at = src.indexOf(p.start);
+  if (at < 0) return null;
+  const rest = src.slice(at);
+  const end = rest.indexOf(p.end);
+  return end < 0 ? null : rest.slice(0, end);
+}
 
 // The text of a section: from a heading that starts with `from` to the next heading of its level.
 function section(text, from, level) {
@@ -128,21 +159,6 @@ function section(text, from, level) {
   const rest = text.slice(at + 1);
   const end = rest.slice(1).search(new RegExp(`\\n#{2,${level}} `));
   return end < 0 ? rest : rest.slice(0, end + 1);
-}
-
-// The text of the bullet that starts with `- **<bold>**`, up to the next bullet or blank line.
-function bullet(text, bold) {
-  const lines = text.split('\n');
-  const i = lines.findIndex((l) => l.trimStart().startsWith(`- **${bold}**`));
-  if (i < 0) return null;
-  const indent = lines[i].length - lines[i].trimStart().length;
-  const out = [lines[i].trimStart().slice(`- **${bold}**`.length)];
-  for (const l of lines.slice(i + 1)) {
-    const ind = l.length - l.trimStart().length;
-    if (!l.trim() || (l.trimStart().startsWith('- ') && ind <= indent)) break;
-    out.push(l);
-  }
-  return flat(out.join(' '));
 }
 
 function walk(dir) {
@@ -191,12 +207,30 @@ for (const s of SCENARIOS) {
   if (print) console.log(`row ${got}  ${ROWS[got - 1].dev} / ${ROWS[got - 1].qa}  <- ${s.name}`);
 }
 
-// 3. The terms, word for word, and the pointers.
-for (const [f, bold, want] of TERMS) {
-  if (!scope[f]) continue;
-  const got = bullet(scope[f], bold);
-  if (got === null) problems.push(`${f}: no "- **${bold}**" bullet where the verdict terms are`);
-  else if (got !== want) problems.push(`${f}: the "${bold}" term changed: "${got}"; this check knows "${want}"`);
+// 3. The stored texts, block for block, and the pointers.
+const current = {};
+for (const p of PLACES) {
+  const got = place(p, text[p.file]);
+  if (got === null) { problems.push(`${p.file}: the ${p.name} text is gone (it starts "${p.start}")`); continue; }
+  current[p.name] = blocks(got);
+}
+if (process.argv.includes('--write')) {
+  writeFileSync(path.join(root, STORE), `${JSON.stringify(current, null, 2)}\n`);
+  console.log(`wrote ${STORE}: read its diff before you commit it`);
+}
+const stored = existsSync(path.join(root, STORE)) ? JSON.parse(readFileSync(path.join(root, STORE), 'utf8')) : {};
+for (const p of PLACES) {
+  const now = current[p.name];
+  const then = stored[p.name];
+  if (!now) continue;
+  if (!then) { problems.push(`${STORE} holds no copy of the ${p.name} text: run --write and read the diff`); continue; }
+  const left = [...then];
+  for (const b of now) {
+    const i = left.indexOf(b);
+    if (i >= 0) left.splice(i, 1);
+    else problems.push(`${p.file} (${p.name}): a block not in ${STORE}, added or changed: "${b}"`);
+  }
+  for (const b of left) problems.push(`${p.file} (${p.name}): a block of ${STORE} is gone or changed: "${b}"`);
 }
 for (const [f, s] of [[HEAVY, scope[HEAVY]], [LITE, scope[LITE]], ['docs/DESIGN.md', read('docs/DESIGN.md')]]) {
   if (s && !flat(s).includes('`comment-formats.md` 2.2')) problems.push(`${f} no longer points to \`comment-formats.md\` 2.2`);
@@ -216,7 +250,7 @@ for (const [f, re] of lists) {
   for (const v of got) if (!known.includes(v)) problems.push(`${f}: Source value "${v}" is not in this check: mark it stated or not in LITE_SOURCES`);
   for (const v of known) if (!got.includes(v)) problems.push(`${f}: Source value "${v}" is gone from its list`);
 }
-const stated = scope[LITE] && bullet(scope[LITE], 'Stated');
+const stated = (current['lite verdict'] || []).find((b) => b.startsWith('- **Stated**'));
 if (stated) for (const v of LITE_SOURCES.not) if (!stated.includes(`\`${v}\``)) problems.push(`${LITE}: the Stated term no longer names \`${v}\` as not stated`);
 
 // 5. Verdict lines in the guarded places.
@@ -249,4 +283,4 @@ if (problems.length) {
   console.log(problems.join('\n'));
   process.exit(1);
 }
-console.log(`verdict check passed: ${ROWS.length} rows, ${TERMS.length} terms, ${SCENARIOS.length} scenarios, ${known.length} lite sources, ${sources.length + 1} files read`);
+console.log(`verdict check passed: ${ROWS.length} rows, ${PLACES.length} stored texts, ${SCENARIOS.length} scenarios, ${known.length} lite sources, ${sources.length + 1} files read`);

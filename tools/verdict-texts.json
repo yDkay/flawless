@@ -1,0 +1,55 @@
+{
+  "table": [
+    "### 2.2 Verdict words",
+    "Only a skill that writes a verdict line uses these. The audience's `verdict` option picks the words. Read the rows in order: the first that matches gives the verdict, and the rows below it no longer apply.",
+    "| # | Outcome | `review-gate` (dev) | `greenlight` (qa) | |---|---|---|---|",
+    "| 1 | Any Blocker or Serious defect | Fix before review | Return to author |",
+    "| 2 | Nothing could be tested: no item passed and no defect came from an item, whether or not a failure was seen but not confirmed | none, nothing could be tested | none, nothing could be tested |",
+    "| 3 | Most of the change not tested: more than half of the stated items untested, or more than half of all items untested | none, most of the change could not be tested | none, most of the change could not be tested |",
+    "| 4 | Only Minors; or at least one item passed and a failure was seen but not confirmed, a pass was not confirmed, or a stated item stayed untested | Ready for review with notes | Greenlight with notes |",
+    "| 5 | No defect, at least one item passed, and every stated item tested | Ready for review | Greenlight |",
+    "The terms, the same in every run:",
+    "- **An item** is what the run counts: a full run's numbered items of the audited list, variants included (`phase-3-audit.md` step 7, in heavy-test), lite-test's cases of `checklist.md` (`output.md` 1, in lite-test). Each run says there what it leaves out of the count.",
+    "- **Untested** is an item that ends ⬜, and an item seen failing whose re-check could not run (each run says how it marks that). Untested is never failed: it alone never gives row 1.",
+    "- **Passed** is an item that passed, a pass not confirmed and an item that failed once and passed on its re-run included.",
+    "- **A failure seen but not confirmed** is an item seen failing whose re-check could not run, or one that failed once and passed on its re-run. **A pass not confirmed** is an item seen passing whose re-check could not run: it counts as tested, and it keeps the verdict off the plain pass word. Each run says how it marks them.",
+    "- **A pass word needs a pass.** Rows 4 and 5 need at least one item that passed, or a confirmed Minor that came from an item, which shows the behavior working apart from that flaw. With neither, failures not confirmed and Minors found outside the items are row 2, and its clause lists them.",
+    "- **A stated item** is one whose behavior the ticket, the PR, a commit or doc, or a test plan states. Each run says how its items show that.",
+    "- **A defect** is one the run counts: a full run's confirmed claim sheets, lite-test's filed defects by their suggested labels. A defect two items share counts once.",
+    "- Exactly half is not more than half. With no stated item, row 3 counts all items only.",
+    "- Row 3 is no verdict, never a pass: Minors and failures not confirmed do not lift it, and the clause counts them. A re-test round's verdict follows its own list (its `retest.md`), not this table.",
+    "And around the words:",
+    "- A merged PR has no review left to be ready for: `review-gate` then uses the `greenlight` words, and the run line says the PR is already merged.",
+    "- Questions and pre-existing findings never change the verdict. The verdict's clause counts them (\"1 question for you to confirm\"), so the reader can choose to hold the branch for a question.",
+    "- State the count behind the verdict in one clause (\"2 minors only\", \"1 serious confirmed\"), name each stated item left untested under row 4, and name what blocked the testing under rows 2 and 3."
+  ],
+  "heavy step 7": [
+    "## 7. The verdict table, and the rulings",
+    "The verdict comes from the one ordered table every run shares, `comment-formats.md` 2.2: read its rows in order, and the first that matches gives the words of your `verdict` option. This step says only what that table's terms are in a full run:",
+    "- **Items.** The numbered items of the audited list, variants included, each by the mark it ends the audit with, wherever its line sits (an item the audit moved to \"Pre-existing, not this branch\" counts by its mark). X lines, sweep cases and audit-born sightings are not items.",
+    "- **Untested.** An item that ends ⬜, and a ❌ that keeps `not re-checked` (step 0, for a stack that is down). A ✅ that keeps `not re-checked`, and a `flaky` item, count as tested.",
+    "- **Passed.** An item that ends ✅, with `not re-checked` or without, and a `flaky` item.",
+    "- **Stated.** An item whose `Source:` is the ticket, the PR, or a commit or doc, or that carries a plan tag.",
+    "- **A defect.** A confirmed claim sheet, at the sheet's severity, never the run's and never a first impression. A sheet two items share is one defect, counted once. With a what-matters page, a Minor sheet whose `Page:` line ends `hold` is not counted: the table is read as if that sheet were not there, and the Verdict line's bullets say how many were held back (\"3 minors held back by the page\"). A sheet that ends `mark`, or reads `disagrees`, counts like any other.",
+    "- **A failure seen but not confirmed.** A ❌ that keeps `not re-checked`, or a `flaky` item other than a sweep case's or a pre-existing entry's. Where a rule of this file makes the verdict at least \"with notes\", it means row 4 of that table or a row above it.",
+    "- **A pass not confirmed.** A ✅ that keeps `not re-checked`.",
+    "- **From an item.** A defect whose sheet rests on a numbered item; one from an X line or the sweep is not.",
+    "- Questions, pre-existing findings, `reach: no screen` findings, and audit-born sightings left unchecked never flip the verdict.",
+    "A `dev` run on a merged PR has no review left to be ready for: the orchestrator's step 0 (`references/step-0.md`) already set `verdict=greenlight` for it, and when your `PR:` line says `merged` while the option still reads `review-gate`, use the `greenlight` words anyway."
+  ],
+  "heavy step 0, not re-checked": [
+    "When your dispatch says `STACK: down`, or `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step would make cannot happen. Each such item keeps the run's mark with the line `not re-checked: <that reason>`, enters no write-up, counts as still untestable in the Audit line, is named under Blocked, and keeps the verdict off the plain pass word, so no run-seen result reads as a confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is untested and such a ✅ is tested, a pass not confirmed. The rest of the audit goes on. When the stack is up but the run folder has no `pw` wrapper, write it with `bash \"<skill dir>/scripts/make-pw.sh\" \"<run folder>\"` before the first re-run."
+  ],
+  "lite verdict": [
+    "- **A suggested verdict.** Lite runs no audit, so each defect carries a suggested label with one reason line (2.1, and section 3 here), and the verdict built from those labels is a suggestion too: its line reads `**Verdict (suggested):**`. Its words are the `verdict` option's, picked by the one ordered table every run shares (`comment-formats.md` 2.2, first match wins). Its terms in lite:",
+    "- **Items** are the cases of `checklist.md`. `x<k>` items are not cases.",
+    "- **Untested** is a case that ends ⬜, a ❌ whose re-run could not run included, as `SKILL.md` step 5 leaves it.",
+    "- **Stated** is every case except one whose `Source:` line is `added: <reason>` (a page's added case included) or `written from the diff`: a plan's case, a criterion's, and a case written from what the ticket, the PR, a commit or a doc describes, in plain prose too. A case that is not stated still counts among all cases.",
+    "- **A defect** is a filed one, by its suggested label.",
+    "- **Passed** is a case that ends ✅, a case under \"Failed once, passed on re-run\" included.",
+    "- **A failure seen but not confirmed** is a case under \"Failed once, passed on re-run\", or a ❌ whose re-run could not run.",
+    "- **A pass not confirmed**: none in lite, which re-runs only failures.",
+    "- **From an item** is a defect filed from a case; one filed from an `x<k>` item is not.",
+    "On a merged PR, `review-gate` uses the `greenlight` words. Questions, pre-existing findings, `Changed:` lines, and a failure kept off the comments as `REACHABLE: no` never move the verdict. The clause after the words counts, in this order: the filed defects by label (\"1 serious and 1 minor filed\", or \"no defect filed\"), the cases (\"6 of 9 cases passed\"), then each ⬜ stated case (\"case 4 blocked: the export email, with no mail on this stack, see Not covered\"), then, only when above zero, the questions (\"1 question for you\"). Under `none, nothing could be tested`, the clause names why (\"the stack stayed down\", or \"every failure is already on the base\"). Under `none, most of the change could not be tested`, in place of one entry per blocked case, the clause gives how many of the stated cases and how many of all the cases are ⬜, and each cause (\"2 of 3 stated cases and 2 of 5 cases blocked: the export service never answered, see Not covered\"); its other parts stay as they are, in their order (`no defect filed` word for word when none was). When the reader changes a label before pasting, the same table gives the new verdict."
+  ]
+}

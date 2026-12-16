@@ -36,8 +36,13 @@ Blocked or Not covered means the report's.
     in plain prose too. A case that is not stated still counts among
     all cases.
   - **A defect** is a filed one, by its suggested label.
+  - **Passed** is a case that ends ✅, a case under "Failed once,
+    passed on re-run" included.
   - **A failure seen but not confirmed** is a case under "Failed once,
     passed on re-run", or a ❌ whose re-run could not run.
+  - **A pass not confirmed**: none in lite, which re-runs only failures.
+  - **From an item** is a defect filed from a case; one filed from an
+    `x<k>` item is not.
 
   On a merged PR, `review-gate` uses the `greenlight` words. Questions,
   pre-existing findings, `Changed:` lines, and a failure kept off the
