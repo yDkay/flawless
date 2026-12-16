@@ -4,7 +4,7 @@ The full text behind the [README](../README.md#safety)'s safety summary. [PRIVAC
 
 In short:
 
-- **Only your local app.** Browsers and scripts go to `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name. The config loader refuses any other address, and a guard stops a page from moving to another host.
+- **Only your local app.** Browsers and scripts go to `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name. The config loader refuses any other address, and a guard stops a page that heads to another host, directly or through a redirect, before its request is sent.
 - **Nothing is posted or pushed.** Comments, ticket drafts, bugfix prompts and videos are files and paste blocks, and you send them. A run never edits or commits to your repo.
 - **Your records stay on your machine.** What the skills read goes to the model, as in any Claude Code session, and nothing else leaves: no telemetry.
 - **Test users only.** The skills sign in only as your seeded test users, through your app's own local sign-in, and keep passwords and your own tokens out of chat and records. The test users' saved sign-in states and the traces hold their session cookies, so treat `~/qa` as sensitive and never attach a trace to a ticket ([PRIVACY.md](PRIVACY.md#data-handling)).
@@ -29,7 +29,7 @@ In short:
 | What | Where it goes |
 |---|---|
 | The session's content: the diff, the ticket, the pull request, your app's pages and screenshots, command output and SQL results | Anthropic, as in any Claude Code session. |
-| Browsers and clip scripts | Your local app only. Requests the page itself makes (a font, your app's own calls to outside services) go out as they do when you click through it. |
+| Browsers and clip scripts | Your local app only. A page that heads to another host, directly, through a redirect or in a new tab, is stopped before its request is sent. The browser may still open a connection to that host first (over https, a TLS hello that names it), with no request on it. Requests the page itself makes (a font, an image, a frame, your app's own calls to outside services) go out as they do when you click through it. |
 | A card run's report | The session that offered the card, in the desktop app on your machine. |
 | `git fetch` | Your git remote, to read the base branch and the branch's pushed head. |
 | `gh` or `glab` | Your code host's API: the pull request, its comments, reviews and CI checks, issues (one, a search, or the recent bug ones), the signed-in user's name. |

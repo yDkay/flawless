@@ -7,7 +7,7 @@
 // loader it needs, so a plugin update never changes it in the middle of a fix:
 //
 //   <home>/tickets/<TICKET>/repros/replay        the command: one shell line that runs .replay/replay.mjs
-//   <home>/tickets/<TICKET>/repros/.replay/      replay.mjs, clip-runner.mjs, qa-config.mjs, installed.json
+//   <home>/tickets/<TICKET>/repros/.replay/      replay.mjs, clip-runner.mjs, qa-config.mjs, local-guard.cjs, installed.json
 //
 // Run the ticket folder's copy from inside the checkout under test, like every runner command:
 //
@@ -38,7 +38,7 @@ const RUNNER = path.join(HERE, 'clip-runner.mjs');
 const LOADER = path.join(HERE, 'qa-config.mjs');
 const KIT_DIR = '.replay';
 const REPROS = 'repros';
-const KIT_FILES = ['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs'];
+const KIT_FILES = ['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs', 'local-guard.cjs'];
 // The copy in a ticket folder sits in <ticket>/repros/.replay/; a skill's copy sits in <skill>/scripts/.
 const TICKET_DIR = path.basename(HERE) === KIT_DIR && path.basename(path.dirname(HERE)) === REPROS ? path.dirname(path.dirname(HERE)) : null;
 

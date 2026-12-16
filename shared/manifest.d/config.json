@@ -1,4 +1,5 @@
 {
-  "_comment": "The project config loader, one copy in every Flawless skill.",
-  "scripts/qa-config.mjs": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test"]
+  "_comment": "The project config loader, one copy in every Flawless skill, with the off-machine guard it imports (local-guard.cjs, which tools/sync.mjs checks sits beside every copy of the loader).",
+  "scripts/qa-config.mjs": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test"],
+  "scripts/local-guard.cjs": ["heavy-test", "lite-test", "setup", "bug-video", "pass-video", "pass-report", "bug-report", "bugfix-prompt", "test"]
 }

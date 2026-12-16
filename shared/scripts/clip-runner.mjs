@@ -656,9 +656,9 @@ async function record(scriptArg, { demo = false, outDir: outOverride = null, rep
       });
     }
 
-    // Never leave this machine: a goto to another host is refused before it happens, a page navigation
-    // that heads off this machine is stopped and noted by the loader's guard (keepLocal: a redirect's later
-    // hops are only noted), and every step ends with a look at both.
+    // Never leave this machine: a goto to another host is refused before it happens, a page that heads
+    // off this machine (each redirect hop included) is stopped before its request is sent and noted by the
+    // loader's guard (keepLocal), and every step ends with a look at both.
     const allowed = (u) => isLocalHttp(u) || /^(about|data|blob|chrome-error):/i.test(u) || (demo && u.startsWith(baseURL));
     const { state: away } = await keepLocal(context, baseURL);
     const assertAllowed = (u) => {

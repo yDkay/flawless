@@ -34,6 +34,8 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSyn
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+// The browser-wide stop that keeps a page on this machine, shared with the Playwright CLI's run browsers.
+import localGuard from './local-guard.cjs';
 
 const QA_HOME = path.resolve(expandHome(process.env.QA_HOME || '~/qa'));
 const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--dry-run] | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run] | --selftest';
@@ -855,11 +857,14 @@ function guardContext(context, baseURL, state) {
   return proxy;
 }
 
-// Keeps a browser context on this machine. A page navigation that heads off it is refused when the
-// request can be stopped, and always noted (a redirect's later hops never reach a route handler); a
-// request helper call to another host is refused. Returns the guarded context and the state that holds
-// the first host refused (state.violation) and a promise that settles when one is (state.away).
+// Keeps a browser context on this machine. A page's main-frame document headed off it is stopped before
+// its request is sent, each redirect hop included, by local-guard.cjs's browser-wide stop (a browser that
+// cannot take it is refused: this throws); the context's route aborts such a navigation too, as a
+// backstop, and every one is noted. A request helper call to another host is refused. Returns the
+// guarded context and the state that holds the first host refused (state.violation) and a promise that
+// settles when one is (state.away).
 async function keepLocal(context, baseURL) {
+  await localGuard.guardDocuments(context.browser());
   const state = { violation: null };
   state.away = new Promise((done) => { state.signal = done; });
   const offMachine = (req) => {

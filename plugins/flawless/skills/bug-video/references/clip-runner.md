@@ -244,11 +244,12 @@ It writes:
 tickets/<TICKET>/repros/
   replay                                       the command: one shell line that runs .replay/replay.mjs
   .replay/
-    replay.mjs, clip-runner.mjs, qa-config.mjs exact copies of the skill's scripts
+    replay.mjs, clip-runner.mjs, qa-config.mjs, local-guard.cjs
+                                               exact copies of the skill's scripts
     installed.json                             when, from which folder, and the plugin version
 ```
 
-It copies the three scripts from the folder it runs from, so a skill that installs the replay carries all three side by side in its `scripts/`. It refuses any folder but `<QA home>/<project>/tickets/<TICKET>` (exit 64), and creates that folder and its `repros/` when they are missing. Run again, it replaces the copies with the skill's current ones. It prints `INSTALLED: <ticket folder>/repros/replay` and a `USE:` line, exit 0, or `RESULT: NOT RUN` (exit 3) when one of the three scripts is not beside it.
+It copies the four scripts from the folder it runs from, so a skill that installs the replay carries all four side by side in its `scripts/`. It refuses any folder but `<QA home>/<project>/tickets/<TICKET>` (exit 64), and creates that folder and its `repros/` when they are missing. Run again, it replaces the copies with the skill's current ones. It prints `INSTALLED: <ticket folder>/repros/replay` and a `USE:` line, exit 0, or `RESULT: NOT RUN` (exit 3) when one of the four scripts is not beside it.
 
 Run the command from inside the checkout under test:
 
@@ -317,7 +318,7 @@ A session kept only in session storage is not in the storage state, so the clip 
 
 ## This machine only
 
-The app URL must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in `.localhost`, or the runner stops with `NOT RUN`. A `page.goto` to another host is refused before it happens. A page navigation that heads off this machine is stopped and ends the run as a `SCRIPT ERROR`. The request helper (`request`, `page.request`, `context.request`) refuses other hosts. The page's own background requests to other hosts (third-party assets, an upload, a hosted API, analytics) are not stopped; a write among them (a fetch, an XHR, a beacon, a form post in a frame) or a live connection to another host is named after the run in a `NOTE:` line.
+The app URL must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in `.localhost`, or the runner stops with `NOT RUN`. A `page.goto` to another host is refused before it happens. A page that heads off this machine, directly, through a redirect or in a popup, is stopped before its request is sent, and ends the run as a `SCRIPT ERROR`. The request helper (`request`, `page.request`, `context.request`) refuses other hosts. The page's own background requests to other hosts (third-party assets and frames, an upload, a hosted API, analytics) are not stopped; a write among them (a fetch, an XHR, a beacon, a form post in a frame) or a live connection to another host is named after the run in a `NOTE:` line.
 
 ## What the viewer sees
 

@@ -5,9 +5,9 @@
 // themselves run through the Playwright CLI and the run folder's `pw`).
 // Localhost only: it refuses a base URL on any other host, and it keeps the
 // browser on this machine the way the loader's own sign-in does: a page
-// navigation to another host is aborted (a redirect's later hops are only
-// noted), and a context.request or page.request call to another host is
-// refused. offMachine() returns the first host it stopped, or null; check
+// that heads to another host, directly or through a redirect, is stopped
+// before its request is sent, and a context.request or page.request call
+// to another host is refused. offMachine() returns the first host it stopped, or null; check
 // it before trusting what a page showed.
 //
 // From a script in a scratch folder, with the current directory inside the

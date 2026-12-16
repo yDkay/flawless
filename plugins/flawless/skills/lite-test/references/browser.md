@@ -41,9 +41,10 @@ saves, deleted when the run ends); and `.playwright/cli.config.json`, which give
 this folder the config's `browser.contextOptions` and its page helpers
 (`browser.helpers`, as init scripts, so every page a browser opens gets
 them), and the off-machine guard (`.playwright/local-guard.cjs`): a
-navigation to a host that is not this machine fails with
-`net::ERR_BLOCKED_BY_CLIENT`, and a redirect that lands on one is
-replaced with a page titled "Blocked: left this machine". The `.playwright/` folder also makes the run folder the CLI's own
+page that heads to a host that is not this machine, directly or through
+a redirect, is stopped before its request is sent, and the navigation
+fails with `net::ERR_BLOCKED_BY_CLIENT`; a page found on such a host
+anyway is replaced with a page titled "Blocked: left this machine". The `.playwright/` folder also makes the run folder the CLI's own
 workspace, so a browser name reaches only the browsers opened from this
 folder. It prints `pw: <the CLI's first help line>`, which must start
 with `playwright-cli`; exit 1 means the CLI is missing or too old (step

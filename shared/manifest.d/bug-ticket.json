@@ -9,6 +9,7 @@
   "references/what-matters.md": ["bug-ticket"],
   "references/clip-runner.md": ["bug-ticket"],
   "scripts/qa-config.mjs": ["bug-ticket"],
+  "scripts/local-guard.cjs": ["bug-ticket"],
   "scripts/writing-check.py": ["bug-ticket"],
   "scripts/base-ref.sh": ["bug-ticket"],
   "scripts/what-matters.mjs": ["bug-ticket"],

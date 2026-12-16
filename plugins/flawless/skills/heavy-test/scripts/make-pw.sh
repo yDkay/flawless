@@ -19,9 +19,11 @@
 # an init script, the same two things the loader's own sign-in and smoke
 # check use. So a browser needs no helper step of its own. Every page also
 # gets the off-machine guard (`local-guard.cjs` next to this script, copied
-# to `.playwright/` as an init page): a navigation to a host that is not
-# this machine fails with net::ERR_BLOCKED_BY_CLIENT, and a redirect that
-# lands on one is replaced with a "Blocked" page, the loader's own rule.
+# to `.playwright/` as an init page), the loader's own stop: a page that
+# heads to a host that is not this machine, directly or through a
+# redirect, is stopped before its request is sent, and the navigation
+# fails with net::ERR_BLOCKED_BY_CLIENT; a page found on such a host
+# anyway is replaced with a "Blocked" page.
 #
 # Prints the first line of `pw --help`; a first line that does not start
 # with `playwright-cli` means the CLI is missing or too old. Exit 0 when the

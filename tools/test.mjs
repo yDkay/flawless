@@ -54,6 +54,8 @@ const SELF_TESTS = [
 const BROWSER_SELF_TESTS = [
   { file: 'shared/scripts/clip-runner.mjs', flag: '--selftest', args: ['--selftest', '--replay', '--out=<out>'] },
   { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest'] },
+  // The off-machine guard, the loader's and the CLI's, against a loopback stand-in for another host.
+  { file: 'shared/scripts/local-guard.cjs', flag: '--self-test', args: ['--self-test'] },
 ];
 
 // Files that name a self-test flag and have no self-test of their own.
