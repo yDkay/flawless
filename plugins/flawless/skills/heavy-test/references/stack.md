@@ -185,7 +185,10 @@ there is one, as When it fails would.
    `alerts.log`. Then the ground check, and carry on. Exit 0 with
    `REPAIRED after <n> s: ...`: nothing was started, so there is no stop
    command; it is one of the run's repairs (Who repairs), with its line
-   in `alerts.log`. Then the ground check, and carry on.
+   in `alerts.log`. Then the ground check, and carry on. Exit 0 with
+   `UP after <n> s: started by another run`: another session started
+   it, so this run records no stop command. Then the ground check, and
+   carry on.
 3. Exit 2 (`NOT UP` or `EXITED`), exit 4 (`PARTLY UP`, or `NOT STARTED`
    when a piece the command does not start is down; a `PARTLY UP` that
    names an `app.repairs` entry is a repair that did not help, not tried

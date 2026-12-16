@@ -1029,9 +1029,45 @@ async function cmdHealth(cfg, root) {
 // Never a second repair in one call. Only a home or env config's repair: a repo config's runs only on the
 // user's yes (references/stack.md, Who repairs), so start names it and runs nothing. A repair without
 // checks is the runs' to match by its symptom, never start's.
+//
+// One start at a time per project: a start that finds another start's lock (the project lock helper,
+// <home>/.start.lock) starts nothing and runs nothing; it waits for that start, checking health every 5 s
+// for the same app.restart.timeoutMs a start of its own would have. The holder releases the lock once it has
+// printed its result, never later: the app it started keeps running without it.
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
   if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
+  const home = path.join(QA_HOME, typeof cfg.project === 'string' ? cfg.project : 'unknown');
+  mkdirSync(home, { recursive: true });
+  const lock = path.join(home, '.start.lock');
+  const owner = { pid: process.pid, host: os.hostname(), started: new Date().toISOString(), token: randomBytes(8).toString('hex'), child: null };
+  let held;
+  try { held = await takeLock(lock, owner, 0); } catch (e) { console.log(`NOT UP: cannot take the lock ${lock}: ${firstLine(e)}; nothing started`); return 2; }
+  if (!held) return awaitOtherStart(cfg, root, lock);
+  try {
+    return await startHeld(cfg, root, logFile, source);
+  } finally {
+    dropLock(lock, owner.token);
+  }
+}
+
+// Another start holds the lock: watch the health checks until they pass or the budget is up.
+async function awaitOtherStart(cfg, root, lock) {
+  const rs = cfg.app.restart;
+  const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
+  const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
+  const since = Date.now();
+  for (let first = true; ; first = false) {
+    const now = await healthResults(cfg, root);
+    const secs = Math.round((Date.now() - since) / 1000);
+    if (now.every((r) => r.ok)) { console.log(first ? 'UP already: nothing started' : `UP after ${secs} s: started by another run; nothing started`); return 0; }
+    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return 2; }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+
+async function startHeld(cfg, root, logFile, source) {
+  const rs = cfg.app.restart;
   const before = await healthResults(cfg, root);
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
   if (before.every((r) => r.ok)) { console.log('UP already: nothing started'); return 0; }
@@ -1723,11 +1759,14 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
   g(startCo, 'commit', '-q', '--allow-empty', '-m', 'selftest');
   const upA = path.join(tmp, 'start-up-a');
   const upB = path.join(tmp, 'start-up-b');
+  const startPort = path.join(tmp, 'start-port'); // race: a second copy of the app finds the port taken
+  const startRuns = path.join(tmp, 'start-runs');
   const modes = {
     off: false,
     on: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000 },
     dies: { command: 'echo broke; exit 7', timeoutMs: 20000 },
     slow: { command: 'exec sleep 60', timeoutMs: 2000 },
+    race: { command: `echo run >> ${sh(startRuns)}; if mkdir ${sh(startPort)} 2>/dev/null; then sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60; else echo 'EADDRINUSE'; exit 1; fi`, timeoutMs: 20000 },
     some: { command: `sleep 1; touch ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'] },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
@@ -1785,6 +1824,27 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
   run('check accepts app.repairs checks', ['check'], { ...repairAs('fixes'), has: ['valid:'] });
   run('check refuses an app.repairs checks name that is no health check', ['check'], { ...repairAs('badchecks'), code: 1, has: ['app.repairs[0].checks: "nope" is not the name of an app.healthChecks entry'] });
   rmSync(upA, { force: true });
+  {
+    for (const f of [upA, upB, startRuns]) rmSync(f, { force: true });
+    rmSync(startPort, { recursive: true, force: true });
+    const one = () => {
+      const c = spawn(process.execPath, [self, 'start', '--log', startLog], { cwd: startCo, env: { ...base, QA_HOME: qaHome, QA_SELFTEST_START: 'race' } });
+      let o = '';
+      c.stdout.on('data', (d) => { o += d; });
+      c.stderr.on('data', (d) => { o += d; });
+      return new Promise((ok) => c.on('close', (code) => ok({ code, o: o.trim() })));
+    };
+    const first = one();
+    await new Promise((r) => setTimeout(r, 300));
+    const [a, b] = await Promise.all([first, one()]);
+    const runs = existsSync(startRuns) ? readFileSync(startRuns, 'utf8').trim().split('\n').length : 0;
+    const ok = a.code === 0 && b.code === 0 && runs === 1 && /UP after \d+ s; stop it/.test(a.o) && /UP after \d+ s: started by another run/.test(b.o);
+    if (ok) console.log('ok two starts at once start the app once, and both see it up');
+    else { good = false; console.log(`FAIL two starts at once start the app once, and both see it up: exits ${a.code}, ${b.code}; command ran ${runs} times; ${a.o} | ${b.o}`); }
+    stopGroup(a.o);
+    for (const f of [upA, upB]) rmSync(f, { force: true });
+    rmSync(startPort, { recursive: true, force: true });
+  }
   run('start reports a command that exits non-zero', ['start', '--log', startLog], { ...as('dies'), code: 2, has: ['EXITED 7', 'broke'] });
   stopGroup(run('start reports an app not up in time, left running', ['start', '--log', startLog], { ...as('slow'), code: 2, has: ['NOT UP after', 'kill -TERM -'] }));
   run('start leaves a piece its command does not start to the user', ['start', '--log', startLog], { ...as('some'), code: 4, has: ['NOT STARTED: a down'] });

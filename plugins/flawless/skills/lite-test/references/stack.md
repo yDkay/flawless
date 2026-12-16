@@ -115,7 +115,9 @@ after all, it starts nothing, and with a home config it applies the
 there is one. Exit 0: the smoke, then carry
 on; the final message's On your behalf line names the start and the
 stop command it printed, or, for `REPAIRED after <n> s: ...`, the
-repair, which counts as that entry's one run (Repairs). Exit 2 or 4 (`PARTLY UP`, or `NOT STARTED`
+repair, which counts as that entry's one run (Repairs); for `UP after
+<n> s: started by another run`, nothing, since another session started
+it and holds its stop command. Exit 2 or 4 (`PARTLY UP`, or `NOT STARTED`
 when a piece the command does not start is down): the stop or the pause any other
 failure gets, quoting what `start` printed and its log's last lines. At
 most one start a run, as with a repair.
