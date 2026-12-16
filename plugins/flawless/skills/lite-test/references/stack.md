@@ -347,7 +347,11 @@ schema are ⬜ with `migration <name> fails when applied`. Exit 2: the
 environment (the database, a lock, a timeout); try once more before the
 first case, then the cases that need it are ⬜ with the loader's line.
 Exit 3 or 4 (no `app.migrate`, or writes not allowed): the cases that
-need it are ⬜ with `migration <name> not applied`. A migration that
+need it are ⬜ with `migration <name> not applied`. With the base
+uncertain (`SKILL.md` step 0 item 4), it does not run, since the base
+may be older than migrations the branch merged in from its base: the
+cases that need one are ⬜ with
+`migration <name> not applied: base uncertain`. A migration that
 drops or renames a column or a table, changes a type, adds NOT NULL,
 or tightens a constraint breaks other branches on a shared database
 until this one merges: name it on the On your behalf line. A seed is

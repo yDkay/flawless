@@ -40,8 +40,11 @@ for the config's tracker and code host kinds.
    out has no branch to attribute to: say so in one line and stop before
    the state file.
 2. **The base sha.** The base ref from item 1 (`base-ref.sh` fetched
-   the base once), then the merge base, with the merged-PR fallback
-   (hosts.md, The base sha). A fetch that fails is not a stop, and
+   the base once), then `base-sha.mjs` on it (hosts.md, The base sha),
+   with `--first` for a merged PR, and its exit as hosts.md reads it.
+   With the base uncertain (exit 3), the `BASE:` line ends in
+   `(base uncertain)`, the migrations item below does not run, and the
+   start message says so in one line. A fetch that fails is not a stop, and
    neither is a local base: one line, the refs as they stand, and the
    step 1 dispatch's `BASE:` line reads
    `BASE: <base> at merge base <base sha> (fetch failed, base may be stale)`

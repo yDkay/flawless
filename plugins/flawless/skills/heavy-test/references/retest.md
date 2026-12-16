@@ -352,10 +352,10 @@ never asked mid-round.
   `base-ref.sh` with that base, and the step-0 message says so in place
   of hosts.md's one line. Each line it printed on stderr goes on the
   step-0 message. `<base sha>`
-  is the merge base of that ref and `<head sha>` (hosts.md, The base
-  sha, with `<head sha>` in place of `HEAD`, the merged-PR fallback
-  included). Every diff and every attribution in this file reads it,
-  never the tip of the base ref.
+  is what `base-sha.mjs` prints for that ref with `--head <head sha>`
+  (hosts.md, The base sha, its exits included: with the base uncertain,
+  no `<loader> migrate` runs this round). Every diff and every
+  attribution in this file reads it, never the tip of the base ref.
 - **Item 3, the audience and the options.** The PR's state `merged` with
   the `dev` preset sets `verdict=greenlight` for this round too.
 - **Item 4, connections.** With `retestRecord=tracker-thread` and the

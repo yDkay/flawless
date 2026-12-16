@@ -71,11 +71,11 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   `<remote>/<branch>` stops, asking the user to check out the branch the
   developer pushed. Every read below uses that sha, never the ref again,
   so a push while the code check is out cannot change what it reads.
-- **The base sha**, once the head is fixed:
-  `git merge-base <base ref> <head sha>`; when that prints `<head sha>`
-  itself (the branch is already inside the base), step 0 item 4's
-  merged-PR fallback. Every read below uses it, never the tip of
-  `<base ref>`.
+- **The base sha**, once the head is fixed: step 0 item 4's
+  `base-sha.mjs` with `--head <head sha>`, read as item 4 reads its
+  exit (with the base uncertain, R3 applies no migration and each
+  dispatch's base sha says `base uncertain`). Every read below uses it,
+  never the tip of `<base ref>`.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved
@@ -210,8 +210,8 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   `git log --no-merges --format='%h %aI %an %s' <anchor>..<head sha> ^<base sha>`
   (a merge from the base adds nothing). Its size:
   `bash "<skill>/scripts/diff-size.sh" --commits <anchor> <base sha> <head sha>`.
-  With the merged-PR fallback of R0's base sha, base commits merged into
-  the branch after its fork may count in; say so in one line. In
+  With R0's base uncertain, base commits merged into the branch after
+  its fork may count in; say so in one line. In
   `local-head` with a dirty tree, the uncommitted edits
   are part of what is served: name them, and the scope subagent reads
   them too (`git diff HEAD`).

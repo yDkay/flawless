@@ -38,7 +38,9 @@ The base sha), read as the code-read rule below says, never the tip of
 merged. `<sha>` is the recorded sha: your dispatch's `HEAD:` sha,
 or the sha step 1 moves it to (a subset re-run, a pull). `<baseURL>` is
 the config's `app.baseURL`. `<helper>` is
-`node "<skill dir>/scripts/attribute.mjs"`, the attribution helper. The
+`node "<skill dir>/scripts/attribute.mjs"`, the attribution helper, with
+`--base-uncertain` added when your dispatch's `BASE:` line ends in
+`(base uncertain)` (`references/hosts.md`, The base sha). The
 options are your dispatch's `OPTIONS:` line, and the data rule its
 `DATA WRITES:` field; a rule that differs by option says so, and you
 branch on the option, never on the audience word.
@@ -602,7 +604,8 @@ Then weigh each item's line:
   `REPEAT ON FAIL`, step 4, the bar, a sheet) only when either holds:
   - its `CODE:` field names a file:line the helper places in a hunk this
     branch changed (`<helper> --base <base sha> --head <sha> <file:line>`
-    reads `introduced`): it is on the branch's changed path;
+    reads `introduced`, on its `RESULT:` line or, with the base
+    uncertain, on the cause's own line): it is on the branch's changed path;
   - its `Expected ... got ...` reads as a Blocker on the scale of
     `references/comment-formats.md` 2.1 (data loss, a security or
     permissions hole, money handled wrong, or a broken core flow).
@@ -666,11 +669,21 @@ file. It decides:
    cause is in a file the branch removed, its line read on the base;
    `needs judgment (whitespace that may carry meaning)`: the only change
    on the cause line is spacing the helper could not prove to be
-   formatting (inside quoted text, a template or a pattern, or in
+   formatting (inside quoted text, a template or a pattern, spacing that
+   joins or splits an operator, trailing spaces in Markdown, or in
    markup, styles or SQL), and its line names the base line:
    `introduced` when the spacing changes what the line does (a value, a
    selector, a pattern), `exposed` or `pre-existing` when it is only
-   formatting; in each case the subagent reads both sides and decides among the three,
+   formatting; `needs judgment (no line diff)`: the cause's file changed
+   but git shows no line of it (it reads it as binary), so compare
+   `git show <base sha>:<file>` with the file at `<sha>` around the
+   cause; `needs judgment (base uncertain)`, first among the reasons
+   whenever the helper ran with `--base-uncertain`: `<base sha>` may be
+   older than the true base, so the cause's own line (`introduced`,
+   `unchanged`) is what git shows against it and a hunk may be base work
+   the branch merged in; read where the line came from as
+   `references/hosts.md` (The base sha) says before calling it the
+   branch's. In each case the subagent reads both sides and decides among the three,
    saying why. A failure it can tie to no cause line is `undecided`.
 3. **Reach.** From the step log: how the reproduction got to the state
    the defect needs. `screen (<the screens a user goes through>)`;
@@ -691,7 +704,10 @@ It returns
 
 **The agreement check**, yours, mechanical: `introduced` needs a HELPER
 of `introduced` or `needs judgment`; `exposed` and `pre-existing` need
-`unchanged since base` or `needs judgment`. A return that breaks it is
+`unchanged since base` or `needs judgment`. With a HELPER of
+`needs judgment (base uncertain, ...)`, an `introduced` or an `exposed`
+also needs its EVIDENCE to name the branch's own commit that wrote the
+hunk it blames. A return that breaks it is
 re-dispatched once with the mismatch named; when it breaks it again,
 the attribution is `undecided`, with
 `attribution undecided: the helper reads <X>, the attribution reads <Y>`.
@@ -768,7 +784,7 @@ names a `failed:` migration, that is a finding of its own, outside the
 four legs: no screen, no blind re-run, no helper. It is reproduced by
 the loader's `FAILED` line (the apply stops there, so a deploy would
 too) and attributed when the file is one the branch adds since the
-merge base (`git diff --name-only --diff-filter=A <base sha> HEAD`);
+merge base (`git diff --no-renames --name-only --diff-filter=A <base sha> HEAD`);
 read the file and name the line that throws and why. Grounded as code
 intent (a migration exists to apply). It is a defect on its own claim
 sheet, Blocker when it would stop the deploy, with `reach: deploy` and
@@ -931,7 +947,8 @@ session's own words. The dispatch carries:
   `<run folder>/agents/audit-reviewer-<sheet>-scratch/claimed.md` before
   the dispatch, and name that path in their place, with the words
   `read only after your observation is written`;
-- the repo path, the base branch with `<base sha>`, the branch and
+- the repo path, the base branch with `<base sha>` (and the words
+  `base uncertain` when the `BASE:` line ends in them), the branch and
   `<sha>` with the code-read rule's sentence, clean or dirty;
 - the served-code marker pair or `none`;
 - the ticket id and the PR id when there is one;

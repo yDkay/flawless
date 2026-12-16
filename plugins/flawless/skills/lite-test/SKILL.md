@@ -384,15 +384,24 @@ file is never re-attached.
    output, generated files, or binaries), on the checklist message and
    the Run on line. With the base branch itself checked out, there is
    nothing to blame: say so in one line and stop.
-4. **The base sha**, `git merge-base <remote>/<base> HEAD`: the commit
-   the diff is measured from and the base code every blame reads
-   (`git show <base sha>:<file>`), never the tip of `<remote>/<base>`,
-   which holds the branch's own code once the PR is merged. When the
-   merge base is `HEAD` itself (the branch is already inside the base,
-   merged with a merge commit), take the first parent of the PR's first
-   commit (`tracker.md` says how to read it) when that commit is in the
-   local clone; with no PR or no such commit, stop with one line:
-   nothing on this checkout differs from the base.
+4. **The base sha**,
+   `node "<skill>/scripts/base-sha.mjs" <remote>/<base>`, with
+   `--first <the PR's first commit>` for a merged PR (`tracker.md` says
+   how to read it): the commit the diff is measured from and the base
+   code every blame reads (`git show <base sha>:<file>`), never the tip
+   of `<remote>/<base>`, which holds the branch's own code once the PR
+   is merged. It prints `git merge-base <remote>/<base> HEAD` while the
+   branch is not merged, and once it is, the base the PR had when it
+   merged, from git alone. Exit 0: the base sha; its stderr line, for a
+   merged branch, goes on the checklist message. Exit 3, **base
+   uncertain** (the branch merged its base in, then landed by a
+   fast-forward): the printed sha is a guess that may be older than the
+   true base; its line goes on the checklist message, item 8's
+   migrations do not run (the cases that need one are ⬜
+   with `migration <name> not applied: base uncertain`), and every
+   browser dispatch says `base uncertain` beside the base sha, so its
+   attribution helper takes `--base-uncertain`. Exit 4 or 2: stop with
+   its line, since nothing on this checkout can be compared.
    **The base check**, only when no PR was read (the base came from
    `git.base` or the remote's default). Read the branch each subject of
    `git log --merges --format=%s <base sha>..HEAD` names
@@ -436,7 +445,8 @@ file is never re-attached.
    Then the branch's own new migrations, before the sign-in check reads
    a column one of them adds: `<cfg> migrate <base sha>` as `stack.md`
    (Migrations) says, with the Bash tool's timeout at 600000, never a
-   question. Then `<cfg> health` with the timeout at 120000, then
+   question, and never with the base uncertain (item 4). Then
+   `<cfg> health` with the timeout at 120000, then
    `<cfg> smoke` in the foreground with the timeout `stack.md` (Is it
    up) gives (370000 with the default ready timeout).
    - Health exit 0 and smoke exit 0: up, unless the smoke's line ends
@@ -627,7 +637,7 @@ than assume it. With a focus, only the files it reaches; the rest of the
 diff is named under Not covered.
 
 **Migrations and seeds.** The branch's added files
-(`git diff --name-only --diff-filter=A <base sha> HEAD`) show the
+(`git diff --no-renames --name-only --diff-filter=A <base sha> HEAD`) show the
 migrations and seeds it adds. A case that needs a migration the stack
 does not apply on its own and step 0 item 8 did not apply is ⬜ as
 `stack.md` (Migrations) says. A seed is never run: the cases that need
@@ -784,7 +794,8 @@ turn that sends `c1`, in this order:
 **The step 3 fields**, which every later browser dispatch carries too,
 with its own label: `<skill>`; the checklist path and the chain's case
 numbers in order; the repo root, the branch, the sha, `<remote>`, the
-base and the base sha, the served-code check command, the ticket id;
+base and the base sha (with `base uncertain` when step 0 item 4 says
+so), the served-code check command, the ticket id;
 the config and notes paths from `where`; `data.belowUiWrites`
 (`<cfg> get data.belowUiWrites`, sent as `read-only` when the database
 is not on this machine and `<cfg> get data.sharedDatabase` is not true,

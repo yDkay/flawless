@@ -961,7 +961,9 @@ the diff and file reads stay in the subagent): an `attribution` dispatch
   `-r<j>` added when that path already exists (a subset re-run);
 - the attribution helper's command,
   `node "<skill dir>/scripts/attribute.mjs" --repo <repo root> --base <base sha> --head <sha>`
-  (`--worktree` in place of `--head <sha>` after a dirty start).
+  (`--worktree` in place of `--head <sha>` after a dirty start, and
+  `--base-uncertain` added when your dispatch's `BASE:` line ends in
+  `(base uncertain)`).
 
 It returns only `ATTRIBUTION: branch-caused or pre-existing`,
 `HELPER: <the helper's RESULT line>`, and
@@ -977,7 +979,9 @@ refused-write fallback of SKILL.md's Subagent returns. It decides by:
   `introduced` means the line is in a hunk this branch changed:
   `branch-caused`, with no further judgment. `unchanged since base` or
   `needs judgment` (moved code, lines deleted right at the cause, a
-  file the branch deleted, or spacing that may carry meaning):
+  file the branch deleted, spacing that may carry meaning, a file with
+  no line diff, or a base that is uncertain, where a hunk may be base
+  work the branch merged in):
   does the same failure happen without
   the change? For moved code the helper names an edited copy's base
   line: when the failure comes from what the edit changed (an argument,

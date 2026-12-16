@@ -84,7 +84,8 @@ An answer resting on none of these is `unknown`, never `yes`.
    ```
 
    (with `--worktree` in place of `--head <sha>` when your dispatch says
-   the run started dirty). The helper ends with a `RESULT:` line.
+   the run started dirty, and with `--base-uncertain` added when it says
+   `base uncertain`). The helper ends with a `RESULT:` line.
    `introduced` means the line is in a hunk this branch changed.
    `unchanged since base` means the line was already on the base. Then
    the finding is `exposed` only when the base has no path to it and
@@ -96,10 +97,12 @@ An answer resting on none of these is `unknown`, never `yes`.
    names, elsewhere (`moved code`; the edit itself is the branch's), the
    branch deleted lines right at the cause (`lines deleted at the
    cause`, a removed guard), the branch deleted the file (`file
-   deleted by the branch`), or the only change is spacing the helper
+   deleted by the branch`), the only change is spacing the helper
    could not prove to be formatting (`whitespace that may carry
-   meaning`, inside quoted text, a pattern, markup or styles): read
-   both sides and decide. `error` (exit 3) means a cause
+   meaning`, inside quoted text, a pattern, markup or styles), the file
+   changed but git shows no line of it (`no line diff`), or the base sha
+   may be older than the true base, so a hunk may be base work the branch
+   merged in (`base uncertain`): read both sides and decide. `error` (exit 3) means a cause
    line was not found at the sha (its own line reads
    `not found at head`): check the file:line and run the helper again;
    when no line can be found, the Attribution answer is `unknown`.
