@@ -56,8 +56,8 @@ command.
   the same hosts. It deletes a file that is not an image, so an error
   page is never read.
   Each line it prints: `saved <file> ...` is read; `ask <host>: <link>`
-  (another host, or a redirect to one; the link without a query value
-  that can be a token), `refused (...)` and `not read (...)` each get one line
+  (another host, or a redirect to one; the link with only the query
+  keys that identify it), `refused (...)` and `not read (...)` each get one line
   under Not covered, with the link or its host. On a `not read (HTTP
   error, a signed link ...)`, read the PR once more for a fresh link.
   Never read a token yourself or put one in a command. A bare
