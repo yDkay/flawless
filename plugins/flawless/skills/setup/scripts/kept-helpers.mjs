@@ -286,14 +286,17 @@ function pwCall(run, args, timeout) {
 // The run-code script that runs the checks of `members` on the ready page, with every helper in
 // `decls` declared.
 export function checkScript(decls, members, app) {
-  const r = { url: `${app.baseURL}${app.ready.path || '/'}`, waitFor: app.ready.waitFor || null, goneText: app.ready.goneText || null, timeoutMs: app.ready.timeoutMs || 60000 };
+  const r = { url: `${app.baseURL}${app.ready.path || '/'}`, waitFor: app.ready.waitFor || null, goneText: app.ready.goneText || null, timeoutMs: app.ready.timeoutMs || 60000, allowStatus: Array.isArray(app.ready.allowStatus) ? app.ready.allowStatus : [] };
   const lines = [
     'async page => {',
     `const __khR = ${JSON.stringify(r)};`,
     'const __khReady = async () => {',
     '  const t0 = Date.now();',
     '  const left = () => Math.max(1000, __khR.timeoutMs - (Date.now() - t0));',
-    "  await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs });",
+    "  const res = await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs });",
+    // An error page is no ready page: its helpers are not checked, rather than failed.
+    "  const status = res ? res.status() : null;",
+    "  if (status !== null && status >= 400 && !__khR.allowStatus.includes(status)) throw new Error('the ready page answered ' + status + ' at ' + page.url());",
     "  if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
     "  if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
     '};',
@@ -1429,18 +1432,18 @@ async function selfTest() {
     // A fake Playwright CLI: it runs a run-code file in node with a page whose answers the test sets.
     const run = path.join(tmp, 'run');
     fs.mkdirSync(run);
-    const fakePw = (counts) => {
-      write(path.join(run, 'pw'), `#!/usr/bin/env node
+    const fakePw = (counts, status = null, dir = run) => {
+      write(path.join(dir, 'pw'), `#!/usr/bin/env node
 const fs = require('fs'); const vm = require('vm');
 const a = process.argv.slice(2); const i = a.indexOf('--filename');
-fs.appendFileSync(${JSON.stringify(path.join(run, 'pw.calls'))}, a.filter((x) => !x.startsWith('-s=')).join(' ') + '\\n');
+fs.appendFileSync(${JSON.stringify(path.join(dir, 'pw.calls'))}, a.filter((x) => !x.startsWith('-s=')).join(' ') + '\\n');
 if (i < 0) process.exit(0);
 if (fs.readFileSync(a[i + 1], 'utf8').includes('window.alert(')) process.exit(0);
 let url = 'http://localhost:3000/';
 const counts = ${JSON.stringify(counts)};
 const page = {
   url: () => url,
-  goto: async (u) => { url = u; },
+  goto: async (u) => { url = u; return ${status === null ? 'undefined' : `{ status: () => ${status} }`}; },
   title: async () => 'Team Expenses',
   count: async (what) => (what in counts ? counts[what] : null),
   never: () => new Promise(() => {}),
@@ -1451,7 +1454,7 @@ const page = {
 const fn = vm.runInNewContext('(' + fs.readFileSync(a[i + 1], 'utf8') + ')', {});
 fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v)); });
 `);
-      fs.chmodSync(path.join(run, 'pw'), 0o755);
+      fs.chmodSync(path.join(dir, 'pw'), 0o755);
     };
     fakePw({ team: 4 });
     const app = { baseURL: 'http://localhost:3000', user: 'owner', ready: { path: '/', waitFor: 'text=Signed in', goneText: null, timeoutMs: 5000 }, ids: ['owner'] };
@@ -1472,6 +1475,20 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('check: helpers.log has one line per helper', fs.readFileSync(path.join(run, 'helpers.log'), 'utf8').trim().split('\n').length, 7);
     expect('check: a second check changes nothing', check(run, opts), ['kept helpers: already checked for this run (pageTitle, teamCount in lib/)']);
     expect('check: the browser was closed', fs.readFileSync(path.join(run, 'pw.calls'), 'utf8').trim().split('\n').pop(), 'close');
+    {
+      // A ready page that answers an error page: its helpers are not checked, and none is failed.
+      const errRun = path.join(tmp, 'run-500');
+      fs.mkdirSync(errRun);
+      fakePw({ team: 4 }, 500, errRun);
+      const el = check(errRun, opts);
+      expect('check: on a ready page that answers 500, a helper is not checked', el.find((l) => /teamCount/.test(l)), /^not checked teamCount: the ready page did not load: the ready page answered 500 at /);
+      expect('check: on a ready page that answers 500, no helper is off', el.some((l) => /^OFF (pageTitle|teamCount|homeCount)/.test(l)), false);
+      const allowRun = path.join(tmp, 'run-404-allowed');
+      fs.mkdirSync(allowRun);
+      fakePw({ team: 4 }, 404, allowRun);
+      const al = check(allowRun, { ...opts, app: { ...app, ready: { ...app.ready, allowStatus: [404] } } });
+      expect('check: a ready page that answers a status in ready.allowStatus is checked', al.find((l) => l.startsWith('ok pageTitle')), 'ok pageTitle: Team Expenses');
+    }
 
     // The run adds helpers to lib/ and a snippet, as step 1's builder does.
     write(path.join(run, 'lib', 'rowCount.js'), "// rowCount(page): the team rows. Touches: any page.\nconst rowCount = async (page) => page.count('team');\n");

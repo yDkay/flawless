@@ -76,8 +76,8 @@ says what failed:
 |---|---|---|
 | 0 | the app answers, the sign-in holds, the page is ready, the probe passed | the stack is up: use it as it is |
 | 1 | no browser could start (Playwright or its browser build missing) | not a stack repair: `HOLD (Chromium build missing)` with the step `<loader> where` makes plain (run /flawless:setup again, or `node <playwright>/cli.js install chromium` with the `playwright` folder it prints) |
-| 2 | the app does not answer, or the sign-in fails or does not hold | When it fails, below |
-| 3 | the page never became ready | When it fails, below |
+| 2 | the app does not answer, the sign-in fails or does not hold, or the ready page answers 401, 403 or 5xx | When it fails, below |
+| 3 | the page never became ready, or the ready page answers another 4xx (a wrong ready path, or a route the branch renamed) | When it fails, below |
 | 4 | the probe (a signed-in call) failed | When it fails, below |
 | 5 | no usable config (none for this checkout, more than one, or one `check` rejects) | not a stack repair: `HOLD (config unusable)`, with the step: run `/flawless:setup`, or fix what `<loader> check` prints |
 
@@ -120,9 +120,33 @@ it, Whose step). Then:
   browser) is done in place; a row whose fix is a choice (apply or skip,
   reset or keep) takes the default the row names, or else the one that
   keeps testing, and is never a HOLD. A migration the branch adds that
-  the database lacks is step 0's `<loader> migrate`, run once more now;
-  a column or a table the branch reads that a newer migration dropped is
-  A database newer than the branch, below.
+  the database lacks is step 0's `<loader> migrate`, run once more now,
+  unless the run's base is uncertain: then no migration is applied in
+  this run, and the items that need it are ⬜ as `references/hosts.md`
+  (The base sha) says. A column or a table the branch
+  reads that a newer migration dropped is A database newer than the
+  branch, below.
+- **A ready page that answers an error.** `health` passes and `smoke`
+  (or `smoke <user>`, below) failed with an `answered <status>` line
+  (`/home answered 403: ...`). This bullet applies only when every piece
+  of the app runs, the log `<notes>` names shows no error at boot (the
+  crash at boot, below, wins), and no Known failures row matches, whatever
+  its step. A 401 or 403 also needs the diff or a dirty file to touch
+  that route, its guards, roles, permissions or the sign-in; otherwise it
+  is Everything else (at step 0, a question naming a re-seed or the
+  user's entry in `users.list`). When it applies: no repair, no restart,
+  no HOLD, and who caused it is step 3's to find. Append the smoke's
+  line and the log lines `<notes>` names for that moment to `alerts.log`
+  and `blocked.md`, and send every later lead with `STACK: up (checked
+  at <time>; ready page: <status> for <user>)`, one `<status> for
+  <user>` per user, comma-separated (`lead-dispatch.md`). A migration
+  the branch adds that was not applied (the base is uncertain, or
+  `migrate` exited 1 to 4) and whose schema the log shows the page
+  failing on adds `: migration <name> not applied` after that user. A
+  later ground check whose smoke passes drops the default user from
+  `ready page:`. A re-test: `retest.md`, its ground check. The default
+  user is the ground check's; another user's comes from a lead's
+  `BLOCKED` line (`phase-2-run.md`, the codes).
 - **Everything else**, a step only the user's hands can take (start or
   restart a piece, install something). When nothing of the app runs
   (Starting the app, below, says what counts) and the config sets
@@ -272,7 +296,16 @@ ends:
   append the outage to `alerts.log`, add one line to the stage ledger,
   `sh "<skill dir>/scripts/stage-ledger.sh" "<run folder>" <n> stack-repair 0 <minutes> - 0 0 0 0`
   (`<minutes>`: from the first epoch in the flag to now), and start the
-  watch again. No matching repair, or one that did not help: write the
+  watch again. A smoke that fails only with an `answered <status>` line
+  that When it fails sends to its ready page bullet (its migration case
+  too) counts as green here: no repair, the flag moved aside, the lines
+  in `alerts.log` and `blocked.md`. During step 2, the lead's items that
+  need that page end ⬜, and its own smoke files the X line
+  (`phase-2-run.md`, the codes). During step 3, also write the line to
+  `stack-hold`: the lead returns `stack`, and you send it again at once,
+  with no HOLD, with the new `STACK:` and its `RESUME:`, so its step 0
+  adds the X line (`phase-3-audit.md`).
+  No matching repair, or one that did not help: write the
   reason to `<run folder>/stack-hold` and leave the watch off; the lead
   returns `STATUS: stack`, and the HOLD of When it fails follows then,
   since a HOLD set while a lead runs would let `stop-check` pass.

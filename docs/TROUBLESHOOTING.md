@@ -7,10 +7,20 @@ The [README](../README.md#troubleshooting) has the two problems a first run hits
 Smoke exits 1, or a clip or replay says `NOT RUN` and names Playwright or its browser. Run `/flawless:setup`, which offers the install, or run it yourself:
 
 ```bash
-( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || npm init -y >/dev/null; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1 && node node_modules/@playwright/test/cli.js install chromium )
+( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || printf '%s\n' '{"name":"flawless-runtime","version":"1.0.0","private":true}' > package.json; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1 && node node_modules/@playwright/test/cli.js install chromium )
 ```
 
 A "Playwright requires Node.js 20" line means the Node on Claude Code's PATH is too old.
+
+## Smoke says the ready page answered 404, and the page works
+
+Smoke and every run's sign-in fail a ready page that answers 400 or more, whatever the page shows. Some static servers send the app with a 404 for every route but the home page (a `404.html` fallback under `serve` or `http-server`, or a catch-all route that answers 404 and sends the app). Check what the page answers:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/dashboard
+```
+
+When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails. `check` refuses 401, 403 and any 5xx in the list: those mean the sign-in did not hold or the app failed, and no page that works answers them.
 
 ## The config fails `check`
 

@@ -40,8 +40,12 @@ browser.
 - `<cfg> smoke [user]` starts a headless browser, signs in, waits for the
   ready signal (`app.ready`), and runs the signed-in probe (`app.probe`)
   when the config has one. Exit 0 ok; 1 no browser could start
-  (Playwright or its browser missing); 2 the app does not answer or the
-  sign-in fails; 3 the page never gets ready; 4 the probe fails. It takes
+  (Playwright or its browser missing); 2 the app does not answer, the
+  sign-in fails, or the ready page answers 401, 403 or 5xx; 3 the page
+  never gets ready, or the ready page answers another 4xx (a wrong ready
+  path, or a route the branch renamed); 4 the probe fails. The ready
+  page's own answer counts whatever the page shows, unless
+  `app.ready.allowStatus` names it. It takes
   up to the ready timeout plus the sign-in and the probe, so run it in
   the foreground with the Bash tool's timeout at `app.ready.timeoutMs`
   (for `smoke <user>`, or `users.default` when no user is given, that
@@ -138,7 +142,30 @@ the branch is what breaks the app:
 A file the branch changed that fails is the run's result, not a stack
 problem: stop with "the app does not load on this branch", the file, and
 the error's first lines, for the user to file. Nothing found: the
-user's.
+user's, unless the next section applies.
+
+### A ready page that answers an error
+
+A smoke line (`<cfg> smoke`, or `<cfg> smoke <user>` after a user's
+sign-in failed) that says the ready page `answered <status>` while
+health passes is a defect candidate only when every piece of the app
+runs, the server log `notes.md` names shows no error at boot (that is
+Does the branch break the app), no Known failures row matches, whatever
+its step, and no repair, database or migration rule explains it. A 401
+or 403 also needs the diff or a dirty file to touch that route, its
+guards, roles, permissions or the sign-in: otherwise it is the user's,
+with a re-seed or that user's entry in `users.list` as the step.
+
+When it is one, the app is up and answered: no repair and no restart.
+At step 0 the run stops, since every browser of the default user opens
+that page; mid-run, that user's cases are ⬜ and the run goes on. Either
+way the message names it as a finding, not a stack problem: "the ready
+page answers <status> for <user> on this branch", the smoke's line, and
+the lines of the server log `notes.md` names for that moment (the
+smoke's line holds no failed requests then). Its attribution: for a
+file:line those lines name,
+`node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
+and its `RESULT:`; with none, `not attributed: the log names no code`.
 
 ## Served code: is it the run's branch
 

@@ -24,7 +24,7 @@
 // (under shared/scripts/, or a skill's own file the manifest does not generate) that holds --self-test or
 // --selftest and is in no list fails it, and so does a listed file that is gone or no longer holds its flag.
 import { spawnSync } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,8 @@ const SELF_TESTS = [
 const BROWSER_SELF_TESTS = [
   { file: 'shared/scripts/clip-runner.mjs', flag: '--selftest', args: ['--selftest', '--replay', '--out=<out>'] },
   { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest'] },
+  // smoke and lite-test's ready scripts against a test app on 127.0.0.1: an error ready page fails.
+  { file: 'tools/tests/smoke-status.mjs', flag: '--self-test', args: ['--self-test'] },
 ];
 
 // Files that name a self-test flag and have no self-test of their own.
@@ -97,6 +99,7 @@ const CHECKS = [
   { name: 'state-test', group: 'quick', nodeEnv: true, file: 'tools/tests/state.test.sh', lazy: () => scriptCommand('tools/tests/state.test.sh', []) },
   { name: 'refs', group: 'quick', ...node('tools/check-refs.mjs') },
   { name: 'verdicts', group: 'quick', ...node('tools/verdict-check.mjs') },
+  { name: 'runtime-install', group: 'quick', show: "the Playwright install command in setup's SKILL.md and docs/TROUBLESHOOTING.md, its manifest seed run offline", fn: runtimeInstall },
   { name: 'validate', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '--profile', 'directory', PLUGIN], show: `claude plugin validate --strict --profile directory ${PLUGIN}` },
   { name: 'validate-marketplace', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '.claude-plugin/marketplace.json'], show: 'claude plugin validate --strict .claude-plugin/marketplace.json' },
   // Every eval case loads, at no cost: a --case filter that matches no case makes the eval load every case
@@ -149,6 +152,51 @@ function selfTestList() {
       problems.push(`${file} holds a self-test flag and is in no list of tools/test.mjs: add it to SELF_TESTS or BROWSER_SELF_TESTS, or to MENTIONS_ONLY when it has no self-test of its own`);
     }
   }
+  return problems.length ? { status: 'fail', output: problems.join('\n') } : { status: 'pass' };
+}
+
+// The install command setup and the troubleshooting page print for ~/qa/.runtime. Both copies must be the
+// same line, keep the pinned package and the Chromium install, and seed a package.json only when there is
+// none: npm init refuses the folder name .runtime, and with no manifest npm installs into a parent folder's
+// package.json. The part before npm install runs here, under a scratch HOME, with npm offline.
+const INSTALL_FILES = [`${PLUGIN}/skills/setup/SKILL.md`, 'docs/TROUBLESHOOTING.md'];
+function runtimeInstall(ctx) {
+  const problems = [];
+  const lines = INSTALL_FILES.map((f) => {
+    const found = readFileSync(path.join(root, f), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l.includes('~/qa/.runtime') && l.includes('npm install'));
+    if (found.length !== 1) problems.push(`${f} holds ${found.length} install commands for ~/qa/.runtime, not 1`);
+    return found[0] || '';
+  });
+  if (problems.length) return { status: 'fail', output: problems.join('\n') };
+  if (lines[0] !== lines[1]) return { status: 'fail', output: `the install commands differ:\n  ${INSTALL_FILES[0]}: ${lines[0]}\n  ${INSTALL_FILES[1]}: ${lines[1]}` };
+  const cmd = lines[0];
+  if (/npm init/.test(cmd)) problems.push('the command runs npm init, which refuses the folder name .runtime');
+  if (!/ --save-exact @playwright\/test@\d+\.\d+\.\d+ /.test(cmd)) problems.push('the command does not install @playwright/test at an exact version with --save-exact');
+  if (!/node node_modules\/@playwright\/test\/cli\.js install chromium/.test(cmd)) problems.push('the command does not install Chromium with the package it installed');
+  const m = /^\( (.*) && npm install .* \)$/.exec(cmd);
+  if (!m) problems.push('the command is not one ( ... ) line with npm install after its seed');
+  if (problems.length) return { status: 'fail', output: `${problems.join('\n')}\n  ${cmd}` };
+  if (!onPath('npm')) return { status: 'skipped', why: 'npm not on the PATH' };
+  const seed = m[1];
+  const home = path.join(ctx.tmp, 'install-home');
+  const runtime = path.join(home, 'qa', '.runtime');
+  mkdirSync(home);
+  // A parent manifest, so a seed that left none would show as npm reading the parent's name.
+  writeFileSync(path.join(home, 'package.json'), '{"name":"a-parent-folder","version":"1.0.0"}\n');
+  const npmrc = path.join(ctx.tmp, 'install-npmrc');
+  writeFileSync(npmrc, '');
+  const env = { ...process.env, HOME: home, TMPDIR: ctx.tmpdir, npm_config_offline: 'true', npm_config_cache: path.join(ctx.tmp, 'install-npm-cache'), npm_config_userconfig: npmrc, npm_config_update_notifier: 'false' };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  const sh = (script, cwd) => spawnSync('/bin/sh', ['-c', script], { cwd, env, encoding: 'utf8', timeout: 60000 });
+  let r = sh(seed, home);
+  if (r.status !== 0) return { status: 'fail', output: `the seed exited ${r.status}: ${`${r.stdout}${r.stderr}`.trim()}\n  ${seed}` };
+  r = spawnSync('npm', ['pkg', 'get', 'name'], { cwd: runtime, env, encoding: 'utf8', timeout: 60000 });
+  if (r.status !== 0 || r.stdout.trim() !== '"flawless-runtime"') problems.push(`npm pkg get name in a new .runtime gave ${JSON.stringify(r.stdout.trim())}, exit ${r.status} (wanted "flawless-runtime"): ${r.stderr.trim()}`);
+  const kept = '{"name":"an-older-runtime","version":"1.0.0","dependencies":{"x":"1"}}\n';
+  writeFileSync(path.join(runtime, 'package.json'), kept);
+  r = sh(seed, home);
+  if (r.status !== 0) problems.push(`the seed exited ${r.status} on a .runtime that has a package.json`);
+  if (readFileSync(path.join(runtime, 'package.json'), 'utf8') !== kept) problems.push('the seed changed a package.json that was already there');
   return problems.length ? { status: 'fail', output: problems.join('\n') } : { status: 'pass' };
 }
 

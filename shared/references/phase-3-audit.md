@@ -202,6 +202,20 @@ the audit flips to ✅ is still not a pass the write-up may state. X
 lines the audit adds follow step 3's rule for audit-born sightings, not
 this paragraph.
 
+When your dispatch's `STACK:` says `ready page: <status> for <user>`
+(one entry per user), every item that needs that user keeps the run's
+mark with `not re-checked: ready page <status> for <user>` (or `not
+re-checked: migration <name> not applied`), as `STACK: down` below
+does: none is re-run into a page that cannot open. An entry
+that names no migration and has no `(seen by the ground check)` X line
+on the list (the page broke after step 2 had started) gets one now,
+added as an audit-born X line in that form, its `Expected` and `Log:`
+lines from the lines `alerts.log` holds for it; it takes its re-run
+whatever step 3's rule for sightings says. That X line is re-run as
+`<loader> smoke <user>` from the repo root, twice, never in a browser:
+the same `answered <status>` both times reproduces it, and step 4
+attributes it as any ❌, from the code its `Log:` line names.
+
 When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
@@ -974,7 +988,13 @@ before the first reviewer, and with `questions=gate` before the gate's
 dispatch; when neither goes out, it does not run. Give the Bash tool a
 timeout of the config's `app.ready.timeoutMs` plus 250000, at most
 600000 (`references/stack.md`, The ground check). Exit 0: browser mode.
-Exit 1, or an exit 2 whose line says the sign-in failed or did not
+An exit 2 or 3 whose line says the ready page `answered <status>`,
+when your dispatch's `STACK:` already names it (`ready page: <status>
+for <user>`): every reviewer and the gate run in `code only` mode, the
+Audit line names the smoke's line, and no stack flag is set. One your
+dispatch does not name goes to the stack flag as below; when the
+orchestrator moves the flag aside with no repair (`references/stack.md`,
+its ready page bullet), it stands as named. Exit 1, or an exit 2 whose line says the sign-in failed or did not
 hold: every reviewer and the gate run in `code only` mode, and the
 Audit line says so. Exit 3 or 4, or an exit 2 whose line says
 the app does not answer: the stack is sick. Append the smoke's line to

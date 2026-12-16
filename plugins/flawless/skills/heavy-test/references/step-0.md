@@ -193,7 +193,10 @@ here at the start. An unanswered question never holds a step (below).
   piece runs at all, and its error when it does), apply an in-place
   repair now, start the app when the config allows it (stack.md,
   Starting the app), and ask now for the rest, with the user's exact
-  steps.
+  steps, in the order stack.md's When it fails gives. A ready page that
+  answers an error is no question only when its ready page bullet
+  applies; a 401 or 403 the diff does not touch is a question naming a
+  re-seed or the user's entry in `users.list`.
 - The Playwright CLI, when item 7 found it missing.
 - Media: the videos and recordings item 9 found and any the user's
   message names: what the run can do with them (Media, below) and their

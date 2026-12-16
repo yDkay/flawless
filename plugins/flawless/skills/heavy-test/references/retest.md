@@ -1309,7 +1309,18 @@ user does, at a HOLD with their exact step.
    the smoke's output, pointing into code the delta changed) is a
    finding, not a repair. The HOLD says so with the lines, the items
    left are ⬜ with "stack was down" unless the user brings the stack
-   back, and the crash goes to step 3 as a new-defect candidate. When
+   back, and the crash goes to step 3 as a new-defect candidate. A
+   ready page that answers an error that stack.md's ready page bullet
+   (When it fails) takes, under its conditions, is no HOLD and no
+   repair. First match it against the filed defects (the bug comment's
+   and the audited list's): a filed one still open (the same user and
+   page, the same status or the same symptom) stays that defect: the
+   smoke's line is its re-test, NOT FIXED with that line, and the items
+   that need that user are ⬜ with `the ready page answers <status> for
+   <user> (defect <n>)`. Else it is a new-defect
+   candidate for step 3, as a crash is, with the smoke's line and the
+   log lines, and the items that need that user are ⬜ with that line.
+   Either way the round report's Blocked names it, and the round carries on. When
    the user says the stack is up, run the ground check again; still
    failing, ask once more with what it shows now; when they say to skip
    it, every item that needs the stack is ⬜ with "stack was down".
