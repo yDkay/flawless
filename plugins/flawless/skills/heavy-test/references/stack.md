@@ -76,8 +76,8 @@ says what failed:
 |---|---|---|
 | 0 | the app answers, the sign-in holds, the page is ready, the probe passed | the stack is up: use it as it is |
 | 1 | no browser could start (Playwright or its browser build missing) | not a stack repair: `HOLD (Chromium build missing)` with the step `<loader> where` makes plain (run /flawless:setup again, or `node <playwright>/cli.js install chromium` with the `playwright` folder it prints) |
-| 2 | the app does not answer, the sign-in fails or does not hold, or the ready page answers 401, 403 or 5xx | When it fails, below (an `answered <status>` line: its ready page paragraph first) |
-| 3 | the page never became ready, or the ready page answers another 4xx (a wrong ready path, or a route the branch renamed) | When it fails, below (an `answered <status>` line: its ready page paragraph first) |
+| 2 | the app does not answer, the sign-in fails or does not hold, or the ready page answers 401, 403 or 5xx | When it fails, below |
+| 3 | the page never became ready, or the ready page answers another 4xx (a wrong ready path, or a route the branch renamed) | When it fails, below |
 | 4 | the probe (a signed-in call) failed | When it fails, below |
 | 5 | no usable config (none for this checkout, more than one, or one `check` rejects) | not a stack repair: `HOLD (config unusable)`, with the step: run `/flawless:setup`, or fix what `<loader> check` prints |
 
@@ -102,28 +102,6 @@ then restart it; "start the app" is the step only when nothing of it
 runs. This holds at step 0 too, where the first message carries the
 step, so the user can fix the real cause before they walk away.
 
-**A ready page that answers an error, before any repair.** When `smoke`
-fails with an `answered <status>` line (`/ready answered 403: ...`,
-`answered 500 (after a redirect to /home)`) while `health` passes, the
-app is up and answered, and a restart cannot fix a page the branch
-broke. So before the two lists below, ask whether the branch is the
-cause. It points at the branch when the diff (or a dirty file) changes
-that route, its guards, roles, permissions or the sign-in, or when the
-log `<notes>` names for the app shows an error raised in code the diff
-changed at the time of the smoke. The smoke's line holds no failed
-requests in this case: read the log. When it points at the branch, it
-is a finding, not a stack problem: no repair, no restart, no HOLD, and
-nothing goes to `blocked.md`. Write the ground check's outcome as up,
-with the line (`STACK: up (checked at <time>; the ready page answers
-<status> on this branch: <the smoke's line>)`), append the smoke's line
-and the diff or log lines that point at the branch to `alerts.log`, and
-carry on: the run's browsers sign in as always, the items that open that
-page fail on it, and step 3 attributes them as any defect. In a re-test
-it goes to step 3 as a new-defect candidate (`retest.md`, the round's
-ground check). Nothing points at the branch: match it below as any
-other failure. A run holds no served checkout of the base, so this
-needs no base run: step 3's attribution reproduces it on the base.
-
 Then match what failed (the `FAIL` lines, the smoke's exit and its one
 line of output, the cause) against two lists, the config's `app.repairs` (each has a
 `symptom`) and the Known failures table of `<notes>` (Symptom, What fixes
@@ -142,9 +120,26 @@ it, Whose step). Then:
   browser) is done in place; a row whose fix is a choice (apply or skip,
   reset or keep) takes the default the row names, or else the one that
   keeps testing, and is never a HOLD. A migration the branch adds that
-  the database lacks is step 0's `<loader> migrate`, run once more now;
-  a column or a table the branch reads that a newer migration dropped is
-  A database newer than the branch, below.
+  the database lacks is step 0's `<loader> migrate`, run once more now,
+  unless the run's base is uncertain: then no migration is applied in
+  this run, and the items that need it are ⬜ as `references/hosts.md`
+  (The base sha) says. A column or a table the branch
+  reads that a newer migration dropped is A database newer than the
+  branch, below.
+- **A ready page that answers an error, which nothing above or the
+  crash at boot (below) explains.** `health` passes and `smoke` failed
+  with an `answered <status>` line (`/home answered 403: ...`). The crash
+  at boot wins when the log `<notes>` names shows an error at boot. Else
+  the app is up and answered: no repair, no restart, no HOLD, and who
+  caused it is not decided here, since step 3 attributes it. Append
+  `the ready page answers <status> for <user>: <the smoke's line>` to
+  `blocked.md`, with the log lines `<notes>` names for that moment, and
+  send every later lead with `STACK: up (checked at <time>; ready page:
+  <status> for <user>)` (`lead-dispatch.md`). The step 2 lead files it as
+  a defect candidate and leaves the items that need that user ⬜
+  (`phase-2-run.md`, Before step 2). A later ground check whose smoke
+  passes drops the `ready page:` part. A re-test: `retest.md`, its
+  ground check.
 - **Everything else**, a step only the user's hands can take (start or
   restart a piece, install something). When nothing of the app runs
   (Starting the app, below, says what counts) and the config sets
@@ -295,9 +290,10 @@ ends:
   `sh "<skill dir>/scripts/stage-ledger.sh" "<run folder>" <n> stack-repair 0 <minutes> - 0 0 0 0`
   (`<minutes>`: from the first epoch in the flag to now), and start the
   watch again. A smoke that fails only with an `answered <status>` line
-  the branch causes (When it fails, its ready page paragraph) counts as
-  green here: no repair, the flag moved aside, and the line goes to
-  `alerts.log`, so the lead's items fail on that page instead of waiting.
+  that When it fails sends to its ready page bullet counts as green
+  here: no repair, the flag moved aside, the line in `alerts.log` and
+  `blocked.md`, and the lead's items that need that page end ⬜ after
+  their one re-dispatch.
   No matching repair, or one that did not help: write the
   reason to `<run folder>/stack-hold` and leave the watch off; the lead
   returns `STATUS: stack`, and the HOLD of When it fails follows then,

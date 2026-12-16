@@ -127,15 +127,8 @@ most one start a run, as with a repair.
 ### Does the branch break the app
 
 Before a smoke failure (exit 2, 3, or 4) goes to the user, ask whether
-the branch is what breaks the app. For a line that says the ready page
-`answered <status>` while health passes, ask it before any repair: the
-app is up and answered, and no repair fixes a page the branch broke.
+the branch is what breaks the app:
 
-- A ready page that answered an error: the diff (or a dirty file)
-  changes that route, its guards, roles, permissions or the sign-in, or
-  the server log `notes.md` names shows an error raised in code the
-  branch changed. The smoke's line holds no failed requests then: read
-  the log.
 - Read the smoke's output: the failed requests and the error text it
   quotes. An error raised in a file the diff or the dirty files change,
   or a request to code the branch added, points at the branch.
@@ -148,10 +141,22 @@ app is up and answered, and no repair fixes a page the branch broke.
 
 A file the branch changed that fails is the run's result, not a stack
 problem: stop with "the app does not load on this branch", the file, and
-the error's first lines, for the user to file. A ready page the branch
-breaks stops the same way, with "the ready page answers <status> on this
-branch", the smoke's line, and the lines that point at the branch. Nothing found: the
-user's.
+the error's first lines, for the user to file. Nothing found: the
+user's, unless the next section applies.
+
+### A ready page that answers an error
+
+A smoke line that says the ready page `answered <status>` while health
+passes, that no repair, database or migration rule, and nothing in Does
+the branch break the app explains: the app is up and answered, so no
+repair and no restart. It is a defect candidate, and every browser's
+sign-in opens that page, so the run stops. The stop's message names it
+as a finding, not a stack problem: "the ready page answers <status> for
+<user> on this branch", the smoke's line, and the lines of the server
+log `notes.md` names for that moment (the smoke's line holds no failed
+requests then). Its attribution: for a file:line those lines name,
+`node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
+and its `RESULT:`; with none, `not attributed: the log names no code`.
 
 ## Served code: is it the run's branch
 

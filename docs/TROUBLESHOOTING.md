@@ -20,7 +20,7 @@ Smoke and every run's sign-in fail a ready page that answers 400 or more, whatev
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/dashboard
 ```
 
-When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails.
+When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails. `check` refuses 401, 403 and any 5xx in the list: those mean the sign-in did not hold or the app failed, and no page that works answers them.
 
 ## The config fails `check`
 

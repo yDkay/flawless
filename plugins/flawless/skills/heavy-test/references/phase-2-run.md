@@ -281,7 +281,9 @@ row). Its exit 1 is `CHROMIUM MISSING`; its exit 5 (no usable config) is
 ready (the config's `app.ready` signal) with no error banner; one that
 does not is a stack problem, never an item's ❌. `<loader> health` with
 a `FAIL` line is `STACK DOWN`; every check `ok` with the page failing
-is `ERROR <the banner or the failure, quoted>`. An `open` that fails
+is `ERROR <the banner or the failure, quoted>`. The ground check's X
+line (Before step 2) is the one item whose subject is the ready page:
+its action is `<loader> smoke <user>`, whose line is its evidence. An `open` that fails
 because the app does not answer has still started the browser: close
 it by name (`<pw> -s=<browser> close`) before returning `STACK DOWN`.
 Two users at once for a multi-party item are two browsers, each signed
@@ -611,7 +613,17 @@ orchestrator now, not after a subagent has read the diff: return
 `STATUS: stack` with the `FAIL` lines, and the orchestrator checks the
 stack by `references/stack.md`, repairs it in place or asks the user,
 and sends you again. When your dispatch already says `STACK: down`,
-every item is ⬜ with "stack was down" instead. Exit 5 (no usable
+every item is ⬜ with "stack was down" instead. When it says
+`ready page: <status> for <user>`, that user's sign-in cannot reach a
+ready page (`references/stack.md`, When it fails): send no item that
+needs that user, so no subagent opens it and no `ERROR` re-dispatch
+follows; each such item is ⬜ with `the ready page answers <status> for
+<user>`. File it once under "Found outside the checklist" as a defect
+candidate, an X line in step 6's form: `X<k>. Signed in as <user>, open
+the ready page <ready path>, then check the status it answers (<loader>
+smoke <user> prints it). (seen by the ground check) ❌`, its indented
+line `Expected below 400, got <status> (the smoke's line)`. Step 3
+attributes it as any X line. Exit 5 (no usable
 config) is `HOLD (config unusable)`, with the step: run `/flawless:setup`, or
 fix what `<loader> check` prints. Then the branch: the digest's title
 must name the branch that is checked out (`git branch --show-current`),

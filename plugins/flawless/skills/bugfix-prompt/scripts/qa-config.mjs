@@ -636,7 +636,7 @@ function checkReady(r, where, err) {
   if (!(r.waitFor === null || (typeof r.waitFor === 'string' && r.waitFor))) err(`${where}.waitFor: a selector, or null`);
   if (!(r.goneText === null || (typeof r.goneText === 'string' && r.goneText))) err(`${where}.goneText: a text, or null`);
   if (!(Number.isFinite(r.timeoutMs) && r.timeoutMs > 0)) err(`${where}.timeoutMs: a positive number of milliseconds`);
-  if (!(Array.isArray(r.allowStatus) && r.allowStatus.every((n) => Number.isInteger(n) && n >= 400 && n <= 599))) err(`${where}.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []`);
+  if (!(Array.isArray(r.allowStatus) && r.allowStatus.every((n) => Number.isInteger(n) && n >= 400 && n <= 499 && n !== 401 && n !== 403))) err(`${where}.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []`);
 }
 
 function hasFunction(v) {
@@ -1566,9 +1566,12 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     const ready = (r) => { const errs = []; checkReady({ path: '/', waitFor: null, goneText: null, timeoutMs: 1000, allowStatus: [], ...r }, 'app.ready', (m) => errs.push(m)); return errs.join('; '); };
     const said = (name, got, want) => { if (got === want) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${JSON.stringify(got)}`); } };
     said('check: ready.allowStatus [404] is valid', ready({ allowStatus: [404] }), '');
-    said('check: ready.allowStatus refuses a status below 400', ready({ allowStatus: [200] }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
-    said('check: ready.allowStatus refuses a word', ready({ allowStatus: ['404'] }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
-    said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the statuses from 400 to 599 the working ready page answers, or []');
+    said('check: ready.allowStatus refuses a status below 400', ready({ allowStatus: [200] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
+    said('check: ready.allowStatus refuses a word', ready({ allowStatus: ['404'] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
+    said('check: ready.allowStatus refuses 401 and 403, a sign-in that did not hold', [ready({ allowStatus: [401] }), ready({ allowStatus: [403] })].every((m) => m.startsWith('app.ready.allowStatus:')), true);
+    said('check: ready.allowStatus refuses a 5xx, the app failing', ready({ allowStatus: [500] }).startsWith('app.ready.allowStatus:'), true);
+    said('check: ready.allowStatus takes 410', ready({ allowStatus: [410] }), '');
+    said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
   }
   run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
   run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });

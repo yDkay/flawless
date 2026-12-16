@@ -203,6 +203,15 @@ the audit flips to ✅ is still not a pass the write-up may state. X
 lines the audit adds follow step 3's rule for audit-born sightings, not
 this paragraph.
 
+When your dispatch's `STACK:` says `ready page: <status> for <user>`,
+an item the run left ⬜ with `the ready page answers <status> for
+<user>` keeps that mark with `not re-checked: <that reason>`, as below.
+The ground check's X line (`seen by the ground check`) is re-run as
+`<loader> smoke <user>` from the repo root, twice, never in a browser:
+the same `answered <status>` both times reproduces it, and step 4
+attributes it as any ❌, from the code the server log lines in
+`blocked.md` name.
+
 When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
@@ -973,13 +982,13 @@ before the first reviewer, and with `questions=gate` before the gate's
 dispatch; when neither goes out, it does not run. Give the Bash tool a
 timeout of the config's `app.ready.timeoutMs` plus 250000, at most
 600000 (`references/stack.md`, The ground check). Exit 0: browser mode.
-An exit 2 or 3 whose line says the ready page `answered <status>`
-goes through `references/stack.md`'s When it fails, its ready page
-paragraph, first: when the branch causes it, every reviewer and the
-gate run in `code only` mode, the Audit line names the smoke's line as
-the branch's, and no stack flag is set; when nothing points at the
-branch, an `answered 401` or `403` is a sign-in that did not hold and
-any other is a sick stack, as below. Exit 1, or an exit 2 whose line says the sign-in failed or did not
+An exit 2 or 3 whose line says the ready page `answered <status>`,
+when your dispatch's `STACK:` already names it (`ready page: <status>
+for <user>`): every reviewer and the gate run in `code only` mode, the
+Audit line names the smoke's line, and no stack flag is set. One your
+dispatch does not name goes to the stack flag as below; when the
+orchestrator moves the flag aside with no repair (`references/stack.md`,
+its ready page bullet), it stands as named. Exit 1, or an exit 2 whose line says the sign-in failed or did not
 hold: every reviewer and the gate run in `code only` mode, and the
 Audit line says so. Exit 3 or 4, or an exit 2 whose line says
 the app does not answer: the stack is sick. Append the smoke's line to

@@ -458,16 +458,17 @@ file is never re-attached.
    - Smoke exit 2 (the app does not answer, the sign-in fails, or the
      ready page answers 401, 403 or 5xx), 3 (the page never gets ready, or
      the ready page answers another 4xx), or 4 (the signed-in probe
-     fails). A line that says the ready page `answered <status>` while
-     health passes: check first whether the branch breaks the app
-     (`stack.md`, Does the branch break the app), before any repair, and
-     stop as it says when it does. Otherwise, a symptom
-     that matches an `app.repairs` entry gets that repair, then the smoke
-     once more. Otherwise, check whether the branch breaks the app
-     (`stack.md`, Does the branch break the app), and stop as it says
-     when it does; when nothing is found, stop with the smoke's line and
-     the rest as for health exit 2. A missing column or table the branch
-     reads is no stop: `stack.md`, A database newer than the branch.
+     fails). In this order, the first that matches decides. A symptom
+     that matches an `app.repairs` entry gets that repair, then the
+     smoke once more. A missing column or table the branch reads is no
+     stop: `stack.md`, A database newer than the branch. A migration the
+     branch adds that the database lacks: `stack.md`, Migrations. A file
+     the branch changed that fails, or an error at boot: `stack.md`,
+     Does the branch break the app, and stop as it says. A line that
+     says the ready page `answered <status>` while health passes: stop as
+     `stack.md`, A ready page that answers an error, says, with the
+     candidate as a finding, not a stack problem. Else stop with the
+     smoke's line and the rest as for health exit 2.
    - A second failure after a repair: stop the same way.
    - Up, and `notes.md` says how to list the migrations the database
      has recorded: `stack.md`'s early check (A database newer than the
