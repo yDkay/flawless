@@ -167,8 +167,9 @@ stack, never a real person's.
 before `@` when the id is an email, lower case, every run of characters
 other than letters and digits turned into `-`, with no `-` at either
 end (`owner@example.test` is `owner`, `Viewer.Two@example.test` is
-`viewer-two`). When two users give the same slug, the later one in
-`users.list` adds its list position (`owner-3`). The browser is
+`viewer-two`). When an earlier user in `users.list` already has that
+name, the user adds its list position (`owner-3`), again until no
+earlier user has it. The browser is
 `qa-<TICKET>-<name>` in a run, `qa-<TICKET>-audit-<name>` in an audit,
 and `qa-<TICKET>-retest-<name>` in a re-test. Only when
 more than one group of subagents runs at the same time, group `<k>`

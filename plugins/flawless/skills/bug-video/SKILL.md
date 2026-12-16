@@ -445,7 +445,8 @@ Rules for the script:
 - **Exactly one `check()`, at the end**, as `references/clip-runner.md`'s
   Bug mode says: it asserts the expected behaviour with a short timeout,
   and only a failing `expect()` in it is REPRODUCED; any other error
-  there is a SCRIPT ERROR. A result that disappears (a toast, a
+  there is a SCRIPT ERROR, a locator that matched two elements or does
+  not parse and a failing `expect()` the check caught among them. A result that disappears (a toast, a
   snackbar) is checked on a lasting sign of the same behavior (the
   record, the list, a status line), named in `expected` and in the
   check's label.
@@ -709,7 +710,9 @@ On the result:
   speed may miss it.
 - **REPRODUCED**: the script still sees the defect. Tell the user, with
   the clip.
-- **SCRIPT ERROR** because the fix moved a control: change how the
+- **SCRIPT ERROR** because the fix moved a control, or because the
+  check's locator now matches more than one element
+  (`the locator did not resolve: strict mode violation`): change how the
   script finds it, never what the check demands, and say so. Section
   3's three attempts apply.
 

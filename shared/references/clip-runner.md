@@ -44,13 +44,14 @@ The run logs `[clip] ...` lines (each step, each check, the sign-ins by user id 
 
 ```
 RESULT: REPRODUCED | NOT REPRODUCED | VERIFIED | FAILED | SCRIPT ERROR | NOT RUN
-DETAIL: <the check's label and the first line of what it found, or the error>
+DETAIL: <the check's label, the first line of what it found and its Received or Error line, or the error>
 CHECK: passed · <label>                      (pass mode, one line per check that ran; the check that stopped the run prints CHECK: FAILED · <label>)
 VIDEO: <path>.mp4 (<seconds> s, <MB> MB)     (", a check failed: not for delivery" after a FAILED run, ", not for delivery" after a SCRIPT ERROR)
 VIDEO: none (the run stopped before recording started)
 LAYOUT: side | full
 GIF: <path>.gif                               (with --gif)
 TRACE: <path>.trace.zip
+RUNNER: verdict logic <n>                     (the version of the rules that make the verdict; see The replay command)
 ```
 
 `KEPT:` lines name what `--keep-previous` kept; they print only once the new clip's mp4 is made, since the earlier clip is not touched before then. `WARN:` names on-screen text with a dash. `NOTE:` names a bug clip under 20 seconds, a pass clip with chapters past about 2 minutes, a ready signal that did not show, or the hosts off this machine that the page sent writes to or held a live connection with (`NOTE: the page sent writes to hosts off this machine: <hosts>`, a live connection tagged `(live connection)`).
@@ -59,7 +60,7 @@ TRACE: <path>.trace.zip
 |---|---|---|
 | 0 | `REPRODUCED` or `NOT REPRODUCED` (bug mode), `VERIFIED` (pass mode) | Judge the result (the skill says how) |
 | 1 | `FAILED` (pass mode): a check did not hold | Read `out/<name>.failed.aria.txt` and `.failed.png` |
-| 2 | `SCRIPT ERROR`: a step or a wait failed, or the script broke a rule of the runner | Read `out/<name>.error.aria.txt` and `.error.png`, fix the script |
+| 2 | `SCRIPT ERROR`: a step or a wait failed, a check's locator did not resolve or a check caught a failing `expect()`, or the script broke a rule of the runner | Read `out/<name>.error.aria.txt` and `.error.png`, fix the script |
 | 3 | `NOT RUN`: something outside the script is missing (a valid config, Playwright, the browser, ffmpeg, the app, a sign-in), or the mp4 could not be made (the detail keeps the verdict and the clean recording's path) | Fix the environment or ask the user; the script is not the problem |
 | 64 | A usage error | Check the command |
 
@@ -137,7 +138,7 @@ export default {
 | `baseURL` | The app's URL |
 | `expect` | Playwright's `expect` |
 | `step(label, fn?)` | One visible action, listed as a step of the clip (numbered again from 1 under each chapter). Pauses before and after. Without `fn` it only shows the step, where the viewer looks and nothing is clicked |
-| `check(label, fn, { at }?)` | Asserts a claim with `expect()`. The label shows while the check runs, and in pass mode stays in the list with its tick. `at` is a locator for the place on the page the claim is about (`{ at: page.getByRole('list') }`): the clip draws a box there when the check is judged (What the viewer sees). Without it the box goes on what the check's last `expect()` looked at, when that is on the page. A callback that returns with no `expect()` finished inside it (an empty one, one whose every `expect` sits in a branch not taken, or one that does not `await` its `expect`) asserted nothing: a `SCRIPT ERROR`, never `VERIFIED` or `NOT REPRODUCED` |
+| `check(label, fn, { at }?)` | Asserts a claim with `expect()`. The label shows while the check runs, and in pass mode stays in the list with its tick. `at` is a locator for the place on the page the claim is about (`{ at: page.getByRole('list') }`): the clip draws a box there when the check is judged (What the viewer sees). Without it the box goes on what the check's last `expect()` looked at, when that is on the page. A callback that returns with no `expect()` finished inside it (an empty one, one whose every `expect` sits in a branch not taken, or one that does not `await` its `expect`) asserted nothing: a `SCRIPT ERROR`, never `VERIFIED` or `NOT REPRODUCED`. So is one that catches a failing `expect()` and goes on. Inside `expect(fn).toPass()`, the failed tries are retried and do not count: only the `toPass` itself does |
 | `chapter(title)` | Starts a part of the clip: a title card over the page, `<n> of <total>`, and the part's own steps in the list; step numbers restart under it |
 | `loginAs(user, start?)` | Switches to another test user listed in `users` (or `false` to sign out) and opens `start` (default: the script's `start`) |
 | `pause(ms)` | Holds the screen |
@@ -186,7 +187,7 @@ The rules:
 
 ### Bug mode
 
-Exactly one `check()`, at the end, asserting the **expected** behavior with `expect()` and a short timeout (2 to 5 s). When its `expect()` fails, the result is `REPRODUCED` and the verdict is red, `BUG REPRODUCED`, with Expected and Actual. When it passes, the result is `NOT REPRODUCED` and the verdict is green, Actual "as expected": what a re-run on the fixed branch should show. Give the check `at`, the place where the proof should be (the list a saved item should be in, the total that should change): a missing thing has no place of its own for the box. A second `check()`, no `check()`, or a `step()` after the check is a `SCRIPT ERROR`. So is any other error inside the check (a typo, a refused URL, an action that timed out): only a failing `expect()` is a verdict, so a broken script never counts as a reproduction. A defect that is "X shows when it should not" is checked as `await expect(x).not.toBeVisible()` or `toHaveCount(0)`. An `expect` inside a `step()` that fails is a `SCRIPT ERROR`, not a verdict: use `expect` in a step only for a wait or a precondition that must hold.
+Exactly one `check()`, at the end, asserting the **expected** behavior with `expect()` and a short timeout (2 to 5 s). When its `expect()` fails, the result is `REPRODUCED` and the verdict is red, `BUG REPRODUCED`, with Expected and Actual. When it passes, the result is `NOT REPRODUCED` and the verdict is green, Actual "as expected": what a re-run on the fixed branch should show. Give the check `at`, the place where the proof should be (the list a saved item should be in, the total that should change): a missing thing has no place of its own for the box. A second `check()`, no `check()`, or a `step()` after the check is a `SCRIPT ERROR`. So is any other error inside the check (a typo, a refused URL, an action that timed out): only an `expect()` that compared the page and failed is a verdict, so a broken script never counts as a reproduction. A locator that did not resolve compared nothing: one that matched two or more elements for a one-element matcher such as `toHaveText` or `toBeVisible` (a strict mode violation, common once a fix adds a second row), or a selector that does not parse. It is a `SCRIPT ERROR` whose `DETAIL` says `the locator did not resolve: <reason>`; make the locator find the one element the check is about. A matcher that cannot read the element it found (`toBeChecked` on a button, `toHaveValue` on a heading) compared nothing either: `the check could not run: <reason>`. An element that is not there at all is still a verdict, so a "should show" defect stays `REPRODUCED`. A check that catches a failing `expect()` and goes on hid it: a `SCRIPT ERROR` too, never `NOT REPRODUCED`. For something that may or may not show, read it with `isVisible()` or `count()`. A defect that is "X shows when it should not" is checked as `await expect(x).not.toBeVisible()` or `toHaveCount(0)`. An `expect` inside a `step()` that fails is a `SCRIPT ERROR`, not a verdict: use `expect` in a step only for a wait or a precondition that must hold.
 
 ### A replay script
 
@@ -204,7 +205,7 @@ A bugfix prompt's writer (`comment-formats.md` 6.3, in the skills that write bug
 
 ### Pass mode
 
-A pass clip needs at least one `check()`; with `chapters`, at least one in every chapter and one `chapter()` per listed chapter. A clip that misses one is a `SCRIPT ERROR`, so a clip never claims what it did not assert. A passed check gets a green tick in the list (in the full layout, the strip above the page turns green), and a green box where it looked, for `tickHold`. The first check whose `expect()` fails stops the run (any other error inside a check is a `SCRIPT ERROR`): `FAILED`, exit 1, a red `NOT AS EXPECTED` verdict with what the failed check got, and a red box where it looked. All passed: `VERIFIED` in green, with every check ticked. Never wait inside a step for what a check will assert: a missing claim must end FAILED, not SCRIPT ERROR. Wait for the page around it.
+A pass clip needs at least one `check()`; with `chapters`, at least one in every chapter and one `chapter()` per listed chapter. A clip that misses one is a `SCRIPT ERROR`, so a clip never claims what it did not assert. A passed check gets a green tick in the list (in the full layout, the strip above the page turns green), and a green box where it looked, for `tickHold`. The first check whose `expect()` fails stops the run (any other error inside a check is a `SCRIPT ERROR`, a locator that did not resolve and a failing `expect()` the check caught among them, as in Bug mode): `FAILED`, exit 1, a red `NOT AS EXPECTED` verdict with what the failed check got, and a red box where it looked. All passed: `VERIFIED` in green, with every check ticked. Never wait inside a step for what a check will assert: a missing claim must end FAILED, not SCRIPT ERROR. Wait for the page around it.
 
 ## Replay mode
 
@@ -218,9 +219,10 @@ What it prints:
 
 ```
 RESULT: REPRODUCED | NOT REPRODUCED | VERIFIED | FAILED | SCRIPT ERROR | NOT RUN
-DETAIL: <the check's label and the first line of what it found, or the error>
+DETAIL: <the check's label, the first line of what it found and its Received or Error line, or the error>
 CHECK: passed · <label>                      (pass mode, as in a clip)
 TIME: <seconds> s (a replay, no video)
+RUNNER: verdict logic <n>
 ```
 
 There is no `VIDEO`, `LAYOUT`, `GIF` or `TRACE` line. The exit codes are a clip's (What it prints): 0 for `REPRODUCED`, `NOT REPRODUCED` or `VERIFIED`, 1 `FAILED`, 2 `SCRIPT ERROR`, 3 `NOT RUN`. A replay never writes, renames or removes a clip's files. Where it stopped goes to `out/<name>.replay-error.png` and `.replay-error.aria.txt` (a `SCRIPT ERROR`) or `out/<name>.replay-failed.*` (a `FAILED` pass check).
@@ -244,10 +246,18 @@ tickets/<TICKET>/repros/
   replay                                       the command: one shell line that runs .replay/replay.mjs
   .replay/
     replay.mjs, clip-runner.mjs, qa-config.mjs exact copies of the skill's scripts
-    installed.json                             when, from which folder, and the plugin version
+    installed.json                             when, from which folder, the plugin version and the runner's verdict logic
 ```
 
 It copies the three scripts from the folder it runs from, so a skill that installs the replay carries all three side by side in its `scripts/`. It refuses any folder but `<QA home>/<project>/tickets/<TICKET>` (exit 64), and creates that folder and its `repros/` when they are missing. Run again, it replaces the copies with the skill's current ones. It prints `INSTALLED: <ticket folder>/repros/replay` and a `USE:` line, exit 0, or `RESULT: NOT RUN` (exit 3) when one of the three scripts is not beside it.
+
+The copies stay as they were installed until a new set of bugfix prompts installs them again, so a ticket folder can hold a runner whose verdicts are older than the skill's. The runner names its rules' version on its `RUNNER: verdict logic <n>` line (`node clip-runner.mjs --version` prints only that line). A re-test refreshes the copy before it replays:
+
+```bash
+node "<this skill's folder>/scripts/replay.mjs" refresh "<home>/tickets/<TICKET>"
+```
+
+It reads the version of the ticket folder's runner (1 for a runner from before the line) and installs again only when it is older than the skill's: `REFRESHED: <command> (verdict logic <old> to <new>)` after the copy step's lines. It writes only the three scripts, `installed.json` and the command, never a defect script or `groups.json`. A copy as new as the skill's prints `CURRENT: <command> (verdict logic <n>)`, and a ticket folder with no copy prints `NO KIT: ...` and is left alone, all exit 0. It refuses what the copy step refuses.
 
 Run the command from inside the checkout under test:
 

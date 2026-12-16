@@ -515,7 +515,9 @@ file), a new marker, a string the delta added when there is one. Run
 it once yourself.
 
 **The replays first**, now that the served-code check answers and
-before any browser opens: the set's replays, `"<ticket dir>/repros/replay" group <N>` for each
+before any browser opens: first refresh the ticket folder's replay
+command, `node "<skill>/scripts/replay.mjs" refresh "<ticket dir>"`, then
+the set's replays, `"<ticket dir>/repros/replay" group <N>` for each
 group that holds an open defect, from the repo root, as
 `comment-formats.md` 6.7 says (the `qa-wait.sh` it names is
 `<skill>/scripts/qa-wait.sh`). Its stack rule is R3's last bullet,

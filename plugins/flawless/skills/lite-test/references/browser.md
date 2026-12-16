@@ -30,6 +30,7 @@ node "<skill>/scripts/run-folder.mjs" "<run folder>"
 
 It reads the config through the loader and writes, in the run folder:
 `pw`, the wrapper; `signin.sh`, the sign-in line below as one script;
+`handles.tsv`, each seeded user's handle (`stack.md`, The seeded users);
 `ready.js` (and a `ready-u<i>.js` for each seeded user whose config
 entry has its own ready page), which open the ready page; `dbq`, only
 when the config sets `data.dbRead`, which runs one read-only query from
@@ -46,7 +47,7 @@ navigation to a host that is not this machine fails with
 replaced with a page titled "Blocked: left this machine". The `.playwright/` folder also makes the run folder the CLI's own
 workspace, so a browser name reaches only the browsers opened from this
 folder. It prints `pw: <the CLI's first help line>`, which must start
-with `playwright-cli`; exit 1 means the CLI is missing or too old (step
+with `playwright-cli`, and `handles: <handle> = <user id>, ...`; exit 1 means the CLI is missing or too old (step
 0 of `SKILL.md` checks this first), exit 3 that the checkout has no
 config.
 
@@ -85,13 +86,22 @@ signing in, in one Bash call, with the Bash tool's `timeout` at 600000:
 "<run folder>/signin.sh" lite-<TICKET>-c1-owner 'owner@example.test'
 ```
 
+With no sign-in (`login: null`) the one browser handle is `visitor`, and
+with a sign-in but no users listed it is `user` (`stack.md`, The seeded
+users): `"<run folder>/signin.sh" lite-<TICKET>-c1-visitor 'visitor'`.
+
 It signs in through the loader as that seeded user (a fresh storage
-state in `.auth/`), opens the browser (`--browser=chromium`, which the
+state in `.auth/`, its file name keyed to the user), opens the browser (`--browser=chromium`, which the
 CLI needs, or it looks for Google Chrome), loads the state, opens the
 user's ready page, and waits for the ready signal. Its last line is
 `{"url":"...","onReadyPath":true}`: the ready page, not a redirect to a
 sign-in page, is the login evidence, nothing else is. Exit 2 is a failed
-sign-in or a ready page that never loaded: run `<cfg> health` to tell a
+sign-in or a ready page that never loaded, or a refusal that names the
+browser: a user not in `users.list`, a browser name that is not
+`lite-<TICKET>-<label>-<handle>` for this user (take the handle from
+`handles.tsv`), or a browser
+already open as another user (close it, `<pw> -s=<browser> close`, then
+sign in again). Otherwise run `<cfg> health` to tell a
 down stack (`STACK DOWN`) from a sign-in problem (`stack.md`, Signing
 in). Exit 1 is a browser that cannot start (`CHROMIUM MISSING` when the
 message names a missing build); 142 a step that timed out; another exit
@@ -117,8 +127,11 @@ To go back to the user's ready page in a browser already open:
 
 A reply of "browser is not open" (a crash, a long gap) is not a failure:
 `"<run folder>/signin.sh" <browser> '<user id>' --reuse` reopens it with
-the state saved earlier (a page that then lands on a sign-in page gets
-the full sign-in, without `--reuse`), then the case's trace start line
+the state saved earlier for that same user (a page that then lands on a
+sign-in page gets the full sign-in, without `--reuse`). It refuses,
+with exit 2, a state saved for another user and one from a run folder
+of an older version, which names no user: sign in without `--reuse`,
+once. Then the case's trace start line
 again and the case from its first action, since its trace died with the
 browser.
 

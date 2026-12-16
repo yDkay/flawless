@@ -1511,7 +1511,10 @@ a fixed one.
   commit that names a defect the open list does not hold is an unmapped
   note.
 - **The replays, first.** Once the stack is proven to serve the head,
-  and before any browser re-check, run from the repo root
+  and before any browser re-check, refresh the ticket folder's replay
+  command, `node "<this skill's folder>/scripts/replay.mjs" refresh "<ticket folder>"`
+  (it installs the skill's runner again only when the folder's judges by
+  older rules, and never touches a script or `groups.json`), then run from the repo root
   `"<ticket folder>/repros/replay" group <N>` for each group of `groups.json`
   that holds an open defect, in group order, one at a time, each in one
   foreground Bash call,
