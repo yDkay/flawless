@@ -1310,8 +1310,8 @@ user does, at a HOLD with their exact step.
    finding, not a repair. The HOLD says so with the lines, the items
    left are ⬜ with "stack was down" unless the user brings the stack
    back, and the crash goes to step 3 as a new-defect candidate. A
-   ready page that answers an error that none of those rules explains
-   (stack.md's When it fails, its ready page bullet) is no HOLD and no
+   ready page that answers an error that stack.md's ready page bullet
+   (When it fails) takes, under its conditions, is no HOLD and no
    repair. First match it against the filed defects (the bug comment's
    and the audited list's): a filed one still open (the same user and
    page, the same status or the same symptom) stays that defect: the

@@ -126,20 +126,27 @@ it, Whose step). Then:
   (The base sha) says. A column or a table the branch
   reads that a newer migration dropped is A database newer than the
   branch, below.
-- **A ready page that answers an error, which nothing above or the
-  crash at boot (below) explains.** `health` passes and `smoke` failed
-  with an `answered <status>` line (`/home answered 403: ...`). The crash
-  at boot wins when the log `<notes>` names shows an error at boot. Else
-  the app is up and answered: no repair, no restart, no HOLD, and who
-  caused it is not decided here, since step 3 attributes it. Append
-  `the ready page answers <status> for <user>: <the smoke's line>` to
-  `blocked.md`, with the log lines `<notes>` names for that moment, and
-  send every later lead with `STACK: up (checked at <time>; ready page:
-  <status> for <user>)` (`lead-dispatch.md`). The step 2 lead files it as
-  a defect candidate and leaves the items that need that user ⬜
-  (`phase-2-run.md`, Before step 2). A later ground check whose smoke
-  passes drops the `ready page:` part. A re-test: `retest.md`, its
-  ground check.
+- **A ready page that answers an error.** `health` passes and `smoke`
+  (or `smoke <user>`, below) failed with an `answered <status>` line
+  (`/home answered 403: ...`). This bullet applies only when every piece
+  of the app runs, the log `<notes>` names shows no error at boot (the
+  crash at boot, below, wins), and no Known failures row matches, whatever
+  its step. A 401 or 403 also needs the diff or a dirty file to touch
+  that route, its guards, roles, permissions or the sign-in; otherwise it
+  is Everything else (at step 0, a question naming a re-seed or the
+  user's entry in `users.list`). When it applies: no repair, no restart,
+  no HOLD, and who caused it is step 3's to find. Append the smoke's
+  line and the log lines `<notes>` names for that moment to `alerts.log`
+  and `blocked.md`, and send every later lead with `STACK: up (checked
+  at <time>; ready page: <status> for <user>)`, one `<status> for
+  <user>` per user, comma-separated (`lead-dispatch.md`). A migration
+  the branch adds that was not applied (the base is uncertain, or
+  `migrate` exited 1 to 4) and whose schema the log shows the page
+  failing on adds `: migration <name> not applied` after that user. A
+  later ground check whose smoke passes drops the default user from
+  `ready page:`. A re-test: `retest.md`, its ground check. The default
+  user is the ground check's; another user's comes from a lead's
+  `BLOCKED` line (`phase-2-run.md`, the codes).
 - **Everything else**, a step only the user's hands can take (start or
   restart a piece, install something). When nothing of the app runs
   (Starting the app, below, says what counts) and the config sets
@@ -290,10 +297,11 @@ ends:
   `sh "<skill dir>/scripts/stage-ledger.sh" "<run folder>" <n> stack-repair 0 <minutes> - 0 0 0 0`
   (`<minutes>`: from the first epoch in the flag to now), and start the
   watch again. A smoke that fails only with an `answered <status>` line
-  that When it fails sends to its ready page bullet counts as green
-  here: no repair, the flag moved aside, the line in `alerts.log` and
-  `blocked.md`, and the lead's items that need that page end ⬜ after
-  their one re-dispatch.
+  that When it fails sends to its ready page bullet (its migration case
+  too) counts as green here: no repair, the flag moved aside, the lines
+  in `alerts.log` and `blocked.md`, and the lead's items that need that
+  page end ⬜ after their one re-dispatch; step 3's lead adds its X line
+  (`phase-3-audit.md`, step 0).
   No matching repair, or one that did not help: write the
   reason to `<run folder>/stack-hold` and leave the watch off; the lead
   returns `STATUS: stack`, and the HOLD of When it fails follows then,

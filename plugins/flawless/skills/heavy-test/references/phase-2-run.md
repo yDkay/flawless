@@ -614,16 +614,19 @@ orchestrator now, not after a subagent has read the diff: return
 stack by `references/stack.md`, repairs it in place or asks the user,
 and sends you again. When your dispatch already says `STACK: down`,
 every item is ⬜ with "stack was down" instead. When it says
-`ready page: <status> for <user>`, that user's sign-in cannot reach a
-ready page (`references/stack.md`, When it fails): send no item that
-needs that user, so no subagent opens it and no `ERROR` re-dispatch
-follows; each such item is ⬜ with `the ready page answers <status> for
-<user>`. File it once under "Found outside the checklist" as a defect
-candidate, an X line in step 6's form: `X<k>. Signed in as <user>, open
-the ready page <ready path>, then check the status it answers (<loader>
-smoke <user> prints it). (seen by the ground check) ❌`, its indented
-line `Expected below 400, got <status> (the smoke's line)`. Step 3
-attributes it as any X line. Exit 5 (no usable
+`ready page: <status> for <user>` (one entry per user), that user's
+sign-in cannot reach a ready page (`references/stack.md`, When it
+fails): send no item that needs that user, so no subagent opens it and
+no `ERROR` re-dispatch follows. An entry that ends `: migration <name>
+not applied` makes each such item ⬜ with `migration <name> not
+applied`, and nothing more. Any other makes each ⬜ with `the ready page
+answers <status> for <user>`, and gives that user one X line under
+"Found outside the checklist", in step 6's form: `X<k>. Signed in as
+<user>, open the ready page <ready path>, then check the status it
+answers (<loader> smoke <user> prints it). (seen by the ground check)
+❌`, with two indented lines: `Expected below 400, got <status> (<the
+smoke's line>)`, and `Log: <the log lines alerts.log holds for it>` (or
+`Log: none`). Step 3 attributes it as any X line, from those lines. Exit 5 (no usable
 config) is `HOLD (config unusable)`, with the step: run `/flawless:setup`, or
 fix what `<loader> check` prints. Then the branch: the digest's title
 must name the branch that is checked out (`git branch --show-current`),
@@ -897,6 +900,17 @@ mapped by its code (below); a second stop on the same items makes them
 - `CLI MISSING`: `HOLD (Playwright CLI missing)`; `CHROMIUM MISSING`:
   `HOLD (Chromium build missing)`; each with the step the browser section
   gives. `ERROR no usable config`: `HOLD (config unusable)`, as in step 1.
+- `ERROR` that is a user's ready page failing (at the sign-in line or
+  before the first item) while `<loader> health` passes, and that no
+  Known failures row matches: run `<loader> smoke <user>` yourself. An
+  `answered <status>` line that `references/stack.md`'s ready page
+  bullet takes, under its conditions (a 401 or 403 only when the diff
+  touches that route, its guards, roles, permissions or the sign-in):
+  no re-dispatch; that user's items are ⬜ and get the X line as Before
+  step 2 says, with the log lines `<notes>` names for that moment, and
+  your return carries `BLOCKED: ready page: <status> for <user>: <the
+  smoke's line>`, which adds that user to every later lead's `STACK:`.
+  Any other result: the code it is, as below.
 - `ERROR <symptom> (Known failures: <the row's symptom words>)`, or a ⬜
   whose reason quotes such a row: once every subagent in flight has
   returned, the row's fix. A row whose step is the driver's is applied

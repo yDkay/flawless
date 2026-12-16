@@ -202,14 +202,18 @@ the audit flips to ✅ is still not a pass the write-up may state. X
 lines the audit adds follow step 3's rule for audit-born sightings, not
 this paragraph.
 
-When your dispatch's `STACK:` says `ready page: <status> for <user>`,
-an item the run left ⬜ with `the ready page answers <status> for
-<user>` keeps that mark with `not re-checked: <that reason>`, as below.
-The ground check's X line (`seen by the ground check`) is re-run as
+When your dispatch's `STACK:` says `ready page: <status> for <user>`
+(one entry per user), an item the run left ⬜ for that entry (`the ready
+page answers <status> for <user>`, or `migration <name> not applied`)
+keeps that mark with `not re-checked: <that reason>`, as below. An entry
+that names no migration and has no `(seen by the ground check)` X line
+on the list (the page broke after step 2 had started) gets one now,
+added as an audit-born X line in that form, its `Expected` and `Log:`
+lines from the lines `alerts.log` holds for it; it takes its re-run
+whatever step 3's rule for sightings says. That X line is re-run as
 `<loader> smoke <user>` from the repo root, twice, never in a browser:
 the same `answered <status>` both times reproduces it, and step 4
-attributes it as any ❌, from the code the server log lines in
-`blocked.md` name.
+attributes it as any ❌, from the code its `Log:` line names.
 
 When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step

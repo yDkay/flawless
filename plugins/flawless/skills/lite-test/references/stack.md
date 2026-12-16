@@ -146,15 +146,24 @@ user's, unless the next section applies.
 
 ### A ready page that answers an error
 
-A smoke line that says the ready page `answered <status>` while health
-passes, that no repair, database or migration rule, and nothing in Does
-the branch break the app explains: the app is up and answered, so no
-repair and no restart. It is a defect candidate, and every browser's
-sign-in opens that page, so the run stops. The stop's message names it
-as a finding, not a stack problem: "the ready page answers <status> for
-<user> on this branch", the smoke's line, and the lines of the server
-log `notes.md` names for that moment (the smoke's line holds no failed
-requests then). Its attribution: for a file:line those lines name,
+A smoke line (`<cfg> smoke`, or `<cfg> smoke <user>` after a user's
+sign-in failed) that says the ready page `answered <status>` while
+health passes is a defect candidate only when every piece of the app
+runs, the server log `notes.md` names shows no error at boot (that is
+Does the branch break the app), no Known failures row matches, whatever
+its step, and no repair, database or migration rule explains it. A 401
+or 403 also needs the diff or a dirty file to touch that route, its
+guards, roles, permissions or the sign-in: otherwise it is the user's,
+with a re-seed or that user's entry in `users.list` as the step.
+
+When it is one, the app is up and answered: no repair and no restart.
+At step 0 the run stops, since every browser of the default user opens
+that page; mid-run, that user's cases are ⬜ and the run goes on. Either
+way the message names it as a finding, not a stack problem: "the ready
+page answers <status> for <user> on this branch", the smoke's line, and
+the lines of the server log `notes.md` names for that moment (the
+smoke's line holds no failed requests then). Its attribution: for a
+file:line those lines name,
 `node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
 and its `RESULT:`; with none, `not attributed: the log names no code`.
 

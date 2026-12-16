@@ -36,7 +36,7 @@ PR: #<number> <url> (<open, merged, or closed>), or none; ARGUMENT: <the skill's
 PROJECT HOME: <project home>; NOTES: <notes path>; CONFIG: <config path>; PAGE: <the what-matters page's path> (match: <the saved match output's path>), or none
 RUN FOLDER: <absolute path>
 INPUTS: <the earlier steps' output files, by absolute path, or none>
-STACK: up (checked at <time>), up (checked at <time>; ready page: <status> for <user>) when stack.md's ready page bullet applies, down (<why>), or not needed; ALERTS: <run folder>/alerts.log
+STACK: up (checked at <time>), up (checked at <time>; ready page: <status> for <user>[: migration <name> not applied], one per user, comma-separated) when stack.md's ready page bullet applies, down (<why>), or not needed; ALERTS: <run folder>/alerts.log
 PLAYWRIGHT CLI: <the cli command> ok, missing, or missing, skipped by the user; HEADED: no, or yes when the user asked to watch
 BROWSERS: <n>, the most headless browsers open at once
 BLOCKED SO FAR: <step 4: the path of blocked.md, or none; other steps: none>

@@ -365,7 +365,9 @@ or `RESUME: none (paused before the step started)`. On abandon:
 status: stop the step's stack watch when one still runs (TaskStop);
 append each `BLOCKED` line, once, to `blocked.md` in step 1's run
 folder, with every blocker of your own (step 4's lead gets that file as
-`BLOCKED SO FAR`); and print the `NOTES` lines (on `done`, where Publish
+`BLOCKED SO FAR`), and add the user of a `BLOCKED: ready page: ...` line
+to the `ready page:` part of every later lead's `STACK:`
+(`references/stack.md`, When it fails); and print the `NOTES` lines (on `done`, where Publish
 puts them). Then, by `STATUS`:
 
 - `done`: Publish, which starts with the check.
