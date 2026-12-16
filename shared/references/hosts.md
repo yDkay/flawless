@@ -93,10 +93,16 @@ already on the base. Every diff of the branch is
 range from a merge base).
 
 Once the branch is already inside the base, the merge base is `HEAD`
-itself, and the script finds the base from git alone. For a PR merged
-with a merge commit, it is the merge base of that commit's first parent
-and `HEAD`, the base the PR had when it merged, so work the branch
-merged in from the base before it landed stays on the base side. Only
+itself, and the script finds the base from git alone. It follows the
+merge on the base's own line that brought `HEAD` in, then the parent it
+came through, and so on down. With one merge where `HEAD` came in
+through a second parent, the PR's merge commit, the base is the merge
+base of that commit's first parent and `HEAD`: the base the PR had when
+it merged, so work the branch merged in from the base before it landed
+stays on the base side. With two or more (a pushed `git pull` of a local
+base branch after the PR merged, a stacked branch, or a `git pull` on
+the branch after the tested head), it cannot tell which one is the PR's
+and exits 3 (below), with the outermost one's base. Only
 when `HEAD` is on the base's own line (a fast-forward, or the merge
 commit itself checked out) does it need `--first`, the PR's first
 commit, read for a merged PR only:
@@ -112,8 +118,9 @@ Its exit code decides:
 - **0**: the base sha. When the branch is already merged, its one line
   on stderr says how it found the base: it goes on the step-0 message.
 - **3, base uncertain**: the branch merged its base in, then landed by a
-  fast-forward, so no rule tells its own commits from the base's. The
-  sha it prints is a guess that may be older than the true base. Carry
+  fast-forward, or came in through two merges or more, so no rule tells
+  its own commits from the base's. The sha it prints is a guess that may
+  be older than the true base, never inside the branch. Carry
   on with it, its line on the step-0 message, under two rules for the
   whole run. No migration is applied on its own: `<loader> migrate`
   does not run, and the items that need a migration the branch adds are

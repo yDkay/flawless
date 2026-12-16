@@ -194,7 +194,8 @@ Then hold each defect to this bar (the first two are comment-formats.md
   that gives one:
   1. When a run's record is the material, the base it or its bugfix
      prompts name: a bugfix prompt's header
-     (`base <base> at merge base <sha>`), or a pre-existing line that
+     (`base <base> at merge base <sha>`, with `; base uncertain` after it
+     when the run's base was), or a pre-existing line that
      names it.
   2. The PR's base branch, read with the read call of the code host
      (step 2; `none` goes to 3), of several PRs the open one, else the
@@ -225,8 +226,8 @@ Then hold each defect to this bar (the first two are comment-formats.md
   `node "${CLAUDE_SKILL_DIR}/scripts/base-sha.mjs" <base ref> --head <anchor sha>`
   prints: the merge base while the branch is open, and the base its PR
   had when it merged once it is, never the anchor itself. Its exit 4 or 2
-  is the same as base-ref.sh's exit 2. Its exit 3, base uncertain,
-  prints a base that may be older than the true one, so a fault missing
+  is the same as base-ref.sh's exit 2. A header that says `base uncertain`, or its exit 3,
+  means a base that may be older than the true one, so a fault missing
   there may still be base work the branch merged in: before keeping it,
   `git blame -L <line>,<line> <base sha>..<anchor sha> -- <path>` names
   the commit that wrote the line, and a commit a merge of the base

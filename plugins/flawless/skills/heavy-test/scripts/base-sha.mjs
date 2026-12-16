@@ -14,11 +14,13 @@
 //   1. The merge base of the base ref and HEAD, when it is not HEAD itself: the branch is not merged.
 //   2. Otherwise HEAD is already inside the base ref. M is the oldest commit on the base ref's
 //      first-parent line that holds HEAD. When HEAD came into M through a parent other than its first,
-//      that parent's own first-parent line is searched the same way, down to the last merge where HEAD
-//      came in through a parent other than the first: the PR's merge commit, even when a later merge
-//      (a pushed `git pull` of a local base branch) brought it in. The base is the merge base of that
-//      merge's first parent and HEAD: the base the PR had when it merged, never older, so work the
-//      branch merged in from the base before it landed stays on the base side.
+//      that parent's own first-parent line is searched the same way, and so on down. With one such
+//      merge, the PR's merge commit, the base is the merge base of its first parent and HEAD: the base
+//      the PR had when it merged, never older, so work the branch merged in from the base before it
+//      landed stays on the base side. With two or more (a pushed `git pull` of a local base branch after
+//      the PR merged, a stacked branch, or a `git pull` merge on the branch after the tested head), no
+//      rule tells which one is the PR's: the outermost one's base is printed, never inside the branch
+//      but maybe older than the true base, and the exit is 3.
 //   3. Otherwise HEAD is on the base ref's own first-parent line: a fast-forward, or HEAD is the merge
 //      commit itself. With --first: when HEAD is a merge commit and the first commit came in through a
 //      parent other than its first, HEAD is the PR's merge commit and the base is its first parent; when
@@ -94,19 +96,32 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
     }
     return lo >= 0 ? line[lo] : null;
   };
-  // Step down into the parent that brought HEAD in, while it is not HEAD itself: a merge on the base's line
-  // may bring in a line that merged the PR (a pushed `git pull` of a local base branch, a stacked branch).
-  // The PR's own merge is the last one found where HEAD came in through a parent other than the first.
-  let M = oldestHolding(R), merge = null;
+  // Step down into the parent that brought HEAD in, while it is not HEAD itself, collecting every merge
+  // where HEAD came in through a parent other than the first.
+  let M = oldestHolding(R);
+  const entries = [];
   while (M && g.parents(M)[0] !== H) {
-    merge = M;
+    entries.push(M);
     const P = g.parents(M).slice(1).find((p) => g.holds(p, H));
     if (!P || P === H) break;
     M = oldestHolding(P);
   }
-  if (merge) {
-    const sha = g.out(['merge-base', g.parents(merge)[0], H]);
-    return { sha, code: 0, note: `${head} is already in ${ref}, merged by ${g.short(merge)} ("${g.subject(merge)}"): the base is the merge base of its first parent and ${head}, ${g.short(sha)}.` };
+  if (entries.length === 1) {
+    const [m] = entries;
+    const sha = g.out(['merge-base', g.parents(m)[0], H]);
+    return { sha, code: 0, note: `${head} is already in ${ref}, merged by ${g.short(m)} ("${g.subject(m)}"): the base is the merge base of its first parent and ${head}, ${g.short(sha)}.` };
+  }
+  if (entries.length > 1) {
+    // Two merges or more: the PR's, and one that brought it in later (a pushed `git pull` of a local base
+    // branch, a stacked branch), or a `git pull` merge on the branch after the tested head, then the PR's.
+    // The two have the same shape with the roles swapped, so the outermost one gives the base: never
+    // inside the branch, maybe older than the true base.
+    const [m] = entries;
+    const sha = g.out(['merge-base', g.parents(m)[0], H]);
+    return {
+      sha, code: 3,
+      note: `Base uncertain: ${head} came into ${ref} through ${entries.length} merges (${entries.map((x) => g.short(x)).join(', ')}), so which one merged the pull request is not known. Using ${g.short(sha)}, the merge base of the first one's first parent and ${head}, which may be older than the true base.`,
+    };
   }
 
   // 3. HEAD is on the base ref's own line.
@@ -244,7 +259,17 @@ function selfTest() {
     x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature');
     x.g('checkout', '-q', '-b', 'local', x.s.M0); x.w('local.js', 'export const l = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'L');
     x.g('merge', '-q', '--no-edit', 'main'); x.g('branch', '-qf', 'main', 'local'); x.g('checkout', '-q', 'feature');
-    row('a foxtrot merge on the base after the PR merged: U2', x, { head: x.s.F3 }, 0, 'U2');
+    r = row('a foxtrot merge on the base after the PR merged: base uncertain, M0 as a guess', x, { head: x.s.F3 }, 3, 'M0');
+    expect('   and its note names the two merges', /came into main through 2 merges/.test(r.note || ''), true);
+    // A `git pull` merge on the branch after the tested head T: a second developer's local commit L merged
+    // with T, then the PR merged. The same shape as a foxtrot, with the roles swapped.
+    x = build('pullmerge', 'none');
+    x.w('t.js', 'export const t = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'T'); x.s.T = x.sha('feature');
+    x.g('checkout', '-q', '-b', 'local', 'feature~1'); x.w('l.js', 'export const l = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'L');
+    x.g('merge', '-q', '--no-edit', 'feature', '-m', "Merge branch 'feature' of origin into feature");
+    x.g('checkout', '-q', 'feature'); x.g('reset', '-q', '--hard', 'local');
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature', '-m', 'Merge pull request #1'); x.g('checkout', '-q', 'feature');
+    row('a pull merge on the branch after the tested head: base uncertain, M0, never F1', x, { head: x.s.T }, 3, 'M0');
     // A branch fast-forwarded whose only merges are `git pull` merges of its own remote: no base work.
     x = build('pullff', 'none');
     x.g('checkout', '-q', '-b', 'other', 'feature'); x.w('o.js', 'export const o = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'O');

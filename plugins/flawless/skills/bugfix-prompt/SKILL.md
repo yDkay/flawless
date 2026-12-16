@@ -237,7 +237,8 @@ before you read or write anything in it:
    first of these that gives one:
    1. When a run's record is the material, the base it or its bugfix
       prompts name: a bugfix prompt's header
-      (`base <base> at merge base <sha>`), or a pre-existing line that
+      (`base <base> at merge base <sha>`, with `; base uncertain` after it
+      when the run's base was), or a pre-existing line that
       names it.
    2. The PR's base branch, read with the read call of the code host
       (section 2; `none` goes to 3), of several PRs the open one, else
@@ -266,8 +267,8 @@ before you read or write anything in it:
    `node "${CLAUDE_SKILL_DIR}/scripts/base-sha.mjs" <base ref> --head <tested sha>`
    prints: the merge base while the branch is open, and the base its PR
    had when it merged once it is, never the tested commit itself. Its
-   exit 4 or 2 is the same as base-ref.sh's exit 2. Its exit 3, base
-   uncertain, prints a base that may be older than the true one, so a
+   exit 4 or 2 is the same as base-ref.sh's exit 2. A header that says
+   `base uncertain`, or its exit 3, means a base that may be older than the true one, so a
    fault missing there may still be base work the branch merged in:
    `git blame -L <line>,<line> <base sha>..<tested sha> -- <path>` names
    the commit that wrote the line, and a commit a merge of the base
