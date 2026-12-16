@@ -229,7 +229,9 @@ again until it is free (`north@one.test` and `north@two.test` give
 `north` and `north-2`). So no two users share a handle, even with the
 same role. An app with no sign-in (`login: null`, no users) has one
 handle, `visitor`: every browser is the signed-out visitor, opened with
-any user id (`'visitor'`). A browser is
+any user id (`'visitor'`). A config that signs in but lists no users
+has one handle too, `user`: every browser is the loader's default user,
+whatever id it is opened with (`'user'`). A browser is
 `lite-<TICKET>-<label>-<handle>`, where `<label>` is the dispatch's label
 (`c1` for chain 1, `r1` for re-run 1, `t1` for a retest group), and
 `signin.sh` refuses any other shape:

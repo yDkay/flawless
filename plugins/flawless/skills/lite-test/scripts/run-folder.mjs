@@ -28,12 +28,14 @@
 //               browser can start, 142 when a step timed out; any other exit is the CLI's own.
 //               It ties every browser to one user: the browser name must be
 //               lite-<TICKET>-<label>-<handle> exactly (<TICKET> from the run folder's place,
-//               <home>/tickets/<TICKET>/runs/<folder>; any ticket elsewhere), the state is .auth/<browser>.<key>.json (key: the start of the user id's
+//               <home>/tickets/<TICKET>/...; a run folder outside a ticket folder is refused, exit
+//               2), the state is .auth/<browser>.<key>.json (key: the start of the user id's
 //               sha256), and .auth/<browser>.open holds the key of the user it was opened as. Exit 2
 //               for a user not in the table, a browser named for another user, a --reuse whose
 //               state is another user's or names no user (a folder from an older version), and a
 //               sign-in into a browser that is open as another user. An app with no sign-in
-//               (login: null) has one visitor: any user id, handle \`visitor\`.
+//               (login: null) has one visitor: any user id, handle \`visitor\`. A sign-in with no
+//               users listed has one user, the loader's default: any user id, handle \`user\`.
 //   ready.js, ready-u<i>.js       run-code scripts: open the ready page (app.ready, or the
 //               users.list entry's own ready) and wait for the ready signal
 //   dbq         only when the config sets data.dbRead: dbq <file of SQL> [<bind params>] runs
@@ -42,7 +44,8 @@
 //               quotes the prefix itself; removed when the config has no data.dbRead
 //
 // Prints `pw: <the CLI's first help line>`, then the handles, and exits 0 when that line starts with
-// `playwright-cli`, 1 when it does not (or no CLI is configured), 3 when the checkout has no QA config.
+// `playwright-cli`, 1 when it does not (or no CLI is configured), 2 when the run folder is not inside a
+// ticket folder, 3 when the checkout has no QA config.
 //
 //   node run-folder.mjs --self-test [--browser]   the handle table and signin.sh's refusals, with a stub
 //               CLI; --browser adds real sign-ins on a loopback app (needs Playwright in $QA_HOME/.runtime)
@@ -85,6 +88,17 @@ if (!out) {
   process.exit(2);
 }
 const R = path.resolve(out);
+// The ticket, from the run folder's place under <home>/tickets/<TICKET>/ (at any depth): browser names
+// carry it, and signin.sh checks them against it. A folder outside a ticket folder is refused.
+const ticket = (() => {
+  const parts = R.split(path.sep);
+  const i = parts.lastIndexOf('tickets');
+  return i >= 0 && i + 2 < parts.length && parts[i + 1] ? parts[i + 1] : null;
+})();
+if (!ticket) {
+  console.error(`run-folder: ${R} is not inside a ticket folder (<home>/tickets/<TICKET>/runs/<folder>)`);
+  process.exit(2);
+}
 
 function cfg(...args) {
   try {
@@ -225,19 +239,24 @@ const readyCases = [];
 // The handle table, for the dispatches (handles.tsv) and for signin.sh's own checks. An app with no
 // sign-in (login: null) has one identity, the signed-out visitor: every user id is it, with the handle
 // \`visitor\` and a fixed key, since every browser holds the same empty state.
+// A config whose login is a function but that lists no users (the loader takes it, with a warning) has
+// one identity too, the loader's default user: the handle \`user\`, a fixed key, and every id signs in as
+// it, since the loader is then asked for its default user, never for the id given.
 const noSignIn = config.login === null;
-const handles = noSignIn ? [] : handleTable(users.list, users.default);
-writeFileSync(path.join(R, 'handles.tsv'), `# handle\tuser id (written by run-folder.mjs from users.list; a browser is lite-<TICKET>-<label>-<handle>)\n${noSignIn ? 'visitor\t(any id: the app has no sign-in)\n' : handles.map((h) => `${h.handle}\t${h.id}\n`).join('')}`);
+const oneUser = !noSignIn && !(Array.isArray(users.list) && users.list.some((u) => u && typeof u.id === 'string' && u.id));
+const handles = noSignIn || oneUser ? [] : handleTable(users.list, users.default);
+const single = noSignIn ? 'visitor\t(any id: the app has no sign-in)\n' : oneUser ? "user\t(any id: users.list is empty, so every browser is the loader's default user)\n" : '';
+writeFileSync(path.join(R, 'handles.tsv'), `# handle\tuser id (written by run-folder.mjs from users.list; a browser is lite-<TICKET>-<label>-<handle>)\n${single || handles.map((h) => `${h.handle}\t${h.id}\n`).join('')}`);
 const identityCases = handles.map((h) => `  ${q(h.id)}) H=${h.handle}; K=${h.key} ;;`);
 const otherUser = noSignIn
   ? '  *) H=visitor; K=nosignin ;;'
-  : `  *) echo "signin: $U is not a seeded user of this project's config (users.list); the handles are in $R/handles.tsv" >&2; exit 2 ;;`;
+  : oneUser
+    ? '  *) H=user; K=default; DEFAULT_USER=1 ;;'
+    : `  *) echo "signin: $U is not a seeded user of this project's config (users.list); the handles are in $R/handles.tsv" >&2; exit 2 ;;`;
 // The browser's exact name: lite-<TICKET>-<label>-<handle>, the label a letter and a number (c1, r2, t1).
-// The ticket is the folder above runs/; a folder elsewhere takes any ticket.
 const ere = (t) => t.replace(/[.[\]()*+?{}|^$\\]/g, '\\$&');
-const ticket = path.basename(path.dirname(R)) === 'runs' ? path.basename(path.dirname(path.dirname(R))) : null;
-const namePrefix = `lite-${ticket ? ere(ticket) : '.+'}-[a-z][0-9]+-`;
-const nameShown = `lite-${ticket || '<TICKET>'}-<label>-`;
+const namePrefix = `lite-${ere(ticket)}-[a-z][0-9]+-`;
+const nameShown = `lite-${ticket}-<label>-`;
 
 // The sign-in script. Each step is bounded, so the whole call stays under the Bash tool's
 // 600-second ceiling: the loader's sign-in 150 s, opening the browser and loading the state 60 s
@@ -255,6 +274,7 @@ R=$(pwd)
 B=\${1:?browser name}; U=\${2:?user id}; M=\${3:-}
 # Who the browser is for: the handle run-folder.mjs gave the user (handles.tsv), and the key that ties
 # its saved state and its open marker to that user.
+DEFAULT_USER=
 case "$U" in
 ${identityCases.join('\n')}
 ${otherUser}
@@ -302,7 +322,11 @@ if [ "$M" = "--reuse" ] && [ ! -f "$S" ]; then
   exit 2
 fi
 if [ "$M" != "--reuse" ]; then
-  o=$(cd ${q(root)} && bounded 150 node ${q(loader)} login "$U" --state "$R/$S" 2>&1)
+  if [ -n "\${DEFAULT_USER:-}" ]; then
+    o=$(cd ${q(root)} && bounded 150 node ${q(loader)} login --state "$R/$S" 2>&1)
+  else
+    o=$(cd ${q(root)} && bounded 150 node ${q(loader)} login "$U" --state "$R/$S" 2>&1)
+  fi
   s=$?
   if [ "$s" -ne 0 ]; then
     printf '%s\\n' "$o" | tail -n 15 >&2
@@ -328,7 +352,7 @@ try {
 }
 console.log(`pw: ${first}`);
 console.log(`folder: ${R} (pw, signin.sh, handles.tsv, ready.js${readyCases.length ? ` and ${readyCases.length} per-user ready script(s)` : ''}${hasDbRead ? ', dbq' : ''}; ${helperPaths.length} page helper(s))`);
-console.log(`handles: ${noSignIn ? 'visitor (the app has no sign-in: every browser is the signed-out visitor)' : handles.length ? handles.map((h) => `${h.handle} = ${h.id}`).join(', ') : 'none (no users.list)'}`);
+console.log(`handles: ${noSignIn ? 'visitor (the app has no sign-in: every browser is the signed-out visitor)' : oneUser ? "user (users.list is empty: every browser is the loader's default user)" : handles.length ? handles.map((h) => `${h.handle} = ${h.id}`).join(', ') : 'none (no users.list)'}`);
 process.exit(first.startsWith('playwright-cli') ? 0 : 1);
 
 // ---------------------------------------------------------------------------------------------------------
@@ -446,6 +470,39 @@ exit 0
     writeFileSync(path.join(run2, '.auth', `${V}.nosignin.json`), '{}');
     signin([V, 'visitor', '--reuse'], 0, 'onReadyPath', 'with no sign-in, any id opens the visitor browser', run2);
     signin(['lite-T-3-c1-owner', 'visitor', '--reuse'], 2, 'is not named for visitor', 'with no sign-in, a browser not named for the visitor is refused', run2);
+
+    // A sign-in with no users listed: one user, the loader's default, handle user.
+    const checkout4 = path.join(tmp, 'checkout-oneuser');
+    mkdirSync(checkout4, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: checkout4 });
+    mkdirSync(path.join(qa, 'rf-oneuser'), { recursive: true });
+    writeFileSync(path.join(qa, 'rf-oneuser', 'qa.config.mjs'), `export default {
+  project: 'rf-oneuser',
+  match: { path: ${JSON.stringify(checkout4)} },
+  app: { baseURL: 'http://127.0.0.1:9', start: 'nothing: the self-test uses a stub CLI', ready: { path: '/' } },
+  login: async () => {},
+  users: { default: null, list: [] },
+  browser: { playwright: ${JSON.stringify(path.dirname(path.dirname(fake)))}, cli: ${JSON.stringify(stub)} },
+};
+`);
+    const run4 = path.join(qa, 'rf-oneuser', 'tickets', 'T-5', 'runs', 'lite-abc1234');
+    const prep4 = spawnSync(process.execPath, [me, run4], { cwd: checkout4, env, encoding: 'utf8' });
+    say(prep4.status === 0 && prep4.stdout.includes('handles: user (users.list is empty'), 'with a sign-in and no users listed, run-folder.mjs names the one handle, user', `exit ${prep4.status}: ${prep4.stdout}${prep4.stderr}`);
+    const U1 = 'lite-T-5-c1-user';
+    writeFileSync(path.join(run4, '.auth', `${U1}.default.json`), '{}');
+    signin([U1, 'anyone@x.test', '--reuse'], 0, 'onReadyPath', 'with no users listed, any id opens the one user\'s browser', run4);
+    signin(['lite-T-5-c1-owner', 'anyone@x.test', '--reuse'], 2, 'is not named for anyone@x.test', 'with no users listed, a browser not named for the one user is refused', run4);
+    const sh4 = readFileSync(path.join(run4, 'signin.sh'), 'utf8');
+    say(/login --state "\$R\/\$S"/.test(sh4), "with no users listed, signin.sh asks the loader for its default user, never for the id given", 'no login line without a user');
+
+    // The ticket comes from the folder's place under tickets/, at any depth, and a folder elsewhere is refused.
+    const outside = path.join(tmp, 'elsewhere', 'lite-run');
+    const prep5 = spawnSync(process.execPath, [me, outside], { cwd: checkout, env, encoding: 'utf8' });
+    say(prep5.status === 2 && prep5.stderr.includes('is not inside a ticket folder') && !existsSync(outside), 'a run folder outside a ticket folder is refused, and nothing is made', `exit ${prep5.status}: ${prep5.stderr}`);
+    const old = path.join(home, 'tickets', 'T-1', 'lite-old');
+    const prep6 = spawnSync(process.execPath, [me, old], { cwd: checkout, env, encoding: 'utf8' });
+    say(prep6.status === 0, 'a run folder under tickets/<TICKET>/ but not under runs/ is prepared', `exit ${prep6.status}: ${prep6.stderr}`);
+    signin(['lite-T-1-c1-c1-north', 'north@one.test', '--reuse'], 2, 'its name is lite-T-1-<label>-north', "there too, c1.north's chain 1 browser is not north's", old);
     if (withBrowser) await browserCase({ tmp, qa, checkout, me, say });
   } finally {
     if (good) rmSync(tmp, { recursive: true, force: true });
@@ -519,7 +576,9 @@ async function browserCase({ tmp, qa, checkout, say }) {
   const A = 'lite-T-2-c1-north';
   const B = 'lite-T-2-c1-north-2';
   const V = 'lite-T-4-c1-visitor';
+  const OU = 'lite-T-6-c1-user';
   let vrun = null;
+  let urun = null;
   const sh = (args, opts = {}) => new Promise((resolve) => {
     const c = spawn('sh', args, { cwd: run, env, ...opts });
     let out = '';
@@ -565,8 +624,35 @@ async function browserCase({ tmp, qa, checkout, say }) {
     const prep3 = spawnSync(process.execPath, [fileURLToPath(import.meta.url), vrun], { cwd: checkout3, env, encoding: 'utf8' });
     r = prep3.status === 0 ? await sh(['./signin.sh', V, 'visitor'], { cwd: vrun }) : { code: prep3.status, out: `${prep3.stdout}${prep3.stderr}` };
     say(r.code === 0 && r.out.includes('onReadyPath'), 'browser: with no sign-in, the visitor browser opens the ready page', `exit ${r.code}: ${tail(r)}`);
+    // A sign-in with no users listed: whatever id is given, the browser is the loader's default user
+    // (here the login function's own fallback, north@one).
+    const checkout5 = path.join(tmp, 'checkout-oneuser-browser');
+    mkdirSync(checkout5, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: checkout5 });
+    mkdirSync(path.join(qa, 'rf-oneuser-browser'), { recursive: true });
+    writeFileSync(path.join(qa, 'rf-oneuser-browser', 'qa.config.mjs'), `export default {
+  project: 'rf-oneuser-browser',
+  match: { path: ${JSON.stringify(checkout5)} },
+  app: { baseURL: '${base}', start: 'served by the run-folder self-test', ready: { path: '/', waitFor: '#who', timeoutMs: 15000 } },
+  users: { default: null, list: [] },
+  async login({ page, user, baseURL }) {
+    await page.goto(baseURL + '/login');
+    await page.getByLabel('Email').fill(user || 'north@one.test');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.waitForURL(baseURL + '/');
+    return user || 'north@one.test';
+  },
+  browser: { playwright: ${JSON.stringify(runtime)} },
+};
+`);
+    urun = path.join(qa, 'rf-oneuser-browser', 'tickets', 'T-6', 'runs', 'lite-abc1234');
+    const prep5 = spawnSync(process.execPath, [fileURLToPath(import.meta.url), urun], { cwd: checkout5, env, encoding: 'utf8' });
+    r = prep5.status === 0 ? await sh(['./signin.sh', OU, 'north@two.test'], { cwd: urun }) : { code: prep5.status, out: `${prep5.stdout}${prep5.stderr}` };
+    w = prep5.status === 0 ? (await sh(['./pw', `-s=${OU}`, '--raw', 'eval', "document.querySelector('#who') ? document.querySelector('#who').textContent : location.pathname"], { cwd: urun })).out.trim().split('\n').at(-1) : '';
+    say(r.code === 0 && w.includes('north@one.test'), "browser: with no users listed, any id signs in as the loader's default user", `exit ${r.code}, page: ${w}; signin: ${tail(r)}`);
   } finally {
     if (vrun) await sh(['./pw', `-s=${V}`, 'close'], { cwd: vrun });
+    if (urun) await sh(['./pw', `-s=${OU}`, 'close'], { cwd: urun });
     await close(A);
     await close(B);
     server.close();

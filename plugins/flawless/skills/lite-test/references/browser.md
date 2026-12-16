@@ -86,6 +86,10 @@ signing in, in one Bash call, with the Bash tool's `timeout` at 600000:
 "<run folder>/signin.sh" lite-<TICKET>-c1-owner 'owner@example.test'
 ```
 
+With no sign-in (`login: null`) the one browser handle is `visitor`, and
+with a sign-in but no users listed it is `user` (`stack.md`, The seeded
+users): `"<run folder>/signin.sh" lite-<TICKET>-c1-visitor 'visitor'`.
+
 It signs in through the loader as that seeded user (a fresh storage
 state in `.auth/`, its file name keyed to the user), opens the browser (`--browser=chromium`, which the
 CLI needs, or it looks for Google Chrome), loads the state, opens the
