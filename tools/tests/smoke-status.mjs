@@ -127,7 +127,10 @@ try {
 
   // Lite: run-folder.mjs writes ready.js (app.ready) and ready-u<i>.js (each entry's own ready); each is
   // run as the Playwright CLI's run-code runs it, an `async page => {...}` given a fresh page.
-  const folder = path.join(tmp, 'run');
+  // A run folder in the documented place, <home>/tickets/<TICKET>/runs/<folder>: run-folder.mjs takes the
+  // ticket from it. This test opens its own browser, so it names none.
+  const folder = path.join(qaHome, 'status', 'tickets', 'T-1', 'runs', 'lite-status');
+  mkdirSync(path.dirname(folder), { recursive: true });
   const rf = await run(process.execPath, [RUN_FOLDER, folder]);
   report('lite: run-folder.mjs prepares the run folder', rf.code === 0 && existsSync(path.join(folder, 'ready.js')), `exit ${rf.code}: ${rf.out}`);
   if (rf.code === 0) {
