@@ -1439,8 +1439,9 @@ bar:
   Where the session can send a file card, that file also has one (5.5).
 - `on-request`: ``**Bugfix prompts:** none written in this run. Run /flawless:bugfix-prompt to build them from the record, `<ticket folder>/reports/report-<sha>.md`, which carries the settled sheets.``
 
-**The Verdict block.** Its words are the `verdict` option's
-(comment-formats.md 2.2): `review-gate` gives **Ready for review**,
+**The Verdict block.** Its words are the `verdict` option's, picked by
+the one ordered table of comment-formats.md 2.2 as phase 3's step 7
+read it: `review-gate` gives **Ready for review**,
 **Ready for review with notes**, or **Fix before review**; `greenlight`
 gives **Greenlight**, **Greenlight with notes**, or **Return to
 author**. Either gives `none, nothing could be tested` when nothing

@@ -1128,6 +1128,9 @@ Rules:
   checklist, variants included, each by its mark here, wherever its
   line sits (a pre-existing one was seen failing, so it counts as
   tested); X lines are not items. Exactly half is not more than half.
+  These are rows 2 and 3 of the one ordered verdict table
+  (`comment-formats.md` 2.2); the audit's step 7 settles the final
+  words, "with notes" included.
 - The `Run on:` line is the stale guard's anchor for the audit: take the
   branch from `git branch --show-current` and the sha from
   `git rev-parse --short HEAD` when the run starts.
