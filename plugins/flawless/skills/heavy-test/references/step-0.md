@@ -38,8 +38,8 @@ for the config's tracker and code host kinds.
    untracked path `git status` lists (never one `.gitignore` covers),
    leaving out what the app or an editor writes as the run goes on
    (lockfiles, logs, databases and their journals, binary and empty
-   files, the app's upload, storage, tmp, log and coverage folders,
-   swap and lock files) and the generated files a dev server rewrites.
+   files, data in the app's upload, media, storage, tmp, log and
+   coverage folders, swap and lock files) and the generated files a dev server rewrites.
    It must exit 0 and the file must start with `HEAD `: otherwise say
    its error line and stop before the state file, since a dirty run
    cannot be checked without it. Every check of the branch and HEAD on a dirty run

@@ -14,7 +14,8 @@
 // (*.swp, *~, .#*, .DS_Store) and the generated files a dev server rewrites (next-env.d.ts,
 // routeTree.gen.ts, *.tsbuildinfo). An untracked file counts unless it is empty, binary (a NUL byte in its
 // first 8 KB, a UTF-16 or UTF-32 text aside), or in a folder an app writes into as it runs (APP_WRITES:
-// uploads/, storage/, tmp/, log/, logs/, coverage/): a deny-list, so a new route of any framework counts
+// uploads/, media/, storage/, tmp/, log/, logs/, coverage/) without a source code extension (a route
+// file such as app/logs/page.tsx still counts): a deny-list, so a new route of any framework counts
 // (a .md page, a .yaml route file, a template, a .sql migration). Paths named after the repo root are added to it and never
 // shrink it. Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted: the hash git would give
 // the file as it is now (`git hash-object --no-filters`, which writes nothing; for a link, the hash of the
@@ -46,7 +47,9 @@ const WRITTEN = /(^|\/)(?:[^/]+\.(?:db|sqlite\d?|sqlite\d?-\w+)|[^/]+-(?:journal
 const noise = (p) => LOCKFILE.test(p) || /\.log$/i.test(p) || GENERATED.test(p) || WRITTEN.test(p);
 // Folders an app writes into as it runs (an upload, a cache, a log, a coverage report): an untracked file
 // there never counts.
-const APP_WRITES = /(^|\/)(?:uploads|storage|tmp|log|logs|coverage)\//i;
+const APP_WRITES = /(^|\/)(?:uploads|media|storage|tmp|log|logs|coverage)\//i;
+// Source code, which an app never writes into those folders as it runs, though a route of that name holds it.
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|rb|py|php|erb|go|java|kt|scala|cs|exs?|rs|swift|dart|lua|elm)$/i;
 
 class Usage extends Error {}
 
@@ -99,7 +102,7 @@ function hashes(top, paths) {
 // An untracked file that may be source: a link, or a regular file outside the app's write folders that is
 // not empty and not binary. A file that starts with a UTF-16 or UTF-32 byte order mark is text, NULs and all.
 function mayBeSource(rel, abs) {
-  if (APP_WRITES.test(rel)) return false;
+  if (APP_WRITES.test(rel) && !CODE_EXT.test(rel)) return false;
   const kind = kindOf(abs);
   if (kind === 'link') return true;
   if (kind !== 'file' || lstatSync(abs).size === 0) return false;
@@ -246,6 +249,12 @@ function selfTest() {
     w('Views/Home.cshtml', Buffer.from('\ufeff<h1>Home</h1>', 'utf16le'));
     expect('a new file of any source kind counts, a UTF-16 one too', compare(dir, id4), [...kinds, 'Views/Home.cshtml'].sort().map((f) => `new since: ${f}`));
     for (const f of [...kinds, 'Views/Home.cshtml']) unlinkSync(path.join(dir, f));
+    // A route whose folder has an app-write name still counts; data the app writes there does not.
+    const routes = ['app/api/uploads/route.ts', 'app/logs/page.tsx', 'src/lib/storage/s3.ts', 'app/coverage/page.tsx'];
+    for (const f of routes) w(f, 'export default 1;\n');
+    w('media/import.csv', 'a,b\n'); w('uploads/avatar.png', '\x89PNG\0');
+    expect('source in a folder named like an app-write folder counts, the data in media/ and uploads/ does not', compare(dir, id4), [...routes].sort().map((f) => `new since: ${f}`));
+    for (const f of routes) unlinkSync(path.join(dir, f));
     // Links: one to a folder (a linked node_modules) and a broken one, at the start and changed later.
     mkdirSync(path.join(dir, 'shared-mods'));
     symlinkSync(path.join(dir, 'shared-mods'), path.join(dir, 'linked.js'));

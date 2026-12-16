@@ -1335,13 +1335,14 @@ export function ticketFolder(p) {
     return { why: `not a ticket folder: ${given}${dir && dir !== given ? ` (${dir})` : ''}. ${want}.` };
   }
   if (inRepository(dir)) return { why: `not a ticket folder: ${given} leads into this checkout's repository (${dir}). ${want}, outside it.` };
-  // Nor into any other git work tree, wherever tidy runs from, unless that work tree is the QA home or
-  // holds it (a QA home kept in git).
+  // Nor into any other git work tree, wherever tidy runs from, unless that work tree is the QA home, holds
+  // it (a QA home kept in git), or sits inside it (a project folder kept as its own repo).
   let near = dir;
   while (!existsSync(near) && path.dirname(near) !== near) near = path.dirname(near);
   const top = gitPlain(['rev-parse', '--show-toplevel'], near);
   const home = realPlace(QA_HOME);
-  if (top && home && !(home === diskPath(top) || home.startsWith(diskPath(top) + path.sep))) {
+  const t = top ? diskPath(top) : null;
+  if (t && home && !(home === t || home.startsWith(t + path.sep) || t.startsWith(home + path.sep))) {
     return { why: `not a ticket folder: ${given} leads into the git work tree ${diskPath(top)} (${dir}). ${want}, outside any checkout.` };
   }
   return { dir };
@@ -1680,6 +1681,18 @@ function tidySelftest(tmp, base, self) {
   put(path.join(gitHome, 'p', 'tickets', 'T-1', 'report-a.md'), 'a\n');
   spawnSync('git', ['init', '-q'], { cwd: gitHome, env: base });
   const rg = spawnSync(process.execPath, [self, 'tidy', path.join(gitHome, 'p', 'tickets', 'T-1')], { cwd: tmp, env: { ...base, QA_HOME: gitHome }, encoding: 'utf8' });
+  const projRepo = path.join(gitHome, 'q');
+  mkdirSync(path.join(projRepo, 'tickets', 'T-1'), { recursive: true });
+  put(path.join(projRepo, 'tickets', 'T-1', 'report-b.md'), 'b\n');
+  spawnSync('git', ['init', '-q'], { cwd: projRepo, env: base });
+  const notesRepo = path.join(gitHome, '.shared-notes');
+  mkdirSync(path.join(notesRepo, 'tickets', 'T-1'), { recursive: true });
+  put(path.join(notesRepo, 'tickets', 'T-1', 'report-c.md'), 'c\n');
+  spawnSync('git', ['init', '-q'], { cwd: notesRepo, env: base });
+  mkdirSync(path.join(gitHome, 's'), { recursive: true });
+  symlinkSync(path.join(notesRepo, 'tickets'), path.join(gitHome, 's', 'tickets'));
+  const rq = spawnSync(process.execPath, [self, 'tidy', path.join(projRepo, 'tickets', 'T-1'), path.join(gitHome, 's', 'tickets', 'T-1')], { cwd: tmp, env: { ...base, QA_HOME: gitHome }, encoding: 'utf8' });
+  check('a project kept as its own repo, and tickets linked into a notes repo in the QA home, are tidied', rq.status === 0 && existsSync(path.join(projRepo, 'tickets', 'T-1', 'reports', 'report-b.md')) && existsSync(path.join(notesRepo, 'tickets', 'T-1', 'reports', 'report-c.md')), `exit ${rq.status}: ${rq.stdout}${rq.stderr}`);
   check('a QA home kept in git is still tidied', rg.status === 0 && existsSync(path.join(gitHome, 'p', 'tickets', 'T-1', 'reports', 'report-a.md')), `exit ${rg.status}: ${rg.stdout}${rg.stderr}`);
 
   // A move that fails (repros/ cannot be written): the moves that were made still get their paths
