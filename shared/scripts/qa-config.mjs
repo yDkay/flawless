@@ -544,6 +544,7 @@ function validate(loc, cfg) {
         if (!isPlainObject(u) || !str(u.id)) return err(`users.list[${i}]: needs an id string`);
         if (ids.has(u.id)) err(`users.list: the id "${u.id}" is listed twice`);
         ids.add(u.id);
+        if (u.id.startsWith('-')) warn(`users.list[${i}]: the id "${u.id}" starts with -, which a command line can read as an option; name it after -- (smoke -- <id>)`);
         if (u.ready !== undefined) checkReady(merge(app.ready, u.ready), `users.list[${i}].ready`, err);
       });
       if (str(users.default) && users.list.length && !ids.has(users.default)) warn(`users.default "${users.default}" is not in users.list`);
@@ -1301,8 +1302,9 @@ function dropLock(lock, token) {
 // Applies the migrations this branch adds that the database has not recorded, with the config's own two
 // commands (app.migrate), so a run never pauses to ask for them. Only when data.belowUiWrites allows
 // writes; a repo config reaches here only once approved (locate). One apply at a time per project (the
-// project lock above, taken before pending is read, so a list read while another run applied is never
-// used), and every outcome lands in <project home>/migrations.log. A migrate stopped by SIGINT, SIGTERM or
+// project lock above; pending is read once without it, to return at once when nothing is pending, and again
+// under it, so a list read while another run applied is never used), and every outcome lands in
+// <project home>/migrations.log. A migrate stopped by SIGINT, SIGTERM or
 // SIGHUP stops its command's process group, logs the names it was applying as interrupted, and releases
 // the lock. --dry-run and a read-only config only read the list, without the lock.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
@@ -1313,16 +1315,19 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   const m = cfg.app.migrate;
   if (!m) { console.log('no app.migrate in the config: this project\'s migrations are not a run\'s to apply'); return 3; }
   const root = loc.root || process.cwd();
-  const env = { ...shellEnv(cfg, loc.root), QA_BASE: base };
-  // Bounded so the whole command fits one 600 s Bash call: 60 s for the lock, 90 s for pending, 300 s to apply.
+  // No colours: an escape code around a name would make it another name.
+  const env = { ...shellEnv(cfg, loc.root), QA_BASE: base, NO_COLOR: '1', FORCE_COLOR: '0' };
+  // Bounded so the whole command fits one 600 s Bash call: 90 s for a first pending, 60 s for the lock, 90 s
+  // for pending again under it, 300 s to apply (540 s).
   // The list comes from stdout only, so a warning on stderr never reads as a migration. A list that may be
-  // cut, or a line that is not one name (a status table, a header), is UNKNOWN, never a guess.
+  // cut, or a line that is not one name (a status table, a header, a separator, a colour code), is UNKNOWN,
+  // never a guess: a name holds no whitespace or control character, starts with no -, ends with no :.
   const readPending = async (onChild) => {
     const p = await runShell(m.pending, { cwd: root, timeoutMs: 90000, env, onChild });
     if (p.code !== 0) return { code: 2, line: `UNKNOWN the pending command ${p.timedOut ? 'timed out' : `exited ${p.code}`}: ${oneLine(p.out)}` };
     if (p.stdoutCut) return { code: 2, line: 'UNKNOWN the pending command printed more than 20000 characters, so its list may be cut; nothing applied' };
     const lines = p.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
-    const odd = lines.find((s) => /\s/.test(s));
+    const odd = lines.find((s) => /[\s\p{Cc}]|^-|:$/u.test(s));
     if (odd) return { code: 2, line: `UNKNOWN the pending command printed a line that is not one migration name: ${JSON.stringify(oneLine(odd, 120))}; it must print only the names, one per line; nothing applied` };
     return { names: lines };
   };
@@ -1344,6 +1349,7 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   let held = false;
   let child = null; // the pending or apply command running now
   let names = null; // the names given to apply, once it runs
+  const sofar = { applied: new Set(), failed: new Set() }; // what apply printed before a stop
   let stopped = null;
   const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
   const onStop = async (sig) => {
@@ -1357,7 +1363,9 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
     }
     if (held && names) {
       const when = new Date().toISOString();
-      try { appendFileSync(logFile, names.map((n) => `${when}\t${head()}\tinterrupted\t${n}\tmigrate was stopped by ${sig} while apply ran; apply was stopped, so the database may hold some of them`).join('\n') + '\n'); } catch { /* the line below still says it */ }
+      const at = head();
+      const state = (n) => (sofar.applied.has(n) ? 'applied' : sofar.failed.has(n) ? 'failed' : 'interrupted');
+      try { appendFileSync(logFile, names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${state(n) === 'interrupted' ? `\tmigrate was stopped by ${sig} while apply ran; apply was stopped, so the database may hold it` : ''}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
     }
     if (held) dropLock(lock, owner.token);
     console.log(`UNKNOWN migrate was stopped by ${sig}${names ? ` while applying ${names.join(', ')}; the apply command was stopped` : ''}${held ? '; the lock is released' : ''}`);
@@ -1368,15 +1376,26 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   // A stop in flight owns the ending: the flow waits for its exit.
   const settle = () => (stopped ? new Promise(() => {}) : null);
   try {
+    // A first read without the lock: with nothing pending, or a list it cannot read, there is nothing to
+    // wait for, so a run on another branch never waits on this project's apply.
+    const first = await readPending(track);
+    await settle();
+    if (!first.names) { console.log(first.line); return first.code; }
+    if (!first.names.length) { console.log('none pending'); return 0; }
     try { held = await takeLock(lock, owner, 60000); } catch (e) { console.log(`UNKNOWN cannot take the lock ${lock}: ${firstLine(e)}; nothing applied`); return 2; }
     if (!held) { console.log(`UNKNOWN another apply holds ${lock} (a second run on this project, or a lock left behind); nothing applied`); return 2; }
-    // Read under the lock: a list read before it could name a migration another run applied while this one waited.
+    // Read again under the lock, and use only this list: the first could name a migration another run
+    // applied while this one waited.
     const p = await readPending(track);
     await settle();
     if (!p.names) { console.log(p.line); return p.code; }
     if (!p.names.length) { console.log('none pending'); return 0; }
     names = p.names;
-    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env, onChild: track, keep: (s) => s.startsWith('APPLIED ') || s.startsWith('FAILED ') });
+    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env, onChild: track, keep: (s) => {
+      if (s.startsWith('APPLIED ')) { sofar.applied.add(s.slice(8).trim()); return true; }
+      if (s.startsWith('FAILED ')) { const f = s.slice(7); const n = names.find((x) => f === x || f.startsWith(`${x}:`)); if (n) sofar.failed.add(n); return true; }
+      return false;
+    } });
     await settle();
     const applied = new Set(r.kept.filter((s) => s.startsWith('APPLIED ')).map((s) => s.slice(8).trim()));
     const failed = r.kept.filter((s) => s.startsWith('FAILED '));
@@ -1805,8 +1824,10 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
   const applyLog = path.join(migDb, 'apply-calls');
   const applyPid = path.join(migDb, 'apply-pid');
   const appliedDir = sh(path.join(migDb, 'applied'));
-  put(pendingSh, `for f in ${sh(path.join(migDb, 'files'))}/*; do [ -e "$f" ] || continue; n=$(basename "$f"); [ -e ${appliedDir}/"$n" ] || echo "$n"; done
-case "$QA_SELFTEST_MIG" in spaced) echo '002 with space.sql';; long) awk 'BEGIN{for(i=0;i<600;i++)printf "20261201%06d_add_column_number_to_t.sql\\n", i}';; esac
+  put(pendingSh, `for f in ${sh(path.join(migDb, 'files'))}/*; do [ -e "$f" ] || continue; n=$(basename "$f"); [ -e ${appliedDir}/"$n" ] && continue
+  if [ "$QA_SELFTEST_MIG" = tty ] && [ -z "$NO_COLOR" ]; then printf '\\033[32m%s\\033[0m\\n' "$n"; else echo "$n"; fi; done
+case "$QA_SELFTEST_MIG" in spaced) echo '002 with space.sql';; header) echo 'Pending:';; separator) echo '--------';;
+  ansi) printf '\\033[32m002_c.sql\\033[0m\\n';; long) awk 'BEGIN{for(i=0;i<600;i++)printf "20261201%06d_add_column_number_to_t.sql\\n", i}';; esac
 `);
   put(applySh, `echo $$ > ${sh(applyPid)}
 for n in "$@"; do echo "$n" >> ${sh(applyLog)}; sleep "\${QA_SELFTEST_MIG_SLEEP:-0}"
@@ -1843,10 +1864,21 @@ done; exit 0
     run(`migrate ${typo} is a usage error`, ['migrate', migBase, typo], { ...migAs(), runs: '', code: 64 });
     noneApplied(`migrate ${typo}`);
   }
+  run('a user id that starts with - is not an option for get', ['get', '-x'], { ...migAs(), code: 1 });
+  run('a bare -- ends the options', ['get', '--', 'project'], { ...migAs(), has: ['"mig"'] });
+  run('tidy -n is a usage error', ['tidy', '-n'], { ...migAs(), runs: '', code: 64 });
   run('tidy --dryrun is a usage error', ['tidy', '--dryrun'], { ...migAs(), runs: '', code: 64, has: ['unknown option --dryrun for tidy'] });
   migReset('001_a.sql');
   run('a pending line with a space is unknown', ['migrate', migBase], { ...migAs('spaced'), code: 2, has: ['UNKNOWN the pending command printed a line that is not one migration name: "002 with space.sql"'] });
   noneApplied('a pending line with a space');
+  migReset('001_a.sql');
+  for (const [shape, line] of [['header', 'Pending:'], ['separator', '--------'], ['ansi', '\u001b[32m002_c.sql\u001b[0m']]) {
+    migReset('001_a.sql');
+    run(`a pending ${shape} line is unknown`, ['migrate', migBase], { ...migAs(shape), code: 2, has: [`not one migration name: ${JSON.stringify(line)}`] });
+    noneApplied(`a pending ${shape} line`);
+  }
+  migReset('001_a.sql');
+  run('pending and apply run with colours off', ['migrate', migBase], { ...migAs('tty'), has: ['APPLIED 001_a.sql'] });
   migReset('001_a.sql');
   run('a pending list longer than the cap is unknown', ['migrate', migBase], { ...migAs('long'), code: 2, has: ['UNKNOWN the pending command printed more than 20000 characters'] });
   noneApplied('a pending list longer than the cap');
@@ -1862,6 +1894,14 @@ done; exit 0
     const [ra, rb] = await Promise.all([a.done, b.done]);
     migCheck('two migrates at once apply each migration once, and both exit 0', ra.code === 0 && rb.code === 0 && applyCalls().length === 1, `exits ${ra.code}, ${rb.code}; apply calls ${applyCalls().length}; ${ra.o()} | ${rb.o()}`);
   }
+  migReset();
+  mkdirSync(migLock);
+  writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'live', child: null }));
+  {
+    const t0 = Date.now();
+    run('with nothing pending, migrate does not wait for another apply\'s lock', ['migrate', migBase], { ...migAs(), has: ['none pending'] });
+    migCheck('with nothing pending, migrate returns at once', Date.now() - t0 < 20000, `it took ${Math.round((Date.now() - t0) / 1000)} s`);
+  }
   migReset('001_a.sql');
   mkdirSync(migLock);
   const old = new Date(Date.now() - 31 * 60000);
@@ -1871,19 +1911,19 @@ done; exit 0
   mkdirSync(migLock);
   writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, host: os.hostname(), token: 'gone', child: null }));
   run('a fresh lock whose owner no longer runs is taken over at once', ['migrate', migBase], { ...migAs(), has: ['APPLIED 001_a.sql'] });
-  migReset('001_a.sql');
+  migReset('001_a.sql', '002_b.sql');
   rmSync(applyPid, { force: true });
   {
-    const a = migSpawn({ QA_SELFTEST_MIG_SLEEP: '30' });
-    const until = Date.now() + 10000;
-    while (!applyCalls().length && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    const a = migSpawn({ QA_SELFTEST_MIG_SLEEP: '2' });
+    const until = Date.now() + 15000;
+    while (applyCalls().length < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
     a.child.kill('SIGTERM');
     const ra = await a.done;
     const pid = existsSync(applyPid) ? Number(readFileSync(applyPid, 'utf8').trim()) : 0;
     const logged = existsSync(path.join(migHome, 'migrations.log')) ? readFileSync(path.join(migHome, 'migrations.log'), 'utf8') : '';
     migCheck('an interrupted migrate stops its apply, logs it and releases the lock',
-      ra.code === 143 && !existsSync(migLock) && pid > 1 && !pidAlive(pid, true) && /\tinterrupted\t001_a\.sql\t/.test(logged),
-      `exit ${ra.code}; lock ${existsSync(migLock) ? 'left' : 'gone'}; apply ${pid > 1 && pidAlive(pid, true) ? 'still running' : 'stopped'}; ${ra.o()}`);
+      ra.code === 143 && !existsSync(migLock) && pid > 1 && !pidAlive(pid, true) && /\tapplied\t001_a\.sql\n/.test(logged) && /\tinterrupted\t002_b\.sql\t/.test(logged),
+      `exit ${ra.code}; lock ${existsSync(migLock) ? 'left' : 'gone'}; apply ${pid > 1 && pidAlive(pid, true) ? 'still running' : 'stopped'}; ${ra.o()}; log: ${logged.trim()}`);
     if (pid > 1) try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
   }
 
@@ -1978,8 +2018,11 @@ const CONFIG_EXIT = {
   start: { none: 5, many: 5, broken: 5 },
 };
 
-// The options each command takes (USAGE). Any other word that starts with - is a usage error, never
-// ignored, so a mistyped --dry-run cannot write.
+// The options each command takes (USAGE). Any other word that starts with -- is a usage error, never
+// ignored, so a mistyped --dry-run cannot write; for the commands that write (STRICT_FLAGS) so is a word
+// that starts with one -, such as -n. Elsewhere such a word is an argument (a user id may start with -).
+// A bare -- ends the options: every word after it is an argument.
+const STRICT_FLAGS = ['migrate', 'tidy'];
 const COMMAND_FLAGS = {
   where: [], get: [], check: [], browsers: ['--json'], health: [], smoke: [], login: ['--state'], served: [],
   migrate: ['--dry-run'], start: ['--log', '--asked'], approve: [], tidy: ['--dry-run'],
@@ -1994,9 +2037,11 @@ async function main(argv) {
   const args = [];
   let stateFile = null;
   let logFile = null;
+  let ended = plain;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (plain || !a.startsWith('-') || a === '-') { args.push(a); continue; }
+    if (!ended && a === '--') { ended = true; continue; }
+    if (ended || !a.startsWith(STRICT_FLAGS.includes(cmd) ? '-' : '--') || a === '-') { args.push(a); continue; }
     flags.push(a);
     if (a === '--state') stateFile = rest[++i] || null;
     if (a === '--log') logFile = rest[++i] || null;
