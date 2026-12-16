@@ -139,17 +139,23 @@ any other host comes back as `ask <host>: <link>`, is not fetched, and
 goes under `NOTES` as media for the orchestrator to ask about
 (`references/step-0.md`, Media), as a video does. Only after the user
 says yes to that link by name in chat does a fetch add `--approved`,
-which skips the host check for that link's own host and no other check.
+which skips the host check for that link and every redirect it makes,
+and no other check. An `ask` or `not read` line names the link without
+its query or fragment, which can carry a token; the lines come in the
+order of the links file, so the Nth line is the Nth link, and a fetch
+after a yes passes the link as the file holds it.
 
 The script fetches with `curl -q -fs --proto =https`, one request at a
 time and never with `-L`, an image with the 60 s and 20 MB caps for the
 whole chain, the link passed as an argument and never through a shell.
 It follows a redirect itself, at most 5, and checks the URL each one
 names the way it checks a link before anything is sent to it: one to
-another host comes back as `ask <host>: <the redirect's URL>`, asked
-about by that URL like any other host's link (`--approved` on the
-original link does not cover it), and one to plain http, a port or a
-user name, or a loop, is not read. Only the code host's own storage is
+another host comes back as `ask <that host>: <link>`, asked about like
+any other host's link (a yes and `--approved` then cover its
+redirects), and one to plain http, a port or a user name, or a loop, is
+not read, approved or not. With `-q` first, curl reads no `~/.curlrc`:
+a proxy must come from `HTTPS_PROXY` and `NO_PROXY`, and a CA bundle
+from `CURL_CA_BUNDLE`. Only the code host's own storage is
 followed without asking: a redirect from `github.com` to
 `github-production-user-asset-6210df.s3.amazonaws.com` (GitHub's), and
 one from `bitbucket.org` to `bbuseruploads.s3.amazonaws.com` (Bitbucket
@@ -161,9 +167,10 @@ requests (`gh api` for a `github.com` link, the contents
 API for a `raw.githubusercontent.com` link, `gh api --hostname` for a
 GitHub Enterprise remote, `glab api "projects/:id/uploads/..."` for a
 GitLab upload link, GitLab 17.4 or newer). The CLI runs through a
-filter in the script that lets it reach only those hosts, its API and
-the code host's storage, so a redirect it follows is held to the same
-hosts; one sent elsewhere is not read, with the host named. Other `.githubusercontent.com`
+filter in the script that lets it reach only the code host's own hosts,
+its API and its storage (any host with `--approved`), through the
+user's own proxy when `HTTPS_PROXY` names one; a redirect it follows
+elsewhere is not read, with the host named. Other `.githubusercontent.com`
 links are signed and expire: on `not read (HTTP error, a signed link ...)`,
 read the PR once more for a fresh link and fetch that. It deletes a
 file that is not `image/*` (an image), an HTML or text page (a video),

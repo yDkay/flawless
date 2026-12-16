@@ -318,7 +318,7 @@ A session kept only in session storage is not in the storage state, so the clip 
 
 ## This machine only
 
-The app URL must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in `.localhost`, or the runner stops with `NOT RUN`. A `page.goto` to another host is refused before it happens. A page that heads off this machine, directly, through a redirect or in a popup, is stopped before its request is sent, and ends the run as a `SCRIPT ERROR`. The request helper (`request`, `page.request`, `context.request`) refuses other hosts. The page's own background requests to other hosts (third-party assets and frames, an upload, a hosted API, analytics) are not stopped; a write among them (a fetch, an XHR, a beacon, a form post in a frame) or a live connection to another host is named after the run in a `NOTE:` line.
+The app URL must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in `.localhost`, or the runner stops with `NOT RUN`. A `page.goto` to another host is refused before it happens. A page that heads off this machine, directly, through a redirect or in a popup, is stopped before its request is sent, and ends the run as a `SCRIPT ERROR`. The request helper (`request`, `page.request`, `context.request`) refuses other hosts. The page's own background requests to other hosts (third-party assets and frames, a prefetch or prerender, an upload, a hosted API, analytics) are not stopped; a write among them (a fetch, an XHR, a beacon, a form post in a frame) or a live connection to another host is named after the run in a `NOTE:` line.
 
 ## What the viewer sees
 

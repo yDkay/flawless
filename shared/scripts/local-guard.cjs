@@ -10,9 +10,11 @@
 // headed for a host that is not this machine (localhost, 127.0.0.1, [::1] or a name ending in .localhost)
 // is failed with BlockedByClient: the command that made it fails with net::ERR_BLOCKED_BY_CLIENT, and no
 // request reaches that host. Full Chromium (the CLI's browser) may still open a connection to the host
-// before the stop (a TCP connect, a TLS hello naming it); no request is sent on it. A frame the guard
-// cannot place counts as a main frame, so its request is stopped. The page's own requests to other hosts
-// (a CDN font, an analytics call) and its iframes go through, as the docs allow.
+// before the stop (a TCP connect, a TLS hello naming it); no request is sent on it. Chromium places the
+// frame: a page target is a main frame; an iframe target, or no target at all (Chromium answers "No
+// target with given id", which is an in-process iframe), is a subframe; any other answer or error counts
+// as a main frame, so its request is stopped. The page's own requests to other hosts (a CDN font, an
+// analytics call, a prefetch or prerender it asks for) and its iframes go through, as the docs allow.
 //
 // Two backstops stay. A route on the browser context aborts a main-frame navigation off this machine: it
 // is set once by the context's first page, as keepLocal's is, since the CLI runs this only after a page

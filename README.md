@@ -120,7 +120,7 @@ Costs are at API prices, measured on Opus 5.5 at xhigh effort; on a Claude plan 
 ## Safety
 
 - **What it runs:** its own scripts, the Playwright scripts Claude writes per test case, your config's sign-in and checks, and tools such as `git`, `gh` and `ffmpeg`.
-- **What it sends:** browsers drive only your local app. A page that heads to another host, directly or through a redirect, is stopped before its request is sent; the page's own requests (a font, your app's calls to outside services) go out as when you click through it. What the skills read goes to the model, as in any Claude Code session; no telemetry.
+- **What it sends:** browsers drive only your local app. A page that heads to another host, directly or through a redirect, is stopped before its request is sent; the page's own requests (a font, a prefetch, your app's calls to outside services) go out as when you click through it. What the skills read goes to the model, as in any Claude Code session; no telemetry.
 - **What it changes:** your local app's data, through its pages as your test users: test records, and settings and roles it puts back. Your branch's own new migrations run when your config has `app.migrate`. Its files go under `~/qa/`, your test users' sign-in sessions among them, so treat that folder as sensitive. A `qa` re-test may fast-forward your branch, and a fix session you start makes one local commit.
 - **What it never does:** touch production, write to your tracker, or text or email a real person. Nothing is posted or pushed.
 
