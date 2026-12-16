@@ -208,12 +208,18 @@ there is one, as When it fails would.
    `alerts.log`. Then the ground check, and carry on. Exit 0 with
    `REPAIRED after <n> s: ...`: nothing was started, so there is no stop
    command; it is one of the run's repairs (Who repairs), with its line
-   in `alerts.log`. Then the ground check, and carry on.
+   in `alerts.log`. Then the ground check, and carry on. Exit 0 with
+   `UP after <n> s: started by another run`: another session started
+   it, so this run records no stop command. Then the ground check, and
+   carry on.
 3. Exit 2 (`NOT UP` or `EXITED`), exit 4 (`PARTLY UP`, or `NOT STARTED`
    when a piece the command does not start is down; a `PARTLY UP` that
    names an `app.repairs` entry is a repair that did not help, not tried
    again in this run), or a third outage in one run: the HOLD of When it fails, quoting what `start` printed,
    the last lines of its log, and the stop command when it printed one.
+   A `NOT UP` line that ends `nothing started` waited for another
+   session's start: this call ran no command and wrote no log, so quote
+   the other run's log only when you know it.
 
 At most two starts a run. The app a run started keeps running after the
 run, and the final message names its stop command.

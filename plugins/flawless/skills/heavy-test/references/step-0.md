@@ -172,10 +172,12 @@ here at the start. An unanswered question never holds a step (below).
   `MIGRATIONS:` line (lead-dispatch.md), step 3 audits it as a
   migration finding, and the items that need its schema are ⬜ with
   `migration <name> fails when applied: <why>`; the ones it applied
-  before it stay. Exit 2: the environment (the
-  database, a lock another apply holds, a timeout), never the branch:
-  run `migrate` once more right before the step 2 lead, and when it
-  still fails the items that need the schema are ⬜ with its line.
+  before it stay. Exit 2: the environment or the config (the
+  database, a lock another apply holds, a timeout, a `pending` list
+  the loader cannot read), never the branch: run `migrate` once more
+  right before the step 2 lead, and when it still fails the items
+  that need the schema are ⬜ with its line. Any other exit (64, or a
+  signal's) is not the branch's either: the same as exit 2.
   Exit 3 (no `app.migrate`) or 4 (writes not allowed): nothing is
   applied; a migration the branch adds that the stack has not applied
   leaves the items that need it ⬜, said once in the start message.
