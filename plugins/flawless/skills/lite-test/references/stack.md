@@ -344,8 +344,10 @@ the final message's On your behalf line names them. Exit 1: the
 a deploy would fail): a ❌ case of its own, with the loader's line and
 the file's line that throws as its evidence; the cases that need its
 schema are ⬜ with `migration <name> fails when applied`. Exit 2: the
-environment (the database, a lock, a timeout); try once more before the
-first case, then the cases that need it are ⬜ with the loader's line.
+environment or the config (the database, a lock, a timeout, a `pending`
+list the loader cannot read), never the branch; try once more before
+the first case, then the cases that need it are ⬜ with the loader's
+line. Any other exit (64, or a signal's) is handled as exit 2.
 Exit 3 or 4 (no `app.migrate`, or writes not allowed): the cases that
 need it are ⬜ with `migration <name> not applied`. A migration that
 drops or renames a column or a table, changes a type, adds NOT NULL,

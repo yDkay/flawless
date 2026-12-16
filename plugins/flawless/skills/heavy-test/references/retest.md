@@ -1252,12 +1252,12 @@ user does, at a HOLD with their exact step.
    own migrations: with `app.migrate` in the config and writes allowed,
    run `<loader> migrate <base sha>`, read as `references/step-0.md`'s
    migrations item reads it (exit 1 is a finding of this round, a New
-   defect, its items ⬜; exit 2 the environment). A migration file the
-   delta changed that the database already recorded (an earlier round or
-   the user applied it) stays as it was applied: never re-applied or
-   undone; the items on its tables say so, ⬜ when the change matters to
-   them. With no `app.migrate`, or writes not allowed, the items that
-   need a migration the delta adds are ⬜ with
+   defect, its items ⬜; exit 2 the environment or the config). A
+   migration file the delta changed that the database already recorded
+   (an earlier round or the user applied it) stays as it was applied:
+   never re-applied or undone; the items on its tables say so, ⬜ when
+   the change matters to them. With no `app.migrate`, or writes not
+   allowed, the items that need a migration the delta adds are ⬜ with
    `migration <name> not applied`, and Blocked names it; never a HOLD.
    A seed the delta adds is the same ⬜ (`seed <name> not applied`).
    Then the rest: when the delta changes what the stack must install or
