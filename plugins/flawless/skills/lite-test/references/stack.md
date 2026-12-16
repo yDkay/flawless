@@ -119,8 +119,10 @@ repair, which counts as that entry's one run (Repairs); for `UP after
 <n> s: started by another run`, nothing, since another session started
 it and holds its stop command. Exit 2 or 4 (`PARTLY UP`, or `NOT STARTED`
 when a piece the command does not start is down): the stop or the pause any other
-failure gets, quoting what `start` printed and its log's last lines. At
-most one start a run, as with a repair.
+failure gets, quoting what `start` printed and its log's last lines; a
+`NOT UP` line that ends `nothing started` waited for another session's
+start, so this call wrote no log: quote the other run's log only when
+you know it. At most one start a run, as with a repair.
 
 ### Does the branch break the app
 

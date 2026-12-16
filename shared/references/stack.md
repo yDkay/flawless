@@ -193,6 +193,9 @@ there is one, as When it fails would.
    names an `app.repairs` entry is a repair that did not help, not tried
    again in this run), or a third outage in one run: the HOLD of When it fails, quoting what `start` printed,
    the last lines of its log, and the stop command when it printed one.
+   A `NOT UP` line that ends `nothing started` waited for another
+   session's start: this call ran no command and wrote no log, so quote
+   the other run's log only when you know it.
 
 At most two starts a run. The app a run started keeps running after the
 run, and the final message names its stop command.

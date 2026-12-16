@@ -1050,16 +1050,20 @@ async function cmdStart(cfg, root, logFile, asked, source) {
   }
 }
 
-// Another start holds the lock: watch the health checks until they pass or the budget is up.
+// Another start holds the lock: watch the health checks until they pass, the other start ends (its lock is
+// gone or stale) with the app still down, or the budget is up.
 async function awaitOtherStart(cfg, root, lock) {
   const rs = cfg.app.restart;
   const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
   const since = Date.now();
   for (let first = true; ; first = false) {
+    // Judged before the checks, so a start that ends up between the two reads as up, never as failed.
+    const ended = lockState(lock) !== 'held';
     const now = await healthResults(cfg, root);
     const secs = Math.round((Date.now() - since) / 1000);
     if (now.every((r) => r.ok)) { console.log(first ? 'UP already: nothing started' : `UP after ${secs} s: started by another run; nothing started`); return 0; }
+    if (ended) { console.log(`NOT UP: the other run's start ended without bringing it up (${down(now)} still down after ${secs} s); nothing started`); return 2; }
     if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return 2; }
     await new Promise((r) => setTimeout(r, 5000));
   }
@@ -1844,6 +1848,27 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
     for (const f of [upA, upB]) rmSync(f, { force: true });
     rmSync(startPort, { recursive: true, force: true });
   }
+  {
+    // The other start ends without bringing the app up: its lock goes, and the waiter ends at its next check.
+    for (const f of [upA, upB, startRuns]) rmSync(f, { force: true });
+    const startLock = path.join(qaHome, 'start', '.start.lock');
+    mkdirSync(startLock, { recursive: true });
+    writeFileSync(path.join(startLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'other', child: null }));
+    setTimeout(() => rmSync(startLock, { recursive: true, force: true }), 1000);
+    const t0 = Date.now();
+    const c = spawn(process.execPath, [self, 'start', '--log', startLog], { cwd: startCo, env: { ...base, QA_HOME: qaHome, QA_SELFTEST_START: 'race' } });
+    let o = '';
+    c.stdout.on('data', (d) => { o += d; });
+    c.stderr.on('data', (d) => { o += d; });
+    const code = await new Promise((ok) => c.on('close', ok));
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const ok = code === 2 && o.includes("NOT UP: the other run's start ended without bringing it up") && secs < 15 && !existsSync(startRuns);
+    if (ok) console.log('ok a start waiting on another start ends once that start ends with the app down');
+    else { good = false; console.log(`FAIL a start waiting on another start ends once that start ends with the app down: exit ${code} after ${secs} s; command ${existsSync(startRuns) ? 'ran' : 'did not run'}; ${o.trim()}`); }
+    rmSync(startLock, { recursive: true, force: true });
+  }
+  run('approve -n is a usage error', ['approve', '-n'], { cwd: startCo, code: 64, has: ['unknown option -n for approve'] });
+  run('a command that takes no argument refuses one', ['health', 'extra'], { cwd: startCo, code: 64, has: ['health takes no argument: extra'] });
   run('start reports a command that exits non-zero', ['start', '--log', startLog], { ...as('dies'), code: 2, has: ['EXITED 7', 'broke'] });
   stopGroup(run('start reports an app not up in time, left running', ['start', '--log', startLog], { ...as('slow'), code: 2, has: ['NOT UP after', 'kill -TERM -'] }));
   run('start leaves a piece its command does not start to the user', ['start', '--log', startLog], { ...as('some'), code: 4, has: ['NOT STARTED: a down'] });
@@ -2079,10 +2104,12 @@ const CONFIG_EXIT = {
 };
 
 // The options each command takes (USAGE). Any other word that starts with -- is a usage error, never
-// ignored, so a mistyped --dry-run cannot write; for the commands that write (STRICT_FLAGS) so is a word
-// that starts with one -, such as -n. Elsewhere such a word is an argument (a user id may start with -).
-// A bare -- ends the options: every word after it is an argument.
-const STRICT_FLAGS = ['migrate', 'tidy'];
+// ignored, so a mistyped --dry-run cannot write. So is a word that starts with one -, such as -n, except for
+// the commands whose argument may start with one (a user id, a key path: LOOSE_FLAGS). A bare -- ends the
+// options: every word after it is an argument. MAX_ARGS: the most arguments each command takes; more is a
+// usage error too.
+const LOOSE_FLAGS = ['smoke', 'login', 'get'];
+const MAX_ARGS = { where: 0, get: 1, check: 0, browsers: 0, health: 0, smoke: 1, login: 1, served: Infinity, migrate: 1, start: 0, approve: 0, tidy: Infinity };
 const COMMAND_FLAGS = {
   where: [], get: [], check: [], browsers: ['--json'], health: [], smoke: [], login: ['--state'], served: [],
   migrate: ['--dry-run'], start: ['--log', '--asked'], approve: [], tidy: ['--dry-run'],
@@ -2101,7 +2128,7 @@ async function main(argv) {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!ended && a === '--') { ended = true; continue; }
-    if (ended || !a.startsWith(STRICT_FLAGS.includes(cmd) ? '-' : '--') || a === '-') { args.push(a); continue; }
+    if (ended || !a.startsWith(LOOSE_FLAGS.includes(cmd) ? '--' : '-') || a === '-') { args.push(a); continue; }
     flags.push(a);
     if (a === '--state') stateFile = rest[++i] || null;
     if (a === '--log') logFile = rest[++i] || null;
@@ -2110,6 +2137,7 @@ async function main(argv) {
   if (cmd === '--selftest') return cmdSelftest();
   const unknownFlag = COMMAND_FLAGS[cmd] && flags.find((f) => !COMMAND_FLAGS[cmd].includes(f));
   if (unknownFlag) { console.error(`unknown option ${unknownFlag} for ${cmd}\n${USAGE}`); return 64; }
+  if (cmd in MAX_ARGS && args.length > MAX_ARGS[cmd]) { console.error(`${cmd} takes ${MAX_ARGS[cmd] ? `at most ${MAX_ARGS[cmd]} argument` : 'no argument'}: ${args.slice(MAX_ARGS[cmd]).join(' ')}\n${USAGE}`); return 64; }
   if (cmd === 'browsers') {
     let b = DEFAULTS.browser;
     try { const loc = await locate(); b = resolve(loc).browser; } catch { /* no config: the defaults */ }
