@@ -1314,21 +1314,27 @@ function realPlace(p) {
   try { return path.join(realpathSync.native(dir), ...rest); } catch { return null; }
 }
 
-// The one check for a ticket folder a command writes in (tidy, replay.mjs install): its real path must be
-// exactly <QA_HOME>/<project>/tickets/<TICKET>, with QA_HOME's real path too, and the folder must not be a
-// link. So a checkout's path, a relative path that resolves into a checkout, or a ticket folder that links
-// into one is refused before anything is written. Returns { dir } (the real path) or { why }.
+// The one check for a ticket folder a command writes in (tidy, replay.mjs install): it is
+// <QA_HOME>/<project>/tickets/<TICKET> by its real path (QA_HOME's real path too), or by its plain absolute
+// path when a project or tickets folder links elsewhere (a synced folder); it is not a link itself; and its
+// real path is not in this checkout's repository. So a checkout's folder, a relative path that resolves
+// into one, or a ticket folder that links into one is refused before anything is written. Returns { dir }
+// (the real path) or { why }.
 export function ticketFolder(p) {
   const given = path.resolve(expandHome(String(p)));
   const want = `A ticket folder is ${QA_HOME}/<project>/tickets/<TICKET>`;
   if (isLink(given)) return { why: `not a ticket folder: ${given} is a link. ${want}, a real folder.` };
-  const home = realPlace(QA_HOME);
+  const fits = (home, d) => {
+    if (!home || !d) return false;
+    const rel = path.relative(home, d);
+    const parts = rel.split(path.sep);
+    return !path.isAbsolute(rel) && parts.length === 3 && parts[1] === 'tickets' && parts.every((x) => x && x !== '.' && x !== '..');
+  };
   const dir = realPlace(given);
-  const rel = home && dir ? path.relative(home, dir) : '..';
-  const parts = rel.split(path.sep);
-  if (path.isAbsolute(rel) || parts.length !== 3 || parts[1] !== 'tickets' || parts.some((x) => !x || x === '.' || x === '..')) {
+  if (!dir || !(fits(realPlace(QA_HOME), dir) || fits(path.resolve(QA_HOME), given))) {
     return { why: `not a ticket folder: ${given}${dir && dir !== given ? ` (${dir})` : ''}. ${want}.` };
   }
+  if (inRepository(dir)) return { why: `not a ticket folder: ${given} leads into this checkout's repository (${dir}). ${want}, outside it.` };
   return { dir };
 }
 
@@ -1490,7 +1496,7 @@ function tidyOne(folder, dryRun) {
     try {
       if (!dryRun) { mkdirSync(path.dirname(path.join(ticket, to)), { recursive: true }); renameSync(path.join(ticket, from), path.join(ticket, to)); }
       console.log(`${dryRun ? 'would move' : 'moved'} ${from} -> ${to}`);
-      done.add(to);
+      done.add(from);
     } catch (e) {
       failed++;
       console.log(`FAIL ${from}: ${firstLine(e)}`);
@@ -1499,7 +1505,7 @@ function tidyOne(folder, dryRun) {
   const oldDir = path.join(ticket, OLD_PROMPT_DIR);
   if (!dryRun && existsSync(oldDir) && statSync(oldDir).isDirectory() && !readdirSync(oldDir).length) rmdirSync(oldDir);
 
-  let rewrites = plan.rewrites;
+  let kitOk = plan.kit && plan.kit.kind === 'kept';
   if (plan.kit && plan.kit.kind === 'kept') console.log(plan.kit.line);
   if (plan.kit && plan.kit.kind === 'install') {
     let ok = dryRun;
@@ -1508,16 +1514,15 @@ function tidyOne(folder, dryRun) {
       ok = r.status === 0;
       if (!ok) console.log(`FAIL the replay command was not installed again (exit ${r.status}): ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`);
     }
-    if (ok) console.log(`${dryRun ? 'would install' : 'installed'} the replay command again: ${plan.kit.command}`);
-    else {
-      failed++;
-      rewrites = rewritesFor(ticket, plan.prefixes, plan.moves, plan.pointers);
-    }
+    if (ok) { kitOk = true; console.log(`${dryRun ? 'would install' : 'installed'} the replay command again: ${plan.kit.command}`); }
+    else failed++;
   }
 
   if (plan.groupsError) { failed++; console.log(`FAIL repros/groups.json: ${plan.groupsError}`); }
   else if (plan.groups) {
-    const file = path.join(ticket, 'repros', 'groups.json');
+    // Where the file is now: repros/groups.json, or still at the top when its move failed.
+    const moved = plan.moves.find((m) => m.to === 'repros/groups.json');
+    const file = path.join(ticket, moved && !dryRun && !done.has(moved.from) ? moved.from : 'repros/groups.json');
     try {
       if (!dryRun) writeFileSync(file, plan.groups.text);
       console.log(`${dryRun ? 'would rename' : 'renamed'} the index in repros/groups.json: ${plan.groups.from} -> ${plan.groups.to}`);
@@ -1529,9 +1534,15 @@ function tidyOne(folder, dryRun) {
 
   for (const l of plan.left) console.log(l);
 
-  // A file a failed move left at its old place is not rewritten.
-  rewrites = rewrites.filter(({ rel, src }) => dryRun || done.has(rel) || src === path.join(ticket, rel));
-  if (!dryRun) for (const { rel, text } of rewrites) writeFileSync(path.join(ticket, rel), text);
+  // The real run works the rewrites out again from the moves that were made, reading each file at its new
+  // place; with every move made, they are the planned ones. A path a failed move left is not rewritten.
+  let rewrites = plan.rewrites;
+  if (!dryRun) {
+    const made = plan.pointers.filter((m) => done.has(m.from));
+    const kit = kitOk ? plan.kitPointers.filter((m) => done.has(m.from)) : [];
+    rewrites = rewritesFor(ticket, plan.prefixes, [], [...made, ...kit]);
+    for (const { rel, text } of rewrites) writeFileSync(path.join(ticket, rel), text);
+  }
   if (rewrites.length) console.log(`${dryRun ? 'would rewrite' : 'rewrote'} this machine's paths in ${rewrites.length} file${rewrites.length > 1 ? 's' : ''}: ${rewrites.map((r) => r.rel).join(', ')}`);
   const n = dryRun ? plan.moves.length : done.size;
   console.log(`TIDY: ${ticket}: ${n ? `${n} ${dryRun ? 'to move' : 'moved'}` : 'already tidy'}${failed ? `, ${failed} failed` : ''}`);
@@ -1635,6 +1646,36 @@ function tidySelftest(tmp, base, self) {
   const beforeLinked = sums(linkedRepros);
   r = tidy([linkedRepros]);
   check('a ticket folder whose repros/ links out is refused, nothing moved', r.code === 1 && r.out.includes('refused: repros') && sums(linkedRepros) === beforeLinked && clean(), `exit ${r.code}: ${r.out.trim()}`);
+
+  // A project or tickets folder that links to a synced folder outside the checkout is the user's own;
+  // one that links into the checkout is not.
+  const synced = path.join(tmp, 'synced');
+  mkdirSync(path.join(synced, 'p2', 'tickets', 'T-1'), { recursive: true });
+  mkdirSync(path.join(synced, 'p3-tickets', 'T-1'), { recursive: true });
+  put(path.join(synced, 'p2', 'tickets', 'T-1', 'report-a.md'), 'a\n');
+  put(path.join(synced, 'p3-tickets', 'T-1', 'report-a.md'), 'a\n');
+  symlinkSync(path.join(synced, 'p2'), path.join(qaHome, 'p2'));
+  mkdirSync(path.join(qaHome, 'p3'), { recursive: true });
+  symlinkSync(path.join(synced, 'p3-tickets'), path.join(qaHome, 'p3', 'tickets'));
+  r = tidy([path.join(qaHome, 'p2', 'tickets', 'T-1')]);
+  check('a project folder that links to a synced folder is tidied', r.code === 0 && existsSync(path.join(synced, 'p2', 'tickets', 'T-1', 'reports', 'report-a.md')), `exit ${r.code}: ${r.out.trim()}`);
+  r = tidy([path.join(qaHome, 'p3', 'tickets', 'T-1')]);
+  check('and so is a linked tickets folder', r.code === 0 && existsSync(path.join(synced, 'p3-tickets', 'T-1', 'reports', 'report-a.md')), `exit ${r.code}: ${r.out.trim()}`);
+  symlinkSync(co, path.join(qaHome, 'p4'));
+  r = tidy([path.join(qaHome, 'p4', 'tickets', 'G-2')]);
+  check('a project folder that links into the checkout is refused', r.code === 64 && r.out.includes("leads into this checkout's repository") && clean(), `exit ${r.code}, clean ${clean()}: ${r.out.trim()}`);
+
+  // A move that fails (repros/ cannot be written): the moves that were made still get their paths
+  // rewritten, and groups.json is renamed where it stayed, with no second copy.
+  const partial = path.join(qaHome, 'p', 'tickets', 'T-PART');
+  legacy(partial);
+  mkdirSync(path.join(partial, 'repros'), { recursive: true });
+  chmodSync(path.join(partial, 'repros'), 0o555);
+  r = tidy([partial]);
+  chmodSync(path.join(partial, 'repros'), 0o755);
+  const partReport = readFileSync(path.join(partial, 'reports', 'report-abc.md'), 'utf8');
+  const topGroups = existsSync(path.join(partial, 'groups.json')) ? JSON.parse(readFileSync(path.join(partial, 'groups.json'), 'utf8')) : {};
+  check('a failed move: the others are rewritten, groups.json renamed where it stayed', r.code === 1 && partReport.includes(`${partial}/bugfix-prompts/bugfix-prompt-abc-g1.md`) && topGroups.index === 'bugfix-prompts-abc.md' && !existsSync(path.join(partial, 'repros', 'groups.json')), `exit ${r.code}; report ${partReport.trim()}; groups ${JSON.stringify(topGroups)}\n${r.out.trim()}`);
 
   // The old layout, a dry run, then the real run on the same folder: the dry run writes nothing and prints
   // the real run's lines, its verbs as "would <verb>".

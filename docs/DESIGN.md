@@ -468,8 +468,9 @@ changing one.
   It runs by itself only on an empty library, asks nothing else, and
   never stops setup (`kept-helpers.mjs warmup`, setup's step 7b). The
   map holds routes, and only the labels two different test users see
-  alike, since one user's screen can show their own name; it is never
-  written into the repository. A run goes to a mapped screen by its
+  alike and the repo's own source holds, since one user's screen can
+  show their own name and seed data is shared; it is never written into
+  the repository. A run goes to a mapped screen by its
   route instead of exploring to find it; a screen the branch changes is
   read from the branch's code, which wins over the map.
 - **Clip and replay scripts paste the helpers they call, never import
