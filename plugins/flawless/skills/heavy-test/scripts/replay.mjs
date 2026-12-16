@@ -18,6 +18,8 @@
 // From a skill's scripts/ folder:
 //
 //   node replay.mjs install <ticket folder>   copy the command, the runner and the loader into its repros/
+//   node replay.mjs refresh <ticket folder>   install again only when the folder's runner has an older verdict
+//                                             logic than this copy's (never touches the defect scripts or groups.json)
 //   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
 //                                             (only a copy that ships clip-demo/: bug-video's)
 //
@@ -73,6 +75,7 @@ function usage(note) {
   "<ticket folder>/repros/replay" group <N>      replay every defect of cause group N (repros/groups.json)
 from a skill's scripts/ folder:
   node replay.mjs install <ticket folder>
+  node replay.mjs refresh <ticket folder>
   node replay.mjs --selftest`);
   return 64;
 }
@@ -269,6 +272,15 @@ function pluginVersion() {
   return null;
 }
 
+// The version of the verdict logic in a clip runner file (clip-runner.mjs, VERDICT_LOGIC). A runner from
+// before the line was added is version 1.
+function verdictLogic(runner) {
+  let src;
+  try { src = readFileSync(runner, 'utf8'); } catch { return null; }
+  const m = /^const VERDICT_LOGIC = (\d+);/m.exec(src);
+  return m ? Number(m[1]) : 1;
+}
+
 function install(target) {
   if (!target) return usage('install needs the ticket folder: node replay.mjs install <home>/tickets/<TICKET>');
   const dir = path.resolve(expandHome(target));
@@ -286,13 +298,38 @@ function install(target) {
     copyFileSync(path.join(HERE, f), path.join(kit, f));
     chmodSync(path.join(kit, f), statSync(path.join(HERE, f)).mode & 0o777);
   }
-  writeFileSync(path.join(kit, 'installed.json'), `${JSON.stringify({ installed: new Date().toISOString(), from: HERE, version: pluginVersion() }, null, 2)}\n`);
+  writeFileSync(path.join(kit, 'installed.json'), `${JSON.stringify({ installed: new Date().toISOString(), from: HERE, version: pluginVersion(), verdictLogic: verdictLogic(RUNNER) }, null, 2)}\n`);
   const command = path.join(dir, REPROS, 'replay');
   writeFileSync(command, SHIM);
   chmodSync(command, 0o755);
   console.log(`INSTALLED: ${command}`);
   console.log(`USE: from inside the checkout under test, "${command}" <defect>, or "${command}" group <N>`);
   return 0;
+}
+
+// A ticket folder's copy stays as it was installed, so a plugin update never changes it in the middle of a
+// fix. Its verdicts may then be older than the skill's: a re-test and a new set of bugfix prompts run this
+// first, and it installs again only when the folder's runner judges by an older verdict logic. Only the three
+// tool files and the command are written, never a defect script or groups.json. A folder with no copy is left
+// alone.
+function refresh(target) {
+  if (!target) return usage('refresh needs the ticket folder: node replay.mjs refresh <home>/tickets/<TICKET>');
+  const dir = path.resolve(expandHome(target));
+  const runner = path.join(dir, REPROS, KIT_DIR, 'clip-runner.mjs');
+  const mine = verdictLogic(RUNNER);
+  if (mine === null) return stop('NOT RUN', `this copy has no clip-runner.mjs beside it in ${HERE}`);
+  const theirs = verdictLogic(runner);
+  if (theirs === null) {
+    console.log(`NO KIT: ${path.join(dir, REPROS)} holds no replay command; nothing to refresh`);
+    return 0;
+  }
+  if (theirs >= mine) {
+    console.log(`CURRENT: ${path.join(dir, REPROS, 'replay')} (verdict logic ${theirs})`);
+    return 0;
+  }
+  const code = install(target);
+  if (code === 0) console.log(`REFRESHED: ${path.join(dir, REPROS, 'replay')} (verdict logic ${theirs} to ${mine}); the defect scripts and groups.json are unchanged`);
+  return code;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -320,6 +357,12 @@ export default {
   },
 };
 `;
+
+// A defect whose check matches both headings of the demo page with a one-element matcher: a strict mode
+// violation, so the replay says SCRIPT ERROR, never REPRODUCED.
+const DEFECT_4 = DEFECT_2.replace('Replay self-test: a defect that does not happen on the demo page, so its replay says NOT REPRODUCED.', 'Replay self-test: a check whose locator matches two elements, so its replay says SCRIPT ERROR.')
+  .replace('Defect 2: a task without a comma is dropped', 'Defect 4: the heading is missing')
+  .replace("await expect(page.getByRole('listitem').filter({ hasText: 'Buy bread' })).toBeVisible({ timeout: 2000 });", "await expect(page.getByRole('heading')).toBeVisible({ timeout: 2000 });");
 
 function selftestPlaywright() {
   const flag = flagValue('playwright');
@@ -403,12 +446,25 @@ async function selftest() {
 
     copyFileSync(path.join(demo, 'bug-demo.mjs'), path.join(repros, 'defect-1.mjs'));
     writeFileSync(path.join(repros, 'defect-2.mjs'), DEFECT_2);
-    writeFileSync(path.join(repros, 'groups.json'), `${JSON.stringify({ sha: 'selftest', set: 'bugfix-prompt-selftest', groups: [{ group: 1, defects: [1, 2] }, { group: 2, defects: [3], noReplay: [3] }] }, null, 2)}\n`);
+    writeFileSync(path.join(repros, 'defect-4.mjs'), DEFECT_4);
+    writeFileSync(path.join(repros, 'groups.json'), `${JSON.stringify({ sha: 'selftest', set: 'bugfix-prompt-selftest', groups: [{ group: 1, defects: [1, 2] }, { group: 2, defects: [3], noReplay: [3] }, { group: 3, defects: [4] }] }, null, 2)}\n`);
 
     await expectRun('replay 1 reproduces', command, ['1'], { has: ['RESULT: REPRODUCED', 'TIME:', 'DEFECT 1: REPRODUCED'] });
     await expectRun('replay group 1 runs both defects', command, ['group', '1'], { has: ['(groups.json, bugfix-prompt-selftest)', 'DEFECT 1: REPRODUCED', 'DEFECT 2: NOT REPRODUCED', 'GROUP 1: 1 REPRODUCED, 1 NOT REPRODUCED'] });
     await expectRun('replay group 2 lists its defect without running it', command, ['group', '2'], { has: ['DEFECT 3: NO REPLAY', 'GROUP 2: 1 NO REPLAY'] });
-    await expectRun('replay with no argument lists the scripts and groups', command, [], { has: ['defect scripts in', ': 1, 2', 'group 1: defects 1, 2'] });
+    await expectRun('replay group 3: a locator that matches two elements is a script error', command, ['group', '3'], { code: 2, has: ['strict mode violation', 'DEFECT 4: SCRIPT ERROR', 'GROUP 3: 1 SCRIPT ERROR'] });
+    await expectRun('replay with no argument lists the scripts and groups', command, [], { has: ['defect scripts in', ': 1, 2, 4', 'group 1: defects 1, 2'] });
+    // refresh: a current copy is left alone; an older runner is replaced, and nothing else in repros/ changes.
+    const replayJs = path.join(HERE, 'replay.mjs');
+    await expectRun('refresh leaves a current copy', process.execPath, [replayJs, 'refresh', ticket], { cwd: tmp, has: ['CURRENT:'] });
+    const kitRunner = path.join(repros, KIT_DIR, 'clip-runner.mjs');
+    writeFileSync(kitRunner, readFileSync(kitRunner, 'utf8').replace(/^const VERDICT_LOGIC = \d+;$/m, '// (a runner from before the verdict logic had a version)'));
+    const others = ['defect-1.mjs', 'defect-2.mjs', 'defect-4.mjs', 'groups.json'].map((f) => [f, readFileSync(path.join(repros, f))]);
+    await expectRun('refresh installs again over an older runner', process.execPath, [replayJs, 'refresh', ticket], { cwd: tmp, has: ['REFRESHED:', 'verdict logic 1 to'] });
+    if (!readFileSync(kitRunner).equals(readFileSync(RUNNER))) fail('refresh', 'the runner in the ticket folder is not the current one');
+    else if (!others.every(([f, b]) => readFileSync(path.join(repros, f)).equals(b))) fail('refresh', 'a defect script or groups.json changed');
+    else ok('refresh replaced the runner and left the defect scripts and groups.json as they were');
+    await expectRun('refresh leaves a ticket folder with no copy', process.execPath, [replayJs, 'refresh', path.join(home, 'tickets', 'DEMO-2')], { cwd: tmp, has: ['NO KIT:'] });
     await expectRun('replay 9 has no script', command, ['9'], { code: 3, has: ['DEFECT 9: NO SCRIPT'] });
     await expectRun('replay group 7 is not a group', command, ['group', '7'], { code: 64, has: ['no group 7'] });
     await expectRun('replay outside the checkout is not run', command, ['1'], { cwd: tmp, code: 3, has: ['RESULT: NOT RUN', 'inside the checkout'] });
@@ -430,6 +486,7 @@ let code;
 if (flags.includes('--help')) code = usage();
 else if (flags.includes('--selftest')) code = await selftest();
 else if (positional[0] === 'install') code = install(positional[1]);
+else if (positional[0] === 'refresh') code = refresh(positional[1]);
 else if (!TICKET_DIR) code = usage(`this is a skill's copy. Replay with the ticket folder's copy, "<ticket folder>/repros/replay"; put it there with: node "${path.join(HERE, 'replay.mjs')}" install <ticket folder>`);
 else if (!positional.length) code = list();
 else if (positional[0] === 'group') code = positional.length === 2 ? await replayGroup(positional[1]) : usage('"replay group" takes one group number: replay group 1');

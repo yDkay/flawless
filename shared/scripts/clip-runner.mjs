@@ -24,6 +24,8 @@
 //
 // Flags: --layout=side|full, --headed, --no-trace, --gif, --keep-previous, --slow=<ms>, --size=WxH,
 //        --out=<dir>, --playwright=<dir>, --replay (which ignores the video flags)
+//   node clip-runner.mjs --version                print the version of the verdict logic (RUNNER: verdict logic <n>)
+//
 // Exit codes, in both modes: 0 a bug clip's verdict (REPRODUCED or NOT REPRODUCED) or a VERIFIED pass clip;
 // 1 a FAILED pass clip; 2 SCRIPT ERROR (fix the script); 3 NOT RUN (something outside the script is missing).
 import { spawnSync } from 'node:child_process';
@@ -46,6 +48,11 @@ const LAYOUTS = ['side', 'full'];
 // What a script's `hide` may leave out of the frame, when it would put something private on screen: the
 // page address past the host, the signed-in user's id, the texts of the console and network errors.
 const HIDEABLE = ['address', 'user', 'errors'];
+// The version of the rules that turn a check's outcome into a verdict. Every RESULT ends with a RUNNER line
+// that names it, and replay.mjs reads it from this file, so a ticket folder's copy older than the skill's is
+// installed again (replay.mjs refresh). Raise it whenever a script could get another verdict than before.
+// 2: a locator that did not resolve, and a failing expect() a check caught, are a SCRIPT ERROR.
+const VERDICT_LOGIC = 2;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -69,14 +76,17 @@ class CheckFailed extends Error {}
 // Playwright's expect, counting each assertion when it settles, passed or failed. A check() is judged
 // only on assertions that ran to the end inside it: a callback that ran none (an empty one, or one whose
 // every expect sits in a branch not taken, or was never awaited) proves nothing, so it is a SCRIPT ERROR.
-// `.not`, `.resolves`, `.rejects`, `expect.soft` and `expect.poll` count the same way.
+// The failed ones are counted apart too: a check that caught a failing expect() and went on is a SCRIPT
+// ERROR, never a verdict. `.not`, `.resolves`, `.rejects`, `expect.soft` and `expect.poll` count the same
+// way. The callback of `expect(fn).toPass()` counts in a scope of its own, since its failed tries are
+// retried: only the toPass assertion itself counts for the check.
 // tally.scope is the count in force when an assertion starts; check() gives each callback its own, so an
 // assertion left running by an earlier step never counts for it.
 function countingExpect(base, tally) {
   const settle = (r) => {
     const s = tally.scope;
     s.started += 1;
-    if (r && typeof r.then === 'function') return r.then((x) => { s.done += 1; return x; }, (e) => { s.done += 1; throw e; });
+    if (r && typeof r.then === 'function') return r.then((x) => { s.done += 1; return x; }, (e) => { s.done += 1; s.failed = (s.failed || 0) + 1; throw e; });
     s.done += 1;
     return r;
   };
@@ -87,7 +97,7 @@ function countingExpect(base, tally) {
       if (typeof v !== 'function' || typeof p !== 'string' || !p.startsWith('to')) return v;
       return (...a) => {
         let r;
-        try { r = v.apply(t, a); } catch (e) { tally.scope.started += 1; tally.scope.done += 1; throw e; }
+        try { r = v.apply(t, a); } catch (e) { const s = tally.scope; s.started += 1; s.done += 1; s.failed = (s.failed || 0) + 1; throw e; }
         return settle(r);
       };
     },
@@ -95,7 +105,17 @@ function countingExpect(base, tally) {
   // What a check asserted on is noted too (tally.scope.subjects, when the scope keeps one), so the clip
   // can point at the place the check looked.
   const note = (a) => { if (tally.scope.subjects) tally.scope.subjects.push(a[0]); };
-  const wrapped = (...a) => { note(a); return matchers(base(...a)); };
+  const isolate = (fn) => async (...x) => {
+    const saved = tally.scope;
+    tally.scope = { started: 0, done: 0, failed: 0 };
+    try { return await fn(...x); } finally { tally.scope = saved; }
+  };
+  const wrapped = (...a) => {
+    note(a);
+    const m = matchers(base(...a));
+    if (typeof a[0] !== 'function') return m;
+    return new Proxy(m, { get(t, p) { return p === 'toPass' ? (...o) => matchers(base(isolate(a[0]), ...a.slice(1))).toPass(...o) : Reflect.get(t, p, t); } });
+  };
   return new Proxy(wrapped, {
     get(_, p) {
       const v = Reflect.get(base, p, base);
@@ -109,6 +129,25 @@ function countingExpect(base, tally) {
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 300);
 const tail = (s) => String(s ?? '').trim().split('\n').slice(-4).join(' ').slice(-400);
+// An expect() message above its call log, without colors.
+const headOf = (e) => String(e?.message ?? '').replace(/\x1b\[[0-9;]*m/g, '').split(/\n\s*Call log:/i)[0];
+// What stopped a locator assertion before it compared anything: the Error line of its message, when it is not
+// "element(s) not found" (a strict mode violation, a selector that does not parse, an unknown engine). Only a
+// locator matcher (a Locator line) that received no value counts, so a plain matcher on a text that holds an
+// "Error:" line stays a verdict. Playwright 1.63 and 1.64 word it the same way.
+function locatorProblem(e) {
+  if (!e || e.matcherResult === undefined || e.matcherResult.actual !== undefined) return null;
+  const head = headOf(e);
+  if (!/^\s*Locator:/m.test(head)) return null;
+  const m = head.match(/^\s*Error: (.+)$/m);
+  if (!m || /^element\(s\) not found/.test(m[1].trim())) return null;
+  return m[1].trim();
+}
+// The lines of an expect() message that say what the page had: its Received and Error lines, which firstLine leaves out.
+const keyLines = (e) => {
+  const k = headOf(e).split('\n').map((l) => l.trim()).filter((l) => /^(Received|Error)\b/.test(l));
+  return k.length ? ` | ${k.join(' ').slice(0, 200)}` : '';
+};
 
 // ---------------------------------------------------------------------------------------------------------
 // This machine only.
@@ -772,18 +811,26 @@ async function record(scriptArg, { demo = false, outDir: outOverride = null, rep
       // A replay waits the step's settle once, here, so the check judges the page as long after the last
       // action as the clip's check does. A "should not show" check would otherwise pass before it shows.
       if (replay) await pause(settle);
-      // Only an expect() that fails is a verdict. Any other error (a typo, a refused URL, an action that
-      // timed out) is the script's, never a reproduction or a failed claim. A callback that returns with no
-      // expect() finished inside it asserted nothing, so it is the script's too: never VERIFIED, never NOT
-      // REPRODUCED.
-      const isVerdict = (e) => e && e.matcherResult !== undefined;
-      const own = { started: 0, done: 0, subjects: [] };
+      // Only an expect() that compared the page and failed is a verdict. Any other error (a typo, a refused
+      // URL, an action that timed out, a locator that matched two elements or does not parse) is the
+      // script's, never a reproduction or a failed claim. A callback that returns with no expect() finished
+      // inside it asserted nothing, and one that caught a failing expect() hid it: both are the script's
+      // too, never VERIFIED, never NOT REPRODUCED.
+      const isVerdict = (e) => e && e.matcherResult !== undefined && locatorProblem(e) === null;
+      const notVerdict = (e) => {
+        const why = locatorProblem(e);
+        return new ScriptError(why
+          ? `check "${label}": the locator did not resolve: ${why.replace(/[\s:.]+$/, '').slice(0, 200)}; this is no verdict: make the locator find the one element the check is about`
+          : `check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+      };
+      const own = { started: 0, done: 0, failed: 0, subjects: [] };
       const outer = tally.scope;
       const asserted = async () => {
         tally.scope = own;
         try { await fn(); } finally { tally.scope = outer; }
         if (own.started > own.done) throw new ScriptError(`check "${label}" returned before an expect() inside it finished: await every expect() in a check`);
         if (own.done === 0) throw new ScriptError(`check "${label}" ran no expect(), so it proves nothing: assert the claim with expect() on a path the check always takes`);
+        if (own.failed) throw new ScriptError(`check "${label}" caught ${own.failed} failing expect() and went on: let a failing expect() throw (for a thing that may or may not show, read it with isVisible() or count())`);
       };
       // The check is judged: the log gets the result, when it came, and where the check looked.
       const judge = async (ok) => {
@@ -803,9 +850,9 @@ async function record(scriptArg, { demo = false, outDir: outOverride = null, rep
           detail = `${label}: passed`;
         } catch (e) {
           if (e instanceof ScriptError) throw e;
-          if (!isVerdict(e)) throw new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+          if (!isVerdict(e)) throw notVerdict(e);
           status = 'REPRODUCED';
-          detail = `${label}: ${firstLine(e.message)}`;
+          detail = `${label}: ${firstLine(e.message)}${keyLines(e)}`;
         }
         await judge(status === 'NOT_REPRODUCED');
         return;
@@ -814,10 +861,10 @@ async function record(scriptArg, { demo = false, outDir: outOverride = null, rep
         await asserted();
       } catch (e) {
         if (e instanceof ScriptError) throw e;
-        if (!isVerdict(e)) throw new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+        if (!isVerdict(e)) throw notVerdict(e);
         checks.push({ label, ok: false });
         status = 'FAILED';
-        detail = `${label}: ${firstLine(e.message)}`;
+        detail = `${label}: ${firstLine(e.message)}${keyLines(e)}`;
         await judge(false);
         throw new CheckFailed(detail);
       }
@@ -1027,6 +1074,7 @@ function printResult(r) {
   }
   if (r.offMachineWrites && r.offMachineWrites.length) console.log(`NOTE: the page sent writes to hosts off this machine: ${r.offMachineWrites.join(', ')}`);
   if (r.trace) console.log(`TRACE: ${r.trace}`);
+  console.log(`RUNNER: verdict logic ${VERDICT_LOGIC}`);
   return EXIT[r.status];
 }
 
@@ -1128,8 +1176,8 @@ async function preflight() {
   return bad ? 3 : 0;
 }
 
-// The runner's own guards, on throwaway scripts against the demo page: a check that asserts nothing is
-// never a verdict, a run that stops before its mp4 is made never costs the earlier clip, and a finished
+// The runner's own guards, on throwaway scripts against the demo page: a check that asserts nothing, a
+// locator that does not resolve, and a failing expect() a check caught are never a verdict, a run that stops before its mp4 is made never costs the earlier clip, and a finished
 // clip keeps its recording, from which --remake draws it in the other layout. Replays only, unless
 // recording is asked for (the clip cases, which need ffmpeg).
 async function selftestGuards({ replay }) {
@@ -1154,10 +1202,29 @@ async function selftestGuards({ replay }) {
       ['real-pass', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); await expect(${heading}).not.toHaveText('nothing like this'); await expect.poll(async () => 1).toBe(1); });`, 'VERIFIED', 'a check with awaited assertions (not, poll) is verified'],
       ['real-bug', 'bug', `await check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 500 }); });`, 'REPRODUCED', 'a failing expect is still a reproduction'],
       ['broken', 'pass', "await check('Broken', async () => { throw new Error('not an assertion'); });", 'SCRIPT_ERROR', 'any other error in a check is still a script error'],
+      // A locator that does not resolve compares nothing (the demo page has two headings, h2 and h3).
+      ['malformed-bug', 'bug', "await check('Bad selector', async () => { await expect(page.locator('h2[')).toHaveText('New task', { timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse is a script error, never REPRODUCED', 'the locator did not resolve: Unexpected token'],
+      ['malformed-pass', 'pass', "await check('Bad selector', async () => { await expect(page.locator('h2[')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse is a script error, never FAILED', 'the locator did not resolve'],
+      ['malformed-not', 'bug', "await check('Bad selector', async () => { await expect(page.locator('h2[')).not.toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse under .not is a script error', 'the locator did not resolve'],
+      ['engine-bug', 'bug', "await check('Unknown engine', async () => { await expect(page.locator('foo=bar')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'an unknown selector engine is a script error', 'Unknown engine'],
+      ['ambiguous-bug', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a one-element matcher on two elements is a script error, never REPRODUCED', 'strict mode violation'],
+      ['ambiguous-text', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading')).toHaveText('New task', { timeout: 500 }); });", 'SCRIPT_ERROR', 'a strict mode violation is a script error even when the first match has the text', 'strict mode violation'],
+      ['ambiguous-not', 'pass', "await check('Two headings', async () => { await expect(page.getByRole('heading')).not.toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a strict mode violation under .not is a script error, never FAILED', 'strict mode violation'],
+      // A real comparison stays a verdict, and its DETAIL says what the page had.
+      ['absent', 'bug', "await check('Banner shows', async () => { await expect(page.locator('#never')).toBeVisible({ timeout: 500 }); });", 'REPRODUCED', 'an element that is not there is still a reproduction', 'Error: element(s) not found'],
+      ['mismatch', 'bug', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'REPRODUCED', 'a mismatch is still a reproduction, and DETAIL keeps the Received line', 'Received: "New task"'],
+      ['error-text', 'bug', "await check('Text reads', async () => { await expect('Saving\\nError: could not save').toContain('Saved'); });", 'REPRODUCED', 'a plain matcher on a text with an Error line is still a reproduction'],
+      ['mismatch-pass', 'pass', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'FAILED', 'a mismatch in a pass check is FAILED, and DETAIL keeps the Received line', 'Received: "New task"'],
+      // A failing expect() the check caught is hidden, so it is the script's.
+      ['caught-bug', 'bug', `await check('Caught', async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 300 }); } catch {} });`, 'SCRIPT_ERROR', 'a bug check that caught its failing expect is a script error, never NOT REPRODUCED', 'caught 1 failing expect()'],
+      ['caught-pass', 'pass', `await check('Caught', async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 300 }); } catch {} await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a pass check that caught a failing expect is a script error, never VERIFIED', 'caught 1 failing expect()'],
+      // toPass retries its callback: its failed tries are not the check's.
+      ['topass-ok', 'pass', `await check('Recovers', async () => { let n = 0; await expect(async () => { n += 1; await expect(${heading}).toHaveText(n < 2 ? 'Nothing like this' : 'New task', { timeout: 300 }); }).toPass({ timeout: 4000 }); });`, 'VERIFIED', 'a toPass whose first try fails and a later one passes is verified'],
+      ['topass-fail', 'pass', `await check('Never', async () => { await expect(async () => { await expect(${heading}).toHaveText('Nothing like this', { timeout: 200 }); }).toPass({ timeout: 1200 }); });`, 'FAILED', 'a toPass that never passes is FAILED'],
     ];
-    for (const [name, kind, body, want, label] of cases) {
+    for (const [name, kind, body, want, label, inDetail] of cases) {
       const r = await run(script(name, kind, body), { outDir: path.join(dir, 'out'), replay: true });
-      say(r.status === want, label, `${LABEL[r.status]}: ${r.detail}`);
+      say(r.status === want && (!inDetail || String(r.detail).includes(inDetail)), label, `${LABEL[r.status]}: ${r.detail}`);
     }
     if (replay) return good;
     // Clip cases: the earlier clip, trace and gif stay until this run's mp4 is made.
@@ -1247,6 +1314,7 @@ const HELP = `usage:
   node clip-runner.mjs <script.mjs> --replay [--headed] [--slow=<ms>] [--size=WxH] [--out=<dir>] [--playwright=<dir>]
   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif] [--playwright=<dir>]
   node clip-runner.mjs --check [--replay]
+  node clip-runner.mjs --version
   node clip-runner.mjs --selftest [bug|pass|guards] [--replay] [--layout=side|full] [--out=<dir>]
 Run it from inside the checkout under test: the config loader finds the project from the current folder.
 --layout: side puts the steps in a list beside the page (the default, or the project's options.clipLayout);
@@ -1254,6 +1322,7 @@ full gives the page the whole width. --remake draws a recorded clip again from t
 
 let code;
 if (has('help')) { console.log(HELP); code = 0; }
+else if (has('version')) { console.log(`RUNNER: verdict logic ${VERDICT_LOGIC}`); code = 0; }
 else if (flagValue('layout', null) !== null && !LAYOUTS.includes(flagValue('layout'))) { console.log(`--layout takes ${LAYOUTS.join(' or ')}\n${HELP}`); code = 64; }
 else if (has('check')) code = await preflight();
 else if (has('selftest')) code = await selftest(positional[0]);
