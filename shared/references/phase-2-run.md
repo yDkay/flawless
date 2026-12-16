@@ -899,17 +899,27 @@ mapped by its code (below); a second stop on the same items makes them
 - `CLI MISSING`: `HOLD (Playwright CLI missing)`; `CHROMIUM MISSING`:
   `HOLD (Chromium build missing)`; each with the step the browser section
   gives. `ERROR no usable config`: `HOLD (config unusable)`, as in step 1.
-- `ERROR` that is a user's ready page failing (at the sign-in line or
-  before the first item) while `<loader> health` passes, and that no
-  Known failures row matches: run `<loader> smoke <user>` yourself. An
-  `answered <status>` line that `references/stack.md`'s ready page
-  bullet takes, under its conditions (a 401 or 403 only when the diff
-  touches that route, its guards, roles, permissions or the sign-in):
-  no re-dispatch; that user's items are ⬜ and get the X line as Before
-  step 2 says, with the log lines `<notes>` names for that moment, and
-  your return carries `BLOCKED: ready page: <status> for <user>: <the
-  smoke's line>`, which adds that user to every later lead's `STACK:`.
-  Any other result: the code it is, as below.
+- `ERROR`, or a ⬜, whose reason is a user's ready page failing (at the
+  sign-in line or before the first item) while `<loader> health` passes,
+  and that no Known failures row matches: run `<loader> smoke <user>`
+  yourself, once per user. An `answered <status>` line that
+  `references/stack.md`'s ready page bullet takes, under its conditions
+  (a 401 or 403 only when the diff touches that route, its guards,
+  roles, permissions or the sign-in): send the rest of the `NOT RUN`
+  line again, without that user. That user's items are ⬜, and your
+  return carries `BLOCKED: ready page: <status> for <user>: <the smoke's
+  line>`, which adds that user to every later lead's `STACK:`. When the
+  log lines `<notes>` names for that moment name a column or a table a
+  migration of the branch adds, and your `MIGRATIONS:` line does not
+  list it as applied, the items are ⬜ with `migration <name> not
+  applied`, no X line is filed, and the `BLOCKED` line ends `: migration
+  <name> not applied`. Otherwise they are ⬜ with `the ready page answers
+  <status> for <user>` and get the X line as Before step 2 says, its
+  `Log:` line from those log lines. A 401 or 403 the bullet does not
+  take: return `STATUS: stack` with the smoke's line, and the
+  orchestrator asks for a re-seed or that user's `users.list` entry
+  (stack.md, Everything else). Any other result: the code it is, as
+  below.
 - `ERROR <symptom> (Known failures: <the row's symptom words>)`, or a ⬜
   whose reason quotes such a row: once every subagent in flight has
   returned, the row's fix. A row whose step is the driver's is applied
@@ -1128,7 +1138,8 @@ Rules:
   `checklist.md`; the audit re-runs it at HEAD).
 - Every ❌ gets exactly one indented line: expected vs got, plus where
   (an X line whose attribution failed carries a second,
-  `attribution not decided in the run`). Full repro steps belong in the
+  `attribution not decided in the run`, and the ground check's X line
+  its `Log:` line, Before step 2). Full repro steps belong in the
   report phase, not here.
 - Every ⬜ gets exactly one indented reason line.
 - With `preexisting=rerun`, a pre-existing entry keeps its item number

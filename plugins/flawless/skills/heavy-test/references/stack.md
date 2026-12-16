@@ -299,9 +299,12 @@ ends:
   watch again. A smoke that fails only with an `answered <status>` line
   that When it fails sends to its ready page bullet (its migration case
   too) counts as green here: no repair, the flag moved aside, the lines
-  in `alerts.log` and `blocked.md`, and the lead's items that need that
-  page end ⬜ after their one re-dispatch; step 3's lead adds its X line
-  (`phase-3-audit.md`, step 0).
+  in `alerts.log` and `blocked.md`. During step 2, the lead's items that
+  need that page end ⬜, and its own smoke files the X line
+  (`phase-2-run.md`, the codes). During step 3, also write the line to
+  `stack-hold`: the lead returns `stack`, and you send it again at once,
+  with no HOLD, with the new `STACK:` and its `RESUME:`, so its step 0
+  adds the X line (`phase-3-audit.md`).
   No matching repair, or one that did not help: write the
   reason to `<run folder>/stack-hold` and leave the watch off; the lead
   returns `STATUS: stack`, and the HOLD of When it fails follows then,

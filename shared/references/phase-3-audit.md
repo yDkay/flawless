@@ -203,9 +203,10 @@ lines the audit adds follow step 3's rule for audit-born sightings, not
 this paragraph.
 
 When your dispatch's `STACK:` says `ready page: <status> for <user>`
-(one entry per user), an item the run left ⬜ for that entry (`the ready
-page answers <status> for <user>`, or `migration <name> not applied`)
-keeps that mark with `not re-checked: <that reason>`, as below. An entry
+(one entry per user), every item that needs that user keeps the run's
+mark with `not re-checked: ready page <status> for <user>` (or `not
+re-checked: migration <name> not applied`), as `STACK: down` below
+does: none is re-run into a page that cannot open. An entry
 that names no migration and has no `(seen by the ground check)` X line
 on the list (the page broke after step 2 had started) gets one now,
 added as an audit-born X line in that form, its `Expected` and `Log:`
