@@ -136,13 +136,18 @@ the Linear upload host when the tracker is `linear`. These are the hosts
 fetched without the user's OK (an image, by the step 1 lead); a link on
 any other host comes back as `ask <host>: <link>`, is not fetched, and
 goes under `NOTES` as media for the orchestrator to ask about
-(`references/step-0.md`, Media), as a video does. Only after the user
-says yes to that link by name in chat does a fetch add `--approved`,
-which skips the host check for that link and every redirect it makes,
-and no other check. An `ask` or `not read` line names the link without
-its query or fragment, which can carry a token; the lines come in the
-order of the links file, so the Nth line is the Nth link, and a fetch
-after a yes passes the link as the file holds it.
+(`references/step-0.md`, Media), as a video does. Any other host on
+this machine or a private network (an IP address, a single-label name
+such as `localhost`, a `.local`, `.internal`, `.lan` or `.home.arpa`
+name) is refused, never asked about. Only after the user says yes to
+that link by name in chat is it fetched with `--approved`, in a call of
+its own whose links file holds that link alone (the script refuses
+`--approved` for a file of more than one link). `--approved` skips the
+host check for that link and every redirect it makes, and no other
+check. An `ask` or `not read` line names the link without its fragment
+and without a query value that can be a signature, a token or a key;
+the lines come in the order of the links file, so the Nth line is the
+Nth link, and a fetch after a yes passes the link as the file holds it.
 
 The script fetches with `curl -q -fs --proto =https`, one request at a
 time and never with `-L`, an image with the 60 s and 20 MB caps for the
@@ -151,8 +156,11 @@ It follows a redirect itself, at most 5, and checks the URL each one
 names the way it checks a link before anything is sent to it: one to
 another host comes back as `ask <that host>: <link>`, asked about like
 any other host's link (a yes and `--approved` then cover its
-redirects), and one to plain http, a port or a user name, or a loop, is
-not read, approved or not. With `-q` first, curl reads no `~/.curlrc`:
+redirects), and one to plain http, a port, a user name, a host on this
+machine or a private network, or a loop, is not read, approved or not.
+A host beyond the code host's own (one the user said yes to, or the
+storage below) is looked up first: every address it has must be
+public, and curl is pinned to that address. With `-q` first, curl reads no `~/.curlrc`:
 a proxy must come from `HTTPS_PROXY` and `NO_PROXY`, and a CA bundle
 from `CURL_CA_BUNDLE`. Only the code host's own storage is
 followed without asking: a redirect from `github.com` to
@@ -167,9 +175,11 @@ API for a `raw.githubusercontent.com` link, `gh api --hostname` for a
 GitHub Enterprise remote, `glab api "projects/:id/uploads/..."` for a
 GitLab upload link, GitLab 17.4 or newer). The CLI runs through a
 filter in the script that lets it reach only the code host's own hosts,
-its API and its storage (any host with `--approved`), through the
-user's own proxy when `HTTPS_PROXY` names one; a redirect it follows
-elsewhere is not read, with the host named. Other `.githubusercontent.com`
+its API and its storage (any host with `--approved`), held to the same
+private-network and address checks, through the user's own http or
+https proxy when `HTTPS_PROXY` names one (a socks proxy is not
+supported, and the line says so); a redirect it follows elsewhere is
+not read, with the host named. Other `.githubusercontent.com`
 links are signed and expire: on `not read (HTTP error, a signed link ...)`,
 read the PR once more for a fresh link and fetch that. It deletes a
 file that is not `image/*` (an image), an HTML or text page (a video),

@@ -11,10 +11,11 @@
 //   --remote <name>     the git remote whose host is the code host's own (default origin)
 //   --repo <folder>     the checkout the remote and the CLI retry are read in (default this folder)
 //   --tracker <kind>    the config's tracker.kind; linear adds its upload host, uploads.linear.app
-//   --video             the links are videos or recordings the user said yes to: no time or size cap,
-//                       and any file type but an HTML or text page is kept
-//   --approved          the user said yes to these links by name in chat: the host check is skipped
-//                       (every other check holds). Never for a link nobody asked the user about.
+//   --video             the links are videos or recordings the user said yes to: no time or size cap
+//                       (only a stall limit), and any file type but an HTML or text page is kept
+//   --approved          the user said yes to this link by name in chat: the links file must hold that one
+//                       link (exit 2 otherwise). The host check is skipped for it and every redirect it
+//                       makes; every other check holds. Never for a link nobody asked the user about.
 //
 // Each link is checked before anything runs:
 //   - only the characters A-Z a-z 0-9 . _ ~ : / ? # & + , = % - are allowed, at most 2048 of them; a link
@@ -24,9 +25,15 @@
 //   - the host, read from the parsed link (never a substring match), is one of the code host's own:
 //     github.com and any host ending in .githubusercontent.com when <kind> is github, and the host of
 //     `git remote get-url <remote>` for any kind; plus uploads.linear.app with --tracker linear.
-//     A link on any other host is not fetched: it is printed as `ask`, for the user's OK.
+//     A link on any other host is not fetched: it is printed as `ask`, for the user's OK;
+//   - a host that is not the code host's own is never on this machine or a private network, approved
+//     or not: no IP address in any spelling, no single-label name (localhost among them), no .local,
+//     .localdomain, .internal, .intranet, .lan, .home, .home.arpa, .corp or .private name. Before
+//     the fetch it is looked up, every address it has must be public (not loopback, RFC 1918, CGNAT,
+//     link-local, unspecified, unique-local, multicast, NAT64 or IPv4-mapped), and curl is pinned to
+//     the checked address with --resolve, so a second lookup cannot lead inside.
 // A link that passes is fetched with curl, its arguments passed as a list (no shell), one request at a time:
-//   curl -q -fs --proto =https --globoff --max-time <s> --max-filesize 20000000 -w %{http_code}\n%{redirect_url} -o <file> <url>
+//   curl -q -fs --proto =https --globoff --connect-timeout 30 --max-time <s> --max-filesize 20000000 [--resolve <host>:443:<address>] -w %{http_code}\n%{redirect_url} -o <file> <url>
 // -q first, so a ~/.curlrc never changes what curl does (a proxy comes from HTTPS_PROXY and NO_PROXY, a
 // CA bundle from CURL_CA_BUNDLE, which curl still reads), and no -L: curl never follows a redirect itself.
 // A redirect is followed here, one hop at a time: the URL it names, resolved against the URL that named
@@ -40,7 +47,8 @@
 // bbuseruploads.s3.amazonaws.com (Bitbucket Cloud's) with --code-host bitbucket, is followed without
 // asking. GitLab keeps none: its object storage is the instance's own choice, so a GitLab upload that
 // redirects to it is asked about. At most 5 redirects, a URL met twice is a loop, and the 60 s cap
-// covers the whole chain (no --max-time or --max-filesize with --video). An HTTP error is curl's exit
+// covers the whole chain (with --video, no --max-time or --max-filesize, and --speed-limit 1
+// --speed-time 60 ends a download that stalls). An HTTP error is curl's exit
 // 22, or any failed fetch whose status code is 4xx or 5xx: some curl builds (8.7 over HTTP/2, the one
 // macOS ships) exit 56 on a 404. When curl fails with an HTTP error and the URL's host is the code
 // host's own, it is fetched once more through the code host's CLI, which signs its own requests: `gh api
@@ -49,9 +57,11 @@
 // projects/:id/uploads/<secret>/<name>` for a GitLab upload link. The CLI follows redirects itself, so it
 // runs with HTTPS_PROXY set to a filter in this script that opens a tunnel only to port 443 of the code
 // host's own hosts (above), its API (api.github.com for gh) and its storage, or of any host with
-// --approved, and refuses any other before anything is sent; NO_PROXY is unset for it. The filter
-// reaches the host through the user's own proxy when HTTPS_PROXY names one and NO_PROXY does not name
-// the host. Other .githubusercontent.com links are signed
+// --approved, and refuses any other before anything is sent; NO_PROXY is unset for it. A host beyond the
+// code host and its API goes through the same private-network and address checks, and a direct tunnel
+// dials the checked address. The filter reaches the host through the user's own http or https proxy
+// when HTTPS_PROXY names one and NO_PROXY does not name the host (a socks proxy is not supported: the
+// retry then fails, saying so). The CLI is stopped after 60 s, 15 minutes for a video. Other .githubusercontent.com links are signed
 // and expire: read the PR again for a fresh link.
 // A file from the CLI over 20 MB (images), a file `file -b --mime-type` does not call image/* (images),
 // an HTML or text page (videos), and any failed fetch are deleted, so an error page is never read as
@@ -63,12 +73,13 @@
 //   saved <file> (<type>, <bytes> bytes)
 //   ask <host>: <link>                  not fetched: the host is not the code host's own (for a redirect,
 //                                       <host> is where it heads; a yes to <link> covers its redirects)
-// An ask or a not read line names the link by its scheme, host and path only, never its query or
-// fragment, which can carry a signature or a token.
+// An ask or a not read line names the link without its fragment and without the query values that can be
+// a signature, a token or a key; the rest of the query stays, so the line still tells links apart.
 //   refused <why>: <link as JSON>       not fetched: the link failed a check above
 //   not read <why>: <link>              the fetch failed, or the file was not what it should be
 // Exit 2 on a usage error, with nothing fetched.
 import { spawn, spawnSync } from 'node:child_process';
+import dns from 'node:dns';
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -114,6 +125,44 @@ export function allowedHosts({ kind, remote, tracker }) {
   return { exact, suffixes, has: (h) => exact.has(h) || suffixes.some((s) => h.endsWith(s) && h.length > s.length) };
 }
 
+// A host name that stays on this machine or a private network: an IP address in any spelling (the URL
+// parser turns 2130706433, 0x7f000001 and 0177.0.0.1 into 127.0.0.1 first), a single label (localhost
+// among them), or a name in a private-use domain. Returns what it is, or null.
+const PRIVATE_DOMAINS = ['localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'home.arpa', 'corp', 'private'];
+export function privateName(host) {
+  let h = String(host || '').toLowerCase();
+  try { h = new URL(`https://${h}/`).hostname; } catch { return 'not a host name'; }
+  h = h.replace(/\.$/, '');
+  if (h.startsWith('[') || h.includes(':') || /^\d+(\.\d+){3}$/.test(h)) return 'an IP address';
+  if (!h.includes('.')) return 'a single-label name';
+  const d = PRIVATE_DOMAINS.find((x) => h === x || h.endsWith(`.${x}`));
+  return d ? `a .${d} name` : null;
+}
+
+// Addresses on this machine or a private network: unspecified, loopback, RFC 1918, CGNAT, link-local,
+// the IETF and benchmark blocks, multicast and the reserved rest, IPv6 unique-local, link-local,
+// multicast, NAT64 and IPv4-mapped.
+const PRIVATE_NETS = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) PRIVATE_NETS.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['64:ff9b:1::', 48]]) PRIVATE_NETS.addSubnet(a, n, 'ipv6');
+export function privateAddress(ip) {
+  const a = String(ip);
+  const family = net.isIP(a);
+  // An IPv4-mapped IPv6 answer is refused as such: a BlockList rule for ::ffff:0:0/96 would match every IPv4 address.
+  return !family || (family === 6 && /^::ffff:/i.test(a)) || PRIVATE_NETS.check(a, family === 6 ? 'ipv6' : 'ipv4');
+}
+
+// The address to fetch a host outside the code host's own from: every address the host resolves to must
+// be public, so a name cannot lead inside, and the fetch is then pinned to the checked address, so a
+// second lookup cannot either. Returns { address } or { why }.
+export async function publicAddress(host, lookup = (h) => dns.promises.lookup(h, { all: true, verbatim: true })) {
+  let found;
+  try { found = await lookup(host); } catch { found = null; }
+  if (!found || !found.length) return { why: `${host} does not resolve` };
+  if (found.some((a) => privateAddress(a.address))) return { why: `${host} resolves to an address on this machine or a private network` };
+  return { address: found[0].address };
+}
+
 // One link against the rules in the header. Returns { ok, url, host } or { ok: false, verdict, why }.
 export function checkLink(raw, hosts, { approved = false } = {}) {
   const link = String(raw);
@@ -126,14 +175,25 @@ export function checkLink(raw, hosts, { approved = false } = {}) {
   if (u.port) return { ok: false, verdict: 'refused', why: 'a port in the link' };
   const host = u.hostname.toLowerCase();
   if (!host || !/^[a-z0-9.-]+$/.test(host)) return { ok: false, verdict: 'refused', why: 'not a plain host name' };
-  if (!approved && !hosts.has(host)) return { ok: false, verdict: 'ask', host };
+  if (!hosts.has(host)) {
+    const inside = privateName(host);
+    if (inside) return { ok: false, verdict: 'refused', why: `a host on this machine or a private network (${inside})` };
+    if (!approved) return { ok: false, verdict: 'ask', host };
+  }
   return { ok: true, url: u, host };
 }
 
-// A link as an ask or a not read line names it: scheme, host and path, never the query or the fragment,
-// which can carry a signature or a token that would then reach a comment.
+// A link as an ask or a not read line names it: without its fragment, and without each query value that
+// can be a signature, a token or a key (a key that names one, an S3, Google Cloud or CloudFront signing
+// key, Dropbox's rlkey, GitHub's jwt, or any value over 64 characters), which would then reach a comment.
+// The rest of the query stays, so two links to one page (a video's v=, a file's id=) still differ.
+const SECRET_KEY = /sig|token|secret|key|auth|jwt|pass|credential|session|^x-amz-|^x-goog-|^(expires|policy|hm|code)$/i;
 export function shown(link) {
-  try { const u = new URL(link); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return String(link).replace(/[?#][\s\S]*$/, ''); }
+  try {
+    const u = new URL(link);
+    const kept = [...u.searchParams].filter(([k, v]) => !SECRET_KEY.test(k) && v.length <= 64);
+    return `${u.protocol}//${u.host}${u.pathname}${kept.length ? `?${new URLSearchParams(kept)}` : ''}`;
+  } catch { return String(link).replace(/[?#][\s\S]*$/, ''); }
 }
 
 // Where a redirect may go: the URL it names, resolved against the URL that named it, through checkLink.
@@ -150,10 +210,14 @@ export function nextHop(location, from, hosts, { kind = null, approved = false }
   return c.ok ? c : { ...c, url: next.href };
 }
 
-// The hosts the code host's CLI may open a tunnel to: the code host's own (the link checks' hosts), its
-// API (api.github.com for gh) and its upload storage; with approved, any host, as for curl.
+// The hosts the code host's CLI may open a tunnel to: 'own' for the code host's own (the link checks'
+// hosts) and its API (api.github.com for gh), 'other' for its upload storage, or with approved any host,
+// as for curl; false for the rest. An 'other' host is held to privateName and publicAddress.
 export function cliHosts(hosts, { kind, approved = false }) {
-  return (h) => approved || hosts.has(h) || (kind === 'github' && h === 'api.github.com') || STORAGE.some((s) => s.kind === kind && s.to === h);
+  return (h) => {
+    if (hosts.has(h) || (kind === 'github' && h === 'api.github.com')) return 'own';
+    return approved || STORAGE.some((s) => s.kind === kind && s.to === h) ? 'other' : false;
+  };
 }
 
 // The user's own proxy for a host, read from the environment the way Go's clients (gh, glab) read it:
@@ -178,7 +242,8 @@ export function userProxy(host, env = process.env) {
 function throughProxy(proxy, host, cb) {
   const port = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
   const sock = proxy.protocol === 'https:' ? tls.connect({ host: proxy.hostname, port, servername: proxy.hostname }) : net.connect(port, proxy.hostname);
-  const auth = proxy.username ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}\r\n` : '';
+  const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } }; // a raw % stays as written
+  const auth = proxy.username ? `Proxy-Authorization: Basic ${Buffer.from(`${dec(proxy.username)}:${dec(proxy.password)}`).toString('base64')}\r\n` : '';
   sock.once(proxy.protocol === 'https:' ? 'secureConnect' : 'connect', () => sock.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n${auth}\r\n`));
   let got = Buffer.alloc(0);
   const onData = (d) => {
@@ -196,12 +261,16 @@ function throughProxy(proxy, host, cb) {
 }
 
 // The filter the code host's CLI goes through (its HTTPS_PROXY): a CONNECT to port 443 of a host allow()
-// takes gets a tunnel, through the user's own proxy when the environment names one for that host; any
-// other CONNECT, and any plain-http request, gets 403 before anything is sent, and its host is kept in
-// refused. connect is net.connect, or a stand-in in the self-test; env is the environment the user's
-// proxy is read from.
-export function cliGuard(allow, { connect = net.connect, env = process.env } = {}) {
+// takes gets a tunnel, through the user's own proxy when the environment names one for that host (an
+// http or https proxy; another kind is noted and the CONNECT gets 502). A host allow() calls 'other'
+// must pass privateName and publicAddress, and a direct tunnel to it dials the checked address. Any other
+// CONNECT, and any plain-http request, gets 403 before anything is sent, and its host is kept in refused.
+// A dial that has not answered in 15 s is dropped. connect is net.connect, or a stand-in in the
+// self-test; env is the environment the user's proxy is read from; lookup is publicAddress's;
+// dialTimeoutMs is the 15 s, shorter in the self-test.
+export function cliGuard(allow, { connect = net.connect, env = process.env, lookup, dialTimeoutMs = 15000 } = {}) {
   const refused = [];
+  const notes = [];
   const server = http.createServer((req, res) => {
     let host = String(req.url);
     try { host = new URL(req.url).host; } catch { /* keep it as given */ }
@@ -209,30 +278,44 @@ export function cliGuard(allow, { connect = net.connect, env = process.env } = {
     res.writeHead(403);
     res.end();
   });
-  server.on('connect', (req, client, head) => {
+  server.on('connect', async (req, client, head) => {
+    client.on('error', () => {});
     const m = /^([a-z0-9.-]+):(\d+)$/i.exec(String(req.url || ''));
     const host = m ? m[1].toLowerCase() : String(req.url);
-    if (!m || m[2] !== '443' || !allow(host)) {
-      refused.push(m && m[2] !== '443' ? `${host}:${m[2]}` : host);
-      client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-      return;
+    const verdict = m && m[2] === '443' ? allow(host) : false;
+    const own = verdict === true || verdict === 'own';
+    const refuse = () => { refused.push(m && m[2] !== '443' ? `${host}:${m[2]}` : host); client.end('HTTP/1.1 403 Forbidden\r\n\r\n'); };
+    if (!verdict || (!own && privateName(host))) return refuse();
+    let target = host;
+    if (!own) {
+      const pin = await publicAddress(host, lookup);
+      if (pin.why) return refuse();
+      target = pin.address;
+    }
+    const proxy = userProxy(host, env);
+    if (proxy && !/^https?:$/.test(proxy.protocol)) {
+      notes.push(`the user's proxy is ${proxy.protocol.slice(0, -1)}, which this filter cannot go through`);
+      return client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
     }
     let open = false;
     const ready = () => {
       open = true;
+      up.setTimeout(0);
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length) up.write(head);
       up.pipe(client);
       client.pipe(up);
     };
-    const proxy = userProxy(host, env);
-    const up = proxy ? throughProxy(proxy, host, ready) : connect(443, host, ready);
+    // Through a proxy the host goes by name (the proxy resolves it); a direct dial goes to the checked address.
+    const up = proxy ? throughProxy(proxy, host, ready) : connect(443, target, ready);
+    up.setTimeout(dialTimeoutMs, () => up.destroy(new Error('no answer in time')));
     up.on('error', () => { if (open) client.destroy(); else client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
     client.on('error', () => up.destroy());
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     url: `http://127.0.0.1:${server.address().port}`,
     refused,
+    notes,
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
   })));
 }
@@ -281,9 +364,10 @@ function mimeOf(file) {
 
 // One request: curl with no -L, so a redirect comes back as its status and the URL it names, and nothing
 // is sent to that URL. Returns { curl, code, location }.
-function hop(href, file, opts, secondsLeft) {
-  const caps = opts.video ? [] : ['--max-time', String(secondsLeft), '--max-filesize', String(MAX_BYTES)];
-  const curl = spawnSync('curl', ['-q', '-fs', '--proto', '=https', '--globoff', ...caps, '-w', '%{http_code}\\n%{redirect_url}', '-o', file, href], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+function hop(href, file, opts, secondsLeft, pin = []) {
+  // A video has no time or size cap, only a stall limit: under 1 byte a second for 60 s ends it.
+  const caps = opts.video ? ['--speed-limit', '1', '--speed-time', '60'] : ['--max-time', String(secondsLeft), '--max-filesize', String(MAX_BYTES)];
+  const curl = spawnSync('curl', ['-q', '-fs', '--proto', '=https', '--globoff', '--connect-timeout', '30', ...caps, ...pin, '-w', '%{http_code}\\n%{redirect_url}', '-o', file, href], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   const [code = '', location = ''] = String(curl.stdout || '').split('\n');
   return { curl, code: code.trim(), location: location.trim() };
 }
@@ -298,11 +382,11 @@ async function viaCli(retry, file, opts, allow) {
     const r = await new Promise((done) => {
       let child;
       try { child = spawn(retry[0], retry[1], { cwd: opts.repo, stdio: ['ignore', fd, 'ignore'], env }); } catch (e) { return done({ status: null, error: e }); }
-      const timer = opts.video ? null : setTimeout(() => child.kill('SIGKILL'), 60000);
-      child.on('error', (e) => { if (timer) clearTimeout(timer); done({ status: null, error: e }); });
-      child.on('close', (status) => { if (timer) clearTimeout(timer); done({ status, error: null }); });
+      const timer = setTimeout(() => child.kill('SIGKILL'), opts.video ? 15 * 60000 : 60000); // 60 s, 15 minutes for a video
+      child.on('error', (e) => { clearTimeout(timer); done({ status: null, error: e }); });
+      child.on('close', (status) => { clearTimeout(timer); done({ status, error: null }); });
     });
-    return { ...r, refused: [...guard.refused] };
+    return { ...r, refused: [...guard.refused], notes: [...guard.notes] };
   } finally {
     closeSync(fd);
     await guard.close();
@@ -320,7 +404,16 @@ async function fetchOne(given, url, host, opts, taken, hosts) {
   for (let hops = 0; ; hops++) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
     if (!opts.video && left <= 0) { rmSync(file, { force: true }); return `not read (out of time, 60 s): ${link}`; }
-    h = hop(current.href, file, opts, left);
+    // A host outside the code host's own (one the user said yes to, or the code host's storage) is looked up
+    // first, and curl is pinned to the address checked.
+    let pin = [];
+    const at = current.hostname.toLowerCase();
+    if (!hosts.has(at)) {
+      const p = await publicAddress(at);
+      if (p.why) { rmSync(file, { force: true }); return `not read (${p.why}): ${link}`; }
+      pin = ['--resolve', `${at}:443:${p.address.includes(':') ? `[${p.address}]` : p.address}`];
+    }
+    h = hop(current.href, file, opts, left, pin);
     if (h.curl.error || h.curl.status !== 0 || !/^3\d\d$/.test(h.code)) break;
     rmSync(file, { force: true });
     if (!h.location) return `not read (a redirect that names no link): ${link}`;
@@ -339,7 +432,7 @@ async function fetchOne(given, url, host, opts, taken, hosts) {
   if (curl.status !== 0) {
     rmSync(file, { force: true });
     if (curl.status === 63) return `not read (over 20 MB): ${link}`;
-    if (curl.status === 28) return `not read (out of time, 60 s): ${link}`;
+    if (curl.status === 28) return `not read (${opts.video ? 'stalled for 60 s' : 'out of time, 60 s'}): ${link}`;
     // Exit 22 is curl's HTTP error; a build that exits otherwise on one (56, over HTTP/2) still prints the status.
     const httpError = curl.status === 22 || /^[45]\d\d$/.test(h.code);
     if (!httpError) return `not read (curl exit ${curl.status}): ${link}`;
@@ -356,7 +449,7 @@ async function fetchOne(given, url, host, opts, taken, hosts) {
     }
     if (r.error || r.status !== 0) {
       rmSync(file, { force: true });
-      return `not read (HTTP error, and ${retry[0]} could not get it either): ${link}`;
+      return `not read (HTTP error, and ${retry[0]} could not get it either${r.notes.length ? `: ${r.notes[0]}` : ''}): ${link}`;
     }
     via = retry[0];
     if (!opts.video && statSync(file).size > MAX_BYTES) { rmSync(file, { force: true }); return `not read (over 20 MB): ${link}`; }
@@ -387,6 +480,7 @@ async function main(argv) {
   const o = parseArgs(argv);
   const text = o.links === '-' ? readFileSync(0, 'utf8') : readFileSync(o.links, 'utf8');
   const links = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (o.approved && links.length !== 1) usage(`--approved covers one link, the one the user said yes to by name: give it a links file that holds that link alone (this one holds ${links.length})`);
   const got = spawnSync('git', ['-C', o.repo, 'remote', 'get-url', o.remote], { encoding: 'utf8' });
   o.remote = got.status === 0 ? remoteHost(got.stdout) : null;
   const hosts = allowedHosts(o);
@@ -472,10 +566,37 @@ async function selfTest() {
   ok(hopTo('https://cdn.example.net:8443/a.png', { approved: true }, said) === 'refused a port in the link', 'hop: --approved still refuses a port');
   ok(hopTo('http://cdn.example.net/a.png', { approved: true }, said) === 'refused not https', 'hop: --approved still refuses plain http');
   ok(hopTo('https://u:p@cdn.example.net/a.png', { approved: true }, said) === 'refused a character outside the safe set', 'hop: --approved still refuses a user name');
-  ok(shown('https://x.example/a/b.png?jwt=1.2.3&s=4#frag') === 'https://x.example/a/b.png', 'a line names a link without its query or fragment');
+  ok(shown('https://x.example/a/b.png?jwt=1.2.3&s=4#frag') === 'https://x.example/a/b.png?s=4', "a line drops the fragment and a token, and keeps the rest of the query");
+  ok(shown('https://www.youtube.com/watch?v=abc123&t=10') === 'https://www.youtube.com/watch?v=abc123&t=10', 'a line keeps what tells two videos apart');
+  ok(shown('https://b.s3.amazonaws.com/a.mp4?X-Amz-Algorithm=A&X-Amz-Credential=c&X-Amz-Signature=s&id=7') === 'https://b.s3.amazonaws.com/a.mp4?id=7', 'a line drops S3 signing keys');
+  ok(shown('https://www.dropbox.com/scl/fi/x/a.mp4?rlkey=k1&dl=1') === 'https://www.dropbox.com/scl/fi/x/a.mp4?dl=1', "a line drops Dropbox's rlkey");
+  ok(shown(`https://cdn.example.net/a.mp4?p=${'x'.repeat(65)}&q=1`) === 'https://cdn.example.net/a.mp4?q=1', 'a line drops a value over 64 characters');
+  ok(shown('https://d1.cloudfront.net/a.mp4?Expires=1&Policy=p&Signature=s&Key-Pair-Id=k') === 'https://d1.cloudfront.net/a.mp4', 'a line drops CloudFront signing keys');
+
+  // Hosts on this machine or a private network, refused whatever the approval, but for the code host's own.
+  for (const [inside, what] of [['https://127.0.0.1/a.png', 'an IP address'], ['https://2130706433/a.png', 'an IP address'], ['https://0x7f000001/a.png', 'an IP address'],
+    ['https://0177.0.0.1/a.png', 'an IP address'], ['https://169.254.169.254/latest/a.png', 'an IP address'], ['https://8.8.8.8/a.png', 'an IP address'],
+    ['https://localhost/a.png', 'a single-label name'], ['https://intranet/a.png', 'a single-label name'], ['https://app.localhost/a.png', 'a .localhost name'],
+    ['https://wiki.corp.internal/a.png', 'a .internal name'], ['https://nas.local/a.png', 'a .local name'], ['https://router.lan/a.png', 'a .lan name'],
+    ['https://box.home.arpa/a.png', 'a .home.arpa name'], ['https://localhost./a.png', 'a single-label name']]) {
+    const c = checkLink(inside, gh, { approved: true });
+    ok(c.verdict === 'refused' && c.why === `a host on this machine or a private network (${what})`, `refused even approved: ${inside} (${what})`);
+    ok(checkLink(inside, gh).verdict === 'refused', `refused, not asked about: ${inside}`);
+  }
+  ok(checkLink('https://[::1]/a.png', gh, { approved: true }).verdict === 'refused', 'refused even approved: an IPv6 address');
+  ok(checkLink('https://gitlab.corp.internal/team/app/uploads/a1/b.png', allowedHosts({ kind: 'gitlab', remote: 'gitlab.corp.internal' })).ok, "the code host's own host may be on a private network");
+  for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '169.254.169.254', '224.0.0.1', '255.255.255.255', '::', '::1', 'fd12::1', 'fe80::1', 'ff02::1', '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'not-an-address']) {
+    ok(privateAddress(a), `private: ${a}`);
+  }
+  for (const a of ['93.184.216.34', '8.8.8.8', '2606:2800:220:1::1']) ok(!privateAddress(a), `public: ${a}`);
+  const fakeDns = { 'cdn.example.net': ['93.184.216.34'], 'rebind.example.net': ['93.184.216.35', '10.0.0.7'], 'v6.example.net': ['2606:2800:220:1::1'] };
+  const lookup = async (h) => { if (!fakeDns[h]) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }); return fakeDns[h].map((address) => ({ address, family: net.isIP(address) })); };
+  ok((await publicAddress('cdn.example.net', lookup)).address === '93.184.216.34', 'lookup: a public host gives the address to pin');
+  ok(/resolves to an address on this machine or a private network/.test((await publicAddress('rebind.example.net', lookup)).why || ''), 'lookup: one private address among public ones is refused');
+  ok(/does not resolve/.test((await publicAddress('nowhere.example.net', lookup)).why || ''), 'lookup: a host that does not resolve is refused');
   const allowCli = cliHosts(gh, { kind: 'github' });
   ok(allowCli('api.github.com') && allowCli('github.com') && allowCli('private-user-images.githubusercontent.com') && allowCli('github-production-user-asset-6210df.s3.amazonaws.com') && !allowCli('example.com'), "the CLI's tunnels: the code host's hosts, its API and its storage, nothing else");
-  ok(cliHosts(gh, { kind: 'github', approved: true })('cdn.example.net'), "the CLI's tunnels with --approved: any host, as for curl");
+  ok(cliHosts(gh, { kind: 'github', approved: true })('cdn.example.net') === 'other' && allowCli('github.com') === 'own' && allowCli('github-production-user-asset-6210df.s3.amazonaws.com') === 'other', "the CLI's tunnels with --approved: any host, as for curl, held to the private-network checks");
   const px = (host, env) => { const u = userProxy(host, env); return u ? u.host : 'direct'; };
   ok(px('github.com', {}) === 'direct', "proxy: none in the environment, the filter dials the host");
   ok(px('github.com', { HTTPS_PROXY: 'http://proxy.corp.example:3128' }) === 'proxy.corp.example:3128', 'proxy: HTTPS_PROXY is used');
@@ -508,6 +629,20 @@ async function selfTest() {
   ok(dialed.join(',') === 'github.com:443' && guard.refused.length === 3, 'filter: only the allowed tunnel was dialed', `dialed ${dialed.join(',')}; refused ${guard.refused.join(',')}`);
   await guard.close();
 
+  // Beyond the code host and its API, a tunnel passes the private-network checks and dials the checked address.
+  const dialed2 = [];
+  const wide = await cliGuard(cliHosts(gh, { kind: 'github', approved: true }), { env: {}, lookup, connect: (port, host, cb) => { dialed2.push(`${host}:${port}`); return net.connect(echo.address().port, '127.0.0.1', cb); } });
+  const tunnelW = (target) => new Promise((done) => {
+    const req = http.request(wide.url, { method: 'CONNECT', path: target });
+    req.on('connect', (res, sock) => { sock.destroy(); done(res.statusCode); });
+    req.on('error', () => done('error'));
+    req.end();
+  });
+  for (const t of ['127.0.0.1:443', '2130706433:443', '169.254.169.254:443', 'localhost:443', 'wiki.corp.internal:443', 'rebind.example.net:443', 'nowhere.example.net:443']) ok(await tunnelW(t) === 403, `filter with --approved: ${t} gets 403`);
+  ok(await tunnelW('cdn.example.net:443') === 200 && await tunnelW('github.com:443') === 200, 'filter with --approved: a public host and the code host get a tunnel');
+  ok(dialed2.join(',') === '93.184.216.34:443,github.com:443', 'filter: a host beyond the code host is dialed at its checked address, the code host by name', dialed2.join(','));
+  await wide.close();
+
   // Through the user's own proxy: a loopback stand-in for a corporate proxy, which tunnels to the echo server.
   const seenByProxy = [];
   const corp = http.createServer();
@@ -536,6 +671,22 @@ async function selfTest() {
   ok(await through('internal.example:443') === '200 ping' && direct.join(',') === 'internal.example', 'filter: a host NO_PROXY names is dialed directly');
   ok(await through('refuse.example:443') === 502, "filter: the user's proxy refusing the tunnel is a 502");
   await viaCorp.close();
+  const rawPct = await cliGuard(() => true, { env: { HTTPS_PROXY: `http://qa:50%off@127.0.0.1:${corp.address().port}` } });
+  const viaPct = await new Promise((done) => { const q = http.request(rawPct.url, { method: 'CONNECT', path: 'github.com:443' }); q.on('connect', (res, sock) => { sock.destroy(); done(res.statusCode); }); q.on('error', () => done('error')); q.end(); });
+  ok(viaPct === 200 && seenByProxy.at(-1) === `github.com:443 Basic ${Buffer.from('qa:50%off').toString('base64')}`, 'filter: a raw % in the proxy password is sent as written, without a crash');
+  await rawPct.close();
+  const socks = await cliGuard(() => true, { env: { HTTPS_PROXY: 'socks5://127.0.0.1:1080' } });
+  const viaSocks = await new Promise((done) => { const q = http.request(socks.url, { method: 'CONNECT', path: 'github.com:443' }); q.on('connect', (res, sock) => { sock.destroy(); done(res.statusCode); }); q.on('error', () => done('error')); q.end(); });
+  ok(viaSocks === 502 && /socks5, which this filter cannot go through/.test(socks.notes[0] || ''), 'filter: a socks proxy is not used, and the note says so');
+  await socks.close();
+  const silent = net.createServer(() => {}); // accepts, never answers
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const stalled = await cliGuard(() => true, { env: { HTTPS_PROXY: `http://127.0.0.1:${silent.address().port}` }, dialTimeoutMs: 500 });
+  const t0 = Date.now();
+  const viaStall = await new Promise((done) => { const q = http.request(stalled.url, { method: 'CONNECT', path: 'github.com:443' }); q.on('connect', (res, sock) => { sock.destroy(); done(res.statusCode); }); q.on('error', () => done('error')); q.end(); });
+  ok(viaStall === 502 && Date.now() - t0 < 5000, 'filter: a proxy that never answers is dropped (15 s, here 0.5 s)');
+  await stalled.close();
+  silent.close();
   corp.close();
   echo.close();
 
@@ -570,6 +721,10 @@ case "$url" in *missing*) exit 22;; *http2err*) printf 404; exit 56;; *reset*) p
   *redir-storage*) printf '302\\nhttps://github-production-user-asset-6210df.s3.amazonaws.com/1/s.png?X-Amz-Signature=ab';;
   *redir-cross*) printf '302\\nhttps://cdn.example.net/x.png?sig=s3cret';;
   *redir-cdnport*) printf '302\\nhttps://cdn.example.net:8443/x.png';;
+  *redir-meta*) printf '302\\nhttps://169.254.169.254/latest/meta-data/x.png';;
+  *redir-local*) printf '302\\nhttps://localhost/x.png';;
+  *redir-intranet*) printf '302\\nhttps://wiki.corp.internal/x.png';;
+  *redir-rebind*) printf '302\\nhttps://rebind.example.net/x.png';;
   *) cp "${png}" "$out";; esac
 `);
     // gh: logs its arguments and its proxy settings; a link with "cli-away" (or "cli-port") is sent on, through
@@ -617,7 +772,20 @@ exec "${process.execPath}" "${path.join(t, 'gh.mjs')}" "$@"
       'https://example.com/redir-cdnport.png',
     ].join('\n') + '\n');
     const me = fileURLToPath(import.meta.url);
-    const run = (extra = []) => spawnSync(process.execPath, [me, '--links', links, '--to', media, '--code-host', 'github', '--repo', repo, ...extra], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+    // DNS: a stand-in table, loaded into each run with --require, so a run never asks a real resolver.
+    const stub = path.join(t, 'dns-stub.cjs');
+    writeFileSync(stub, `const dns = require('node:dns'); const { appendFileSync } = require('node:fs');
+const table = ${JSON.stringify({ 'cdn.example.net': ['93.184.216.34'], 'github-production-user-asset-6210df.s3.amazonaws.com': ['52.217.0.1'], 'example.com': ['93.184.215.14'], 'rebind.example.net': ['93.184.216.35', '10.0.0.7'] })};
+dns.promises.lookup = async (h) => {
+  appendFileSync(${JSON.stringify(log)}, 'dns:' + h + '\\n');
+  if (!table[h]) throw Object.assign(new Error('ENOTFOUND ' + h), { code: 'ENOTFOUND' });
+  return table[h].map((address) => ({ address, family: 4 }));
+};
+`);
+    const runIn = (file, extra = []) => spawnSync(process.execPath, ['--require', stub, me, '--links', file, '--to', media, '--code-host', 'github', '--repo', repo, ...extra], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+    const run = (extra = []) => runIn(links, extra);
+    // One link alone, the way a yes to it is fetched.
+    const one = (link, extra = []) => { const f = path.join(t, 'one.txt'); writeFileSync(f, `${link}\n`); writeFileSync(log, ''); const r = runIn(f, extra); return { line: r.stdout.trim(), status: r.status, log: readFileSync(log, 'utf8').split('\n') }; };
     const res = run();
     const out = res.stdout.split('\n').filter(Boolean);
     ok(res.status === 0, `a run exits 0 (got ${res.status}: ${res.stderr.trim()})`);
@@ -644,7 +812,8 @@ exec "${process.execPath}" "${path.join(t, 'gh.mjs')}" "$@"
     ok(/^not read \(a redirect to a link that fails a check: not https\)/.test(out[13] || '') && !args.some((a) => a.includes('http://github.com/plain')), 'run: a redirect to plain http is refused, never sent');
     ok(out[14] === 'not read (a redirect loop): https://github.com/team/app/redir-loop.png' && args.filter((a) => a === 'curl-arg:https://github.com/team/app/redir-loop.png').length === 1, 'run: a redirect loop stops after one request');
     ok(out[15] === 'not read (more than 5 redirects): https://github.com/team/app/redir-chain.png' && args.filter((a) => a.startsWith('curl-arg:https://github.com/team/app/redir-chain')).length === 6, 'run: at most 5 redirects are followed');
-    ok(/^saved .*\/redir-storage\.png/.test(out[16] || ''), "run: a redirect to github.com's own storage is followed");
+    ok(/^saved .*\/redir-storage\.png/.test(out[16] || '') && args.includes('curl-arg:github-production-user-asset-6210df.s3.amazonaws.com:443:52.217.0.1'), "run: a redirect to github.com's own storage is followed, pinned to the address checked");
+    ok(!args.some((a) => /^dns:(github\.com|.*githubusercontent\.com)$/.test(a)), "run: the code host's own hosts are not looked up");
     ok(out[17] === 'not read (gh was sent on to example.org, which a redirect may not reach without a yes): https://github.com/team/app/missing-cli-away.png' && args.includes('gh-connect:example.org:443 403'), "run: the gh retry can't be sent on to another host: the filter refuses it before anything is sent");
     ok(/^not read \(gh was sent on to github\.com:8443/.test(out[18] || '') && args.includes('gh-connect:github.com:8443 403'), 'run: nor to another port');
     ok(args.some((a) => /^gh-env:HTTPS_PROXY=http:\/\/127\.0\.0\.1:\d+ NO_PROXY=unset$/.test(a)), 'run: gh runs through the filter, with NO_PROXY unset');
@@ -657,13 +826,24 @@ exec "${process.execPath}" "${path.join(t, 'gh.mjs')}" "$@"
     ok(!args.some((a) => a.includes('example.com/tracker')), 'run: the other host never reached curl');
     writeFileSync(log, '');
     const v = run(['--video', '--approved']);
-    const vout = v.stdout.split('\n').filter(Boolean);
-    ok(/^saved .*\/tracker\.png/.test(vout[2] || ''), 'run --approved: the asked-about link is fetched');
-    const vargs = readFileSync(log, 'utf8').split('\n');
-    ok(/^saved .*\/redir-cross\.png/.test(vout[19] || '') && vargs.includes('curl-arg:https://cdn.example.net/x.png?sig=s3cret'), 'run --approved: a link the user said yes to is followed to its CDN and saved');
-    ok(vout[20] === 'not read (a redirect to a link that fails a check: a port in the link): https://example.com/redir-cdnport.png' && !vargs.some((a) => a.startsWith('curl-arg:') && a.includes(':8443')), 'run --approved: its chain still may not reach a port', vout[20]);
-    ok(/^refused/.test(vout[1] || ''), 'run --approved: the unsafe link is still refused');
-    ok(!readFileSync(log, 'utf8').split('\n').includes('curl-arg:--max-filesize'), 'run --video: no size cap');
+    ok(v.status === 2 && /--approved covers one link/.test(v.stderr) && readFileSync(log, 'utf8') === '', 'run --approved with a file of many links: a usage error, nothing fetched');
+    let a = one('https://example.com/tracker.png', ['--video', '--approved']);
+    ok(/^saved .*\/tracker\.png/.test(a.line) && a.log.includes('curl-arg:example.com:443:93.184.215.14'), 'run --approved: the link the user said yes to is fetched, pinned to the address checked', a.line);
+    ok(!a.log.includes('curl-arg:--max-filesize') && a.log.includes('curl-arg:--speed-time'), 'run --video: no size cap, only a stall limit');
+    a = one('https://example.com/redir-cross.png', ['--approved']);
+    ok(/^saved .*\/redir-cross\.png/.test(a.line) && a.log.includes('curl-arg:https://cdn.example.net/x.png?sig=s3cret') && a.log.includes('curl-arg:cdn.example.net:443:93.184.216.34'), 'run --approved: a link the user said yes to is followed to its CDN and saved', a.line);
+    a = one('https://example.com/redir-cdnport.png', ['--approved']);
+    ok(a.line === 'not read (a redirect to a link that fails a check: a port in the link): https://example.com/redir-cdnport.png' && !a.log.some((l) => l.startsWith('curl-arg:') && l.includes(':8443')), 'run --approved: its chain still may not reach a port', a.line);
+    for (const [name, what] of [['redir-meta', 'an IP address'], ['redir-local', 'a single-label name'], ['redir-intranet', 'a .internal name']]) {
+      a = one(`https://example.com/${name}.png`, ['--approved']);
+      ok(a.line === `not read (a redirect to a link that fails a check: a host on this machine or a private network (${what})): https://example.com/${name}.png` && a.log.filter((l) => l.startsWith('curl-arg:https://')).length === 1, `run --approved: its chain may not reach ${what}`, a.line);
+    }
+    a = one('https://example.com/redir-rebind.png', ['--approved']);
+    ok(a.line === 'not read (rebind.example.net resolves to an address on this machine or a private network): https://example.com/redir-rebind.png' && !a.log.some((l) => l.includes('curl-arg:https://rebind')), 'run --approved: nor a name that resolves inside', a.line);
+    a = one('https://2130706433/x.png', ['--approved']);
+    ok(/^refused \(a host on this machine or a private network \(an IP address\)\)/.test(a.line) && !a.log.some((l) => l.startsWith('curl')), 'run --approved: a link to this machine is refused, never fetched', a.line);
+    a = one("https://github.com/a'$(touch " + path.join(t, 'pwned') + ")'.png", ['--approved']);
+    ok(/^refused/.test(a.line) && !existsSync(path.join(t, 'pwned')), 'run --approved: the unsafe link is still refused');
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', 'media', '--code-host', 'github'], { encoding: 'utf8' }).status === 2, 'a relative --to is a usage error');
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', media, '--code-host', 'svn'], { encoding: 'utf8' }).status === 2, 'an unknown --code-host is a usage error');
   } finally { rmSync(t, { recursive: true, force: true }); }

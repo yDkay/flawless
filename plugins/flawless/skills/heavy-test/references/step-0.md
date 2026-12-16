@@ -249,9 +249,11 @@ description `Media reader for <TICKET>`. Its prompt holds:
   tracker and code host): only with
   `node "<skill dir>/scripts/fetch-media.mjs"`, `<skill dir>` written out
   as an absolute path, the links written to its links file with the
-  Write tool, `--video` for videos and recordings, and `--approved` only
-  for the links on another host the user said yes to by name; never a
-  `curl` or CLI command with a link in it;
+  Write tool, `--video` for videos and recordings; a link on another
+  host the user said yes to by name in a call of its own, its links
+  file holding that link alone, with `--approved` (the script refuses
+  `--approved` for a file of more than one link); never a `curl` or CLI
+  command with a link in it;
 - how to read them: `ffprobe` for the length, `ffmpeg` for a frame
   every 2 s plus the scene changes at about 1280 wide, the frames read
   in order with the Read tool; with no `ffmpeg`, it returns that, and
