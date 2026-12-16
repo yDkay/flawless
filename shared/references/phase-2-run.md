@@ -979,7 +979,9 @@ refused-write fallback of SKILL.md's Subagent returns. It decides by:
   `branch-caused`, with no further judgment. `unchanged since base` or
   `needs judgment` (moved code, lines deleted right at the cause, a
   file the branch deleted, spacing that may carry meaning, a file with
-  no line diff, or a base that is uncertain, where a hunk may be base
+  no line diff, a moved-code test that is incomplete (`branch-caused`
+  unless the line looks moved from a file it left out), or a base that
+  is uncertain, where a hunk may be base
   work the branch merged in and `<base sha>` may be older than the true
   base, so it first reads where the line came from, as
   `references/hosts.md` (The base sha) says):

@@ -102,7 +102,9 @@ An answer resting on none of these is `unknown`, never `yes`.
    meaning`, inside quoted text, a pattern, markup or styles), the file
    changed but git shows no line of it (`no line diff`), or the base sha
    may be older than the true base, so a hunk may be base work the branch
-   merged in (`base uncertain`): read both sides and decide. `error` (exit 3) means a cause
+   merged in (`base uncertain`), or some files were too large to check
+   for moved code (`moved-code test incomplete`: `introduced` unless the
+   line looks moved from one of them): read both sides and decide. `error` (exit 3) means a cause
    line was not found at the sha (its own line reads
    `not found at head`): check the file:line and run the helper again;
    when no line can be found, the Attribution answer is `unknown`.

@@ -682,7 +682,11 @@ file. It decides:
    `unchanged`) is what git shows against it and a hunk may be base work
    the branch merged in; read where the line came from as
    `references/hosts.md` (The base sha) says before calling it the
-   branch's. In each case the subagent reads both sides and decides among the three,
+   branch's; `needs judgment (moved-code test incomplete: <n> files left
+   out)`: the cause line is new, but files a config made binary were too
+   large to check for moved code, so decide as `introduced` unless the
+   cause line looks moved from one of them (the helper's stderr note
+   counts them; `git diff --text <base sha>...<sha> -- <file>` reads one). In each case the subagent reads both sides and decides among the three,
    saying why. A failure it can tie to no cause line is `undecided`.
 3. **Reach.** From the step log: how the reproduction got to the state
    the defect needs. `screen (<the screens a user goes through>)`;

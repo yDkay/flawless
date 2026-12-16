@@ -323,6 +323,33 @@ export function whitespaceMeaning(f, head, base, open = {}) {
 // read so far stay under this total; the rest are left out of the test, and a note says how many.
 const TEXT_CAP = 8 * 1024 * 1024;
 
+// Lockfiles: generated, never a source of moved code, and often marked -diff.
+const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Gemfile\.lock|Cargo\.lock|composer\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|mix\.lock|pubspec\.lock|Podfile\.lock|packages\.lock\.json|flake\.lock|gradle\.lockfile)$/;
+
+// The blobs, of those given, with no NUL byte in their first 8000 bytes: git's own test for text. Read with
+// `git cat-file --batch` in groups of at most 16 MiB; a blob over 32 MiB is taken as not text.
+function startsAsText(top, ids, sizes) {
+  const ok = new Set();
+  const todo = ids.filter((id) => (sizes.get(id) ?? Infinity) <= 32 * 1048576);
+  for (let i = 0; i < todo.length;) {
+    const group = [];
+    let total = 0;
+    while (i < todo.length && (!group.length || total + sizes.get(todo[i]) <= 16 * 1048576)) { total += sizes.get(todo[i]); group.push(todo[i++]); }
+    const buf = execFileSync('git', ['-C', top, 'cat-file', '--batch'], { env: gitEnv(), input: group.join('\n') + '\n', maxBuffer: total + 128 * group.length + 1024 });
+    let p = 0;
+    while (p < buf.length) {
+      const nl = buf.indexOf(10, p);
+      if (nl < 0) break;
+      const [id, type, n] = buf.toString('utf8', p, nl).split(' ');
+      p = nl + 1;
+      if (type === 'missing' || n === undefined) continue;
+      if (!buf.subarray(p, p + Math.min(+n, 8000)).includes(0)) ok.add(id);
+      p += +n + 1;
+    }
+  }
+  return ok;
+}
+
 export function attribute({ repo, base, head, worktree, causes, baseUncertain = false, textCap = TEXT_CAP }) {
   const top = git(repo, ['rev-parse', '--show-toplevel']).trim();
   // The causes first, so the diff knows which files must be read line by line whatever git calls them.
@@ -367,11 +394,19 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
         const out = git(top, ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { input: ids.join('\n') + '\n' });
         for (const l of out.split('\n')) { const [id, n] = l.split(' '); if (/^\d+$/.test(n || '')) sizes.set(id, +n); }
       }
-      // Binary by an attribute or a diff driver (-diff, diff=<driver>), so text a config hid, rather than by
-      // its content: these are read first, then the rest, each smallest first.
-      const attrs = git(top, ['check-attr', '-z', '--stdin', 'diff'], { input: rest.map((e) => e.headPath).join('\0') + '\0' }).split('\0');
-      const byConfig = new Set();
-      for (let i = 0; i + 2 < attrs.length; i += 3) if (attrs[i + 2] !== 'unspecified') byConfig.add(attrs[i]);
+      // Text a config hid: binary by an attribute or a diff driver (-diff, diff=<driver>), not declared
+      // binary (-text, the binary macro), not a lockfile, and with no NUL byte in the first 8000 bytes of
+      // its base version, git's own test. Only these can hold moved code: they are read first, then the
+      // rest, each smallest first.
+      const attrs = git(top, ['check-attr', '-z', '--stdin', 'diff', 'text'], { input: rest.map((e) => e.headPath).join('\0') + '\0' }).split('\0');
+      const diffSet = new Set(), textUnset = new Set();
+      for (let i = 0; i + 2 < attrs.length; i += 3) {
+        if (attrs[i + 1] === 'diff' && attrs[i + 2] !== 'unspecified') diffSet.add(attrs[i]);
+        if (attrs[i + 1] === 'text' && attrs[i + 2] === 'unset') textUnset.add(attrs[i]);
+      }
+      const maybe = rest.filter((e) => diffSet.has(e.headPath) && !textUnset.has(e.headPath) && !LOCKFILE.test(e.headPath));
+      const texts = startsAsText(top, maybe.map((e) => e.blobs[0]), sizes);
+      const byConfig = new Set(maybe.filter((e) => texts.has(e.blobs[0])).map((e) => e.headPath));
       const size = (e) => sizeOf(sizes, e.blobs[0], null) + sizeOf(sizes, e.blobs[1], e.headPath);
       rest.sort((a, b) => (byConfig.has(b.headPath) - byConfig.has(a.headPath)) || size(a) - size(b));
       let used = 0, left = 0;
@@ -605,7 +640,7 @@ function selfTest() {
     w('docs/guide.md', ['Steps:', '', 'run the build', ''].join('\n'));
     // What git config, attributes and the environment could change: hunks git may fuse, files it may
     // call binary or show through a textconv, a NUL byte, and the algorithm.
-    w('.gitattributes', ['bin/edited.js -diff', 'gen/** -diff', 'src/tc.js diff=shift', ''].join('\n'));
+    w('.gitattributes', ['bin/edited.js -diff', 'gen/** -diff', 'src/tc.js diff=shift', '*.png binary', 'package-lock.json -diff', 'data/*.dat -diff', ''].join('\n'));
     g('config', 'diff.shift.textconv', shift);
     w('src/hunk.js', ['export const a = load(1);', 'export const cause = compute(total);', 'export const b = load(2);', ''].join('\n'));
     w('bin/edited.js', ['export function f() {', '  return price * 0.1;', '}', ''].join('\n'));
@@ -636,6 +671,12 @@ function selfTest() {
     // Binaries: changed ones feed the moved-code test under a cap, new ones never do.
     const blob = (k, v) => Array.from({ length: 200 }, (_, i) => `row ${k} ${i} ${v}\u0000 ${'x'.repeat(40)}`).join('\n') + '\n';
     for (let k = 0; k < 5; k++) w(`assets/b${k}.bin`, blob(k, 'old'));
+    // Images under the binary macro and a lockfile under -diff: binary by an attribute, never moved code.
+    const png = (k, v) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]), Buffer.from(blob(k, v))]);
+    for (let k = 0; k < 3; k++) w(`assets/shot${k}.png`, png(k, 'old'));
+    const lock = (v) => JSON.stringify({ name: 'app', lockfileVersion: 3, packages: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`node_modules/p${i}`, { version: i === 7 ? v : '1.0.0' }])) }, null, 2) + '\n';
+    w('package-lock.json', lock('1.0.0'));
+    w('data/x.dat', blob(9, 'old'));
     g('add', '.'); g('commit', '-q', '-m', 'base');
     const base = g('rev-parse', 'HEAD').trim();
     g('checkout', '-q', '-b', 'feature');
@@ -696,6 +737,9 @@ function selfTest() {
     w('Makefile', ['SEP := ,  ', 'all:', ''].join('\n'));
     w('src/help.js', ['const tip = "Wrap code  in a ` mark";', ''].join('\n'));
     for (let k = 0; k < 5; k++) w(`assets/b${k}.bin`, blob(k, 'new'));
+    for (let k = 0; k < 3; k++) w(`assets/shot${k}.png`, png(k, 'new'));
+    w('package-lock.json', lock('1.0.1'));
+    w('data/x.dat', blob(9, 'new'));
     for (let k = 0; k < 3; k++) w(`assets/n${k}.bin`, blob(k, 'added'));
     g('add', '.'); g('commit', '-q', '-m', 'feature');
     const head = g('rev-parse', 'HEAD').trim();
@@ -797,11 +841,12 @@ function selfTest() {
     // (Under the hostile config every .js file is binary by an attribute too, so more are left out.)
     const tiny = one('src/a.js:4', { textCap: 10 }).result;
     if (round) expect('past the cap, with -diff files left out: introduced needs judgment', /^needs judgment \(moved-code test incomplete: \d+ files left out\)$/.test(tiny), true);
-    else expect('past the cap, with a -diff file left out: introduced needs judgment', tiny, 'needs judgment (moved-code test incomplete: 1 file left out)');
+    else expect('past the cap, with a -diff text file left out: introduced needs judgment, the images and the lockfile not counted', tiny, 'needs judgment (moved-code test incomplete: 1 file left out)');
+    if (!round) expect('past the cap, with only images under binary, a -diff lockfile and a -diff file with NUL bytes left out: introduced', one('src/a.js:4', { textCap: 200 }).result, 'introduced');
     expect('past the cap: an unchanged line stays unchanged', one('src/c.js:2', { textCap: 10 }).result, 'unchanged since base');
     const capNote = capped.notes.join('|');
     if (round) expect('past the cap: a note counts the changed binaries left out', /^\d+ changed files git shows as binary, past 29 KiB in all, were not read for the moved-code test$/.test(capNote), true);
-    else expect('past the cap: a note counts the changed binaries left out, never the new ones', capNote, '4 changed files git shows as binary, past 29 KiB in all, were not read for the moved-code test');
+    else expect('past the cap: a note counts the changed binaries left out, never the new ones', capNote, '8 changed files git shows as binary, past 29 KiB in all, were not read for the moved-code test');
     expect('under the cap: no note', one('src/a.js:4').notes.length, 0);
     // A base that may be too old: never a definite result.
     expect('base uncertain: an introduced line needs judgment', one('src/a.js:4', { baseUncertain: true }).result, 'needs judgment (base uncertain)');

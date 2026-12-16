@@ -359,7 +359,11 @@ prefix, and `ATTRIBUTE: yes`.
   branch merged in; `git blame -L <line>,<line> <base sha>..HEAD -- <file>`
   names the commit that wrote the line, and it is base work when a
   merge of the base brought it in, `git log --oneline <merge>^1..<merge>^2`
-  for each merge `git log --merges <base sha>..HEAD` lists), so read
+  for each merge `git log --merges <base sha>..HEAD` lists), or the
+  moved-code test is incomplete (`moved-code test incomplete: <n> files
+  left out`: decide as `introduced` unless the cause line looks moved
+  from a file that was left out, which
+  `git diff --text <base sha> -- <file>` shows), so read
   both sides; a failure that
   comes from what an edited copy's edit changed is `introduced`.
   `error` (exit 3) means a cause line was not found in the working tree
