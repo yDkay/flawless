@@ -1043,7 +1043,10 @@ async function cmdStart(cfg, root, logFile, asked, source) {
   const owner = { pid: process.pid, host: os.hostname(), started: new Date().toISOString(), token: randomBytes(8).toString('hex'), child: null };
   let held;
   try { held = await takeLock(lock, owner, 0); } catch (e) { console.log(`NOT UP: cannot take the lock ${lock}: ${firstLine(e)}; nothing started`); return 2; }
-  if (!held) return awaitOtherStart(cfg, root, lock);
+  if (!held) {
+    const w = await awaitOtherStart(cfg, root, lock, owner);
+    if (!w.held) return w.code;
+  }
   try {
     return await startHeld(cfg, root, logFile, source);
   } finally {
@@ -1052,20 +1055,29 @@ async function cmdStart(cfg, root, logFile, asked, source) {
 }
 
 // Another start holds the lock: watch the health checks until they pass, the other start ends (its lock is
-// gone or stale) with the app still down, or the budget is up.
-async function awaitOtherStart(cfg, root, lock) {
+// gone or stale) with the app still down, or the budget is up. Resolves { code } once it has printed its
+// line, or { held: true } when it took the lock itself. A start counts as ended only once its lock was seen
+// held: a lock found stale or gone first (the lock was being broken when this start tried it) is tried
+// again, for up to 5 s a pass, in place of the wait.
+async function awaitOtherStart(cfg, root, lock, owner) {
   const rs = cfg.app.restart;
   const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
   const since = Date.now();
+  let seenHeld = false;
   for (let first = true; ; first = false) {
     // Judged before the checks, so a start that ends up between the two reads as up, never as failed.
-    const ended = lockState(lock) !== 'held';
+    const state = lockState(lock);
+    if (state === 'held') seenHeld = true;
+    const ended = seenHeld && state !== 'held';
     const now = await healthResults(cfg, root);
     const secs = Math.round((Date.now() - since) / 1000);
-    if (now.every((r) => r.ok)) { console.log(first ? 'UP already: nothing started' : `UP after ${secs} s: started by another run; nothing started`); return 0; }
-    if (ended) { console.log(`NOT UP: the other run's start ended without bringing it up (${down(now)} still down after ${secs} s); nothing started`); return 2; }
-    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return 2; }
+    if (now.every((r) => r.ok)) { console.log(first ? 'UP already: nothing started' : `UP after ${secs} s: started by another run; nothing started`); return { code: 0 }; }
+    if (ended) { console.log(`NOT UP: the other run's start ended without bringing it up (${down(now)} still down after ${secs} s); nothing started`); return { code: 2 }; }
+    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return { code: 2 }; }
+    if (!seenHeld && state !== 'held') {
+      try { if (await takeLock(lock, owner, 5000)) return { held: true }; continue; } catch { /* wait as for a held lock */ }
+    }
     await new Promise((r) => setTimeout(r, 5000));
   }
 }
@@ -1867,6 +1879,27 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
     if (ok) console.log('ok a start waiting on another start ends once that start ends with the app down');
     else { good = false; console.log(`FAIL a start waiting on another start ends once that start ends with the app down: exit ${code} after ${secs} s; command ${existsSync(startRuns) ? 'ran' : 'did not run'}; ${o.trim()}`); }
     rmSync(startLock, { recursive: true, force: true });
+  }
+  {
+    // A stale lock another start is breaking (its .break folder) when this one tries: this start must not
+    // read the stale lock as a start that ended, but take the lock once the break is done.
+    for (const f of [upA, upB, startRuns]) rmSync(f, { force: true });
+    const startLock = path.join(qaHome, 'start', '.start.lock');
+    const old = new Date(Date.now() - 31 * 60000);
+    mkdirSync(startLock, { recursive: true });
+    utimesSync(startLock, old, old);
+    mkdirSync(`${startLock}.break`);
+    setTimeout(() => rmSync(`${startLock}.break`, { recursive: true, force: true }), 1500);
+    const c = spawn(process.execPath, [self, 'start', '--log', startLog], { cwd: startCo, env: { ...base, QA_HOME: qaHome, QA_SELFTEST_START: 'dies' } });
+    let o = '';
+    c.stdout.on('data', (d) => { o += d; });
+    c.stderr.on('data', (d) => { o += d; });
+    const code = await new Promise((ok) => c.on('close', ok));
+    const ok = code === 2 && o.includes('EXITED 7') && !o.includes('ended without') && !existsSync(startLock);
+    if (ok) console.log('ok a start that meets a lock being broken takes it once the break is done');
+    else { good = false; console.log(`FAIL a start that meets a lock being broken takes it once the break is done: exit ${code}; lock ${existsSync(startLock) ? 'left' : 'gone'}; ${o.trim()}`); }
+    rmSync(startLock, { recursive: true, force: true });
+    rmSync(`${startLock}.break`, { recursive: true, force: true });
   }
   run('approve -n is a usage error', ['approve', '-n'], { cwd: startCo, code: 64, has: ['unknown option -n for approve'] });
   run('a command that takes no argument refuses one', ['health', 'extra'], { cwd: startCo, code: 64, has: ['health takes no argument: extra'] });
