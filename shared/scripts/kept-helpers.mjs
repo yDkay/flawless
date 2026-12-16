@@ -775,6 +775,8 @@ const STARTERS = path.join(here, '..', 'starter-helpers');
 const MAX_VISITS = 20;
 const MAX_SCAN = 25;
 const VISIT_BUDGET_MS = 420000;
+// The second user of the default role opens only screens already reached, within a minute.
+const PEER_BUDGET_MS = 60000;
 const NOTICE_BASE = '[role=alert], [role=status]';
 const NOTICE_DEFAULT = `'${NOTICE_BASE}'`;
 const TESTID_DEFAULT = "'data-testid'";
@@ -999,7 +1001,7 @@ async function warmupVisit(page, C, routeOk, look) {
   const scan = [];
   const push = (r, from) => { const n = norm(r); if (seen.has(n) || !routeOk(n)) return; seen.add(n); primary.push({ route: n, from }); };
   for (const r of C.given) push(r, 'given');
-  for (const l of first.links) if (!l.query) push(l.path, 'nav');
+  if (C.follow) for (const l of first.links) if (!l.query) push(l.path, 'nav');
   for (const r of C.scan) if (!scan.some((s) => s.route === norm(r))) scan.push({ route: norm(r), from: 'repo' });
   let n = 1;
   while (n < C.max && (primary.length || scan.length) && Date.now() - t0 < C.budget) {
@@ -1016,7 +1018,7 @@ async function warmupVisit(page, C, routeOk, look) {
       await page.waitForFunction(() => !!document.querySelector('h1, [role=heading], main, [role=main]'), null, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(250);
       Object.assign(v, await page.evaluate(look, C));
-      for (const l of v.links) if (!l.query) push(l.path, 'nav');
+      if (C.follow) for (const l of v.links) if (!l.query) push(l.path, 'nav');
     } catch (e) {
       v.error = msg(e);
     }
@@ -1049,6 +1051,17 @@ export function visitUsers(info) {
   if (info.def) out.push({ id: info.def, role: roleOf(info.def) || 'default user' });
   for (const u of info.list) if (u.role && !out.some((o) => o.role === u.role)) out.push({ id: u.id, role: u.role });
   return out;
+}
+
+// A second listed user of the default user's role, or null. The map keeps a heading, a title or a label
+// only when two different users see the same one (screensMap), and with one user per role a screen only
+// the default role reaches has a single viewer. This user opens only the screens the default user reached,
+// and follows no link: one more sign-in, and one page load per screen, within PEER_BUDGET_MS.
+export function peerOf(info) {
+  const me = info.list.find((u) => u.id === info.def);
+  if (!me || !me.role) return null;
+  const other = info.list.find((u) => u.id !== info.def && u.role === me.role);
+  return other ? { id: other.id, role: me.role, peer: true } : null;
 }
 
 function projectInfo(cwd) {
@@ -1093,10 +1106,10 @@ function visitAs(work, u, k, info, routes, opts, stateFile) {
     const load = pwCall(work, [`-s=${browser}`, 'state-load', stateFile], 60);
     if (load.code !== 0) return { ...u, visits: [], lost: `the sign-in state did not load (exit ${load.code})` };
     const ready = info.readyOf(u.id);
-    const cfg = { mark: MARK, base: info.baseURL, ready: { path: ready.path || '/', waitFor: ready.waitFor || null, goneText: ready.goneText || null, timeoutMs: ready.timeoutMs || 60000 }, given: routes.given, scan: routes.scan, max: MAX_VISITS, budget: VISIT_BUDGET_MS, markers: NOTICE_LIBS.filter((l) => l[2]).map((l) => [l[0][0], l[2]]), attrs: TESTID_ATTRS };
+    const cfg = { mark: MARK, base: info.baseURL, ready: { path: ready.path || '/', waitFor: ready.waitFor || null, goneText: ready.goneText || null, timeoutMs: ready.timeoutMs || 60000 }, given: routes.given, scan: routes.scan, follow: routes.follow !== false, max: MAX_VISITS, budget: routes.budget || VISIT_BUDGET_MS, markers: NOTICE_LIBS.filter((l) => l[2]).map((l) => [l[0][0], l[2]]), attrs: TESTID_ATTRS };
     const file = `warmup-visit-${k}.js`;
     fs.writeFileSync(path.join(work, file), visitScript(cfg));
-    const timeout = Math.min(570, 60 + Math.ceil(cfg.ready.timeoutMs / 1000) + VISIT_BUDGET_MS / 1000);
+    const timeout = Math.min(570, 60 + Math.ceil(cfg.ready.timeoutMs / 1000) + cfg.budget / 1000);
     const res = pwCall(work, [`-s=${browser}`, '--raw', 'run-code', '--filename', file], timeout);
     const got = parseResult(res.out);
     if (!got) return { ...u, visits: [], lost: `the visit script gave no answer (exit ${res.code}${res.out.trim() ? `: ${oneLine(res.out.split('\n').filter(Boolean).pop(), 160)}` : ''})` };
@@ -1115,7 +1128,21 @@ const safeText = (s) => { const t = clean(s); return t && t.length <= 60 && !/\d
 // A nav link's label, its count badge ("Inbox (3)", "Inbox3") taken off first.
 const safeLabel = (s) => safeText(clean(s).replace(/\s*\(?\d+\)?$/, ''));
 const reachedOk = (v, route) => !v.error && !v.skip && (v.status == null || v.status < 400) && normRoute(v.path || '') === route && !v.signIn && !(v.heading && ERROR_PAGE.test(v.heading));
-const whyNot = (v) => (v.error ? 'could not open it' : v.signIn ? 'is sent to sign-in' : v.status >= 400 ? `gets ${v.status}` : v.path && normRoute(v.path) !== v.route ? `is sent to ${normRoute(v.path)}` : 'gets an error page');
+// Where a screen sends a role instead: its route only when it is a plain one with no test data in it.
+const sentTo = (p) => { const r = normRoute(p); return routeOk(r) && !dataIn(r) ? `is sent to ${r}` : 'is sent to another page'; };
+const whyNot = (v) => (v.error ? 'could not open it' : v.signIn ? 'is sent to sign-in' : v.status >= 400 ? `gets ${v.status}` : v.path && normRoute(v.path) !== v.route ? sentTo(v.path) : 'gets an error page');
+// A greeting names the person it greets ("Welcome back, Taylor").
+const GREETING = /\b(?:welcome|hi|hello|hey|howdy|greetings|good (?:morning|afternoon|evening|day))\b/i;
+// A nav's name from its description (`nav "Main"`), or null for `the nav`.
+const navName = (where) => { const m = /^.+? "(.*)"$/.exec(String(where || '')); return m ? m[1] : null; };
+
+// The text two or more different signed-in users saw, the same for each of them, or null: one user's
+// screen can show their own name, so a text seen by one user alone is never kept. pairs: [user, text].
+function sharedText(pairs) {
+  const users = new Set(pairs.map(([u]) => u));
+  const texts = new Set(pairs.map(([, t]) => clean(t)));
+  return users.size >= 2 && texts.size === 1 ? [...texts][0] || null : null;
+}
 
 // The title part every screen shares (the product's name after a separator), so a title says only its own part.
 function titleCore(titles) {
@@ -1127,8 +1154,12 @@ function titleCore(titles) {
   return (t) => t.split(sep).slice(0, -1).join(' ');
 }
 
-// The Screens lines from every role's visits: one line per screen at least one role reached.
+// The Screens lines from every role's visits: one line per screen at least one role reached. A heading,
+// a title, a link's label or a nav's name is written only when two different users saw the same one, and
+// passes the text checks; else the line says what the screen holds (a link in the nav, a form, a table).
+// Each line passes a last check for test data and greetings, or is written with no text, or not at all.
 export function screensMap(roles) {
+  const who = (r) => r.id || r.role;
   const order = [];
   const byRoute = new Map();
   for (const r of roles) {
@@ -1136,10 +1167,10 @@ export function screensMap(roles) {
       if (v.skip) continue;
       const route = normRoute(v.route);
       if (!byRoute.has(route)) { byRoute.set(route, []); order.push(route); }
-      byRoute.get(route).push({ role: r.role, v: { ...v, route } });
+      byRoute.get(route).push({ role: r.role, user: who(r), v: { ...v, route } });
     }
   }
-  const links = roles.flatMap((r) => (r.visits || []).filter((v) => !v.error && !v.skip).flatMap((v) => (v.links || []).filter((l) => !l.query).map((l) => ({ ...l, role: r.role, on: normRoute(v.route), onReady: v.from === 'ready' }))));
+  const links = roles.flatMap((r) => (r.visits || []).filter((v) => !v.error && !v.skip).flatMap((v) => (v.links || []).filter((l) => !l.query).map((l) => ({ ...l, kind: l.kind || 'nav', role: r.role, user: who(r), on: normRoute(v.route), onReady: v.from === 'ready' }))));
   const core = titleCore([...byRoute.values()].flat().filter((s) => reachedOk(s.v, s.v.route)).map((s) => s.v.title));
   const out = [];
   for (const route of order) {
@@ -1149,30 +1180,33 @@ export function screensMap(roles) {
     const roleNames = [...new Set(ok.map((s) => s.role))];
     const not = [...new Set(all.filter((s) => !reachedOk(s.v, route) && !roleNames.includes(s.role)).map((s) => `${s.role} ${whyNot(s.v)}`))];
     const start = [...new Set(ok.filter((s) => s.v.from === 'ready').map((s) => s.role))];
-    // The nav: the link to this route the ready page shows, in the nav before the header, with its label
-    // when every role sees the same one.
+    // The nav: the link to this route the ready page shows, in the nav before the header, by its kind.
     const to = links.filter((l) => l.path === route).sort((a, b) => (b.onReady - a.onReady) || (NAV_ORDER.indexOf(a.kind) - NAV_ORDER.indexOf(b.kind)));
-    let nav = 'no link found; open it by its route';
-    let name = null;
-    if (to.length) {
-      const best = to[0];
-      const same = to.filter((l) => l.where === best.where && l.on === best.on);
-      const labels = [...new Set(same.map((l) => clean(l.label).replace(/\s*\(?\d+\)?$/, '')))];
-      const label = labels.length === 1 ? safeLabel(labels[0]) : null;
-      if (label) name = label;
-      const withLink = [...new Set(same.map((l) => l.role))];
-      nav = `${label ? `"${label}"` : 'a link'} in ${best.where}${best.onReady ? '' : ` on \`${best.on}\``}${withLink.length < roleNames.length ? ` (for ${withLink.join(', ')})` : ''}`;
-    }
-    const heads = [...new Set(ok.map((s) => clean(s.v.heading)))];
-    const head = heads.length === 1 ? safeText(heads[0]) : null;
-    const titles = [...new Set(ok.map((s) => clean(core(clean(s.v.title)))))];
-    const title = !head && titles.length === 1 ? safeText(titles[0]) : null;
-    if (!name) name = head || title;
+    const best = to[0] || null;
+    const same = best ? to.filter((l) => l.kind === best.kind && l.on === best.on) : [];
+    const label = best ? safeLabel(sharedText(same.map((l) => [l.user, clean(l.label).replace(/\s*\(?\d+\)?$/, '')])) || '') : null;
+    const named = best ? safeText(sharedText(same.map((l) => [l.user, navName(l.where) || ''])) || '') : null;
+    const head = safeText(sharedText(ok.map((s) => [s.user, s.v.heading || ''])) || '');
+    const title = head ? null : safeText(sharedText(ok.map((s) => [s.user, core(clean(s.v.title))])) || '');
     const v = ok[0].v;
     const holds = [v.tables && 'a table', v.forms && 'a form', v.tabs && 'tabs'].filter(Boolean);
-    const sign = head ? `heading "${head}"` : title ? `title "${title}"` : null;
-    const readyText = [sign, ...holds].filter(Boolean).join(', ') || 'no heading or title of its own; wait for its main content';
-    out.push({ route, line: `- \`${route}\`${name ? ` ${name}` : ''}: ${roleNames.join(', ')}${not.length ? ` (${not.join('; ')})` : ''}.${start.length ? ` Start page after sign-in for ${start.join(', ')}.` : ''} Nav: ${nav}. Ready: ${readyText}.` });
+    const write = (text) => {
+      const t = text || {};
+      let nav = 'no link found; open it by its route';
+      if (best) {
+        const withLink = [...new Set(same.map((l) => l.role))];
+        nav = `${t.label ? `"${t.label}"` : 'a link'} in ${t.named ? `${best.kind} "${t.named}"` : `the ${best.kind}`}${best.onReady ? '' : ` on \`${best.on}\``}${withLink.length < roleNames.length ? ` (for ${withLink.join(', ')})` : ''}`;
+      }
+      const name = t.label || t.head || t.title;
+      const sign = t.head ? `heading "${t.head}"` : t.title ? `title "${t.title}"` : null;
+      const readyText = [sign, ...holds].filter(Boolean).join(', ') || 'no heading or title of its own; wait for its main content';
+      return `- \`${route}\`${name ? ` ${name}` : ''}: ${roleNames.join(', ')}${not.length ? ` (${not.join('; ')})` : ''}.${start.length ? ` Start page after sign-in for ${start.join(', ')}.` : ''} Nav: ${nav}. Ready: ${readyText}.`;
+    };
+    const text = { label, named, head, title };
+    let line = write(text);
+    if (dataIn(line) || Object.values(text).some((x) => x && GREETING.test(x))) line = write(null);
+    if (dataIn(line)) continue;
+    out.push({ route, line });
   }
   return out;
 }
@@ -1204,6 +1238,24 @@ function screensIn(file) {
   return n;
 }
 
+// A file is in this repository: under its root, or in a folder of another worktree of it (the same git
+// common dir). The warm-up never writes the map, or its backup, there: a repo config's notes.md is a
+// tracked file, and the map holds what the test users saw.
+function inRepo(file, root) {
+  if (!file || !root) return false;
+  let dir = path.resolve(file);
+  const rest = [];
+  while (!fs.existsSync(dir) && path.dirname(dir) !== dir) { rest.unshift(path.basename(dir)); dir = path.dirname(dir); }
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const f = path.join(real(dir), ...rest);
+  const r = real(root);
+  if (f === r || f.startsWith(r + path.sep)) return true;
+  const common = (d) => { try { return real(path.resolve(d, execFileSync('git', ['-C', d, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim())); } catch { return null; } };
+  const from = fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : path.dirname(dir);
+  const mine = common(r);
+  return mine !== null && common(from) === mine;
+}
+
 const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
 // ---------- warmup ----------
@@ -1218,10 +1270,14 @@ export function warmup(opts = {}) {
     try { notes = JSON.parse(execFileSync(process.execPath, [LOADER, 'where'], { cwd: opts.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).notes; } catch { notes = null; }
   }
   const alone = !have.length;
+  let top = opts.root;
+  if (!top) { try { top = execFileSync('git', ['-C', opts.cwd || '.', 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { top = null; } }
+  const repoNotes = inRepo(notes, top);
+  const notWritten = `screens: not written: ${notes} is in the repository (a repo config's notes.md), and the map holds what the test users saw, so it stays out of tracked files`;
   if (opts.dryRun) {
     say(alone ? `warm-up: runs by itself: ${library} holds no helper yet` : `warm-up: offered: ${library} holds ${plural(have.length, 'helper')}, so it runs only on a yes (warmup --again)`);
     const n = screensIn(notes);
-    say(!notes ? 'screens: no notes.md, so there is no map to write' : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
+    say(!notes ? 'screens: no notes.md, so there is no map to write' : repoNotes ? notWritten : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
     return lines;
   }
   if (!alone && !opts.again) {
@@ -1237,8 +1293,7 @@ export function warmup(opts = {}) {
     fs.mkdirSync(auth, { recursive: true });
     let info;
     try { info = opts.info || projectInfo(opts.cwd); } catch (e) { throw new Error(`the config could not be read: ${oneLine(e.stderr || e.message, 160)}`); }
-    let root = opts.root;
-    if (!root) { try { root = execFileSync('git', ['-C', opts.cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { root = opts.cwd; } }
+    const root = top || opts.cwd;
     let sha = null;
     try { sha = execFileSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { /* no commit */ }
     if (!fs.existsSync(path.join(work, 'pw'))) makePw(work, opts.cwd);
@@ -1257,6 +1312,18 @@ export function warmup(opts = {}) {
       if (r.lost && !r.visits.length) problems.push(`${u.role}: ${r.lost}`);
       return r;
     });
+    // A second user of the default role, on the screens the default user reached, so the map can keep
+    // the labels two users share.
+    const peer = peerOf(info);
+    if (peer && roles[0] && roles[0].visits.length) {
+      const reached = [...new Set(roles[0].visits.filter((v) => v.from !== 'ready' && reachedOk(v, normRoute(v.route))).map((v) => normRoute(v.route)))];
+      const k = users.length;
+      const stateFile = path.join(auth, `${k}.json`);
+      const r = visitAs(work, peer, k, info, { given: reached, scan: [], follow: false, budget: PEER_BUDGET_MS }, opts, stateFile);
+      if (fs.existsSync(stateFile)) states.set(peer.id, stateFile);
+      say(`signed in as a second ${peer.role} (${peer.id}), to keep only the labels two users share: ${plural(r.visits.length, 'page')} opened${r.lost ? `; stopped: ${r.lost}` : ''}`);
+      roles.push(r);
+    }
 
     // 2. The fit and the check, as the default user.
     const facts = fitFacts(root, roles);
@@ -1319,9 +1386,10 @@ export function warmup(opts = {}) {
     const entries = screensMap(roles);
     let screensLine;
     if (!notes) screensLine = 'screens: no notes.md, so the map was not written';
+    else if (repoNotes) screensLine = notWritten;
     else if (!entries.length) screensLine = `screens: none reached, so ${notes} was left as it was`;
     else {
-      const intro = `Mapped by setup's warm-up on ${today()}${sha ? ` at ${sha}` : ''}, signed in as one test user of each role (${roles.filter((r) => r.visits.length).map((r) => r.role).join(', ')}), opening each route read only. Routes and labels only.`;
+      const intro = `Mapped by setup's warm-up on ${today()}${sha ? ` at ${sha}` : ''}, signed in as one test user of each role (${[...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))].join(', ')}), opening each route read only. Routes, and only the labels two test users see alike.`;
       const existed = fs.existsSync(notes);
       const before = existed ? fs.readFileSync(notes, 'utf8') : '';
       const after = mergeScreens(before, intro, entries);
@@ -1331,7 +1399,7 @@ export function warmup(opts = {}) {
       screensLine = `screens: ${plural(entries.length, 'screen')} under ## Screens in ${notes}${bak ? ` (the old file copied to ${path.basename(bak)})` : ''}`;
     }
     say(screensLine);
-    const roleNames = roles.filter((r) => r.visits.length).map((r) => r.role);
+    const roleNames = [...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))];
     say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
   } catch (e) {
     if (e instanceof Usage) throw e;
@@ -1617,10 +1685,17 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     const navLink = (p, label, kind = 'nav', where = 'nav "Main"') => ({ path: p, query: false, label, kind, where });
     const site = {
       'member@test': {
-        '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/settings', 'Settings', 'side bar', 'the side bar'), navLink('/records/12345', 'A record')], { tables: 1, markers: [], ids: { 'data-cy': 4 } }) },
+        '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/settings', 'Settings', 'side bar', 'the side bar'), navLink('/records/12345', 'A record'), navLink('/profile', 'Ada Member', 'header', 'header "ada@example.test"')], { tables: 1, markers: [], ids: { 'data-cy': 4 } }) },
         '/team': { status: 403, look: looks('Admins only', 'Admins only | Demo') },
         '/review': { status: 200, final: '/', look: looks('Home', 'Home | Demo') },
         '/settings': { status: 200, look: looks('Your settings', 'Settings | Demo', [], { forms: 1 }) },
+        '/profile': { status: 200, look: looks('Ada Member', 'Ada Member | Demo', [], { forms: 1 }) },
+      },
+      // A second member: the same screens, with her own name on her profile.
+      'other@test': {
+        '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/settings', 'Settings', 'side bar', 'the side bar'), navLink('/profile', 'Bo Other', 'header', 'header "bo@example.test"')], { tables: 1 }) },
+        '/settings': { status: 200, look: looks('Your settings', 'Settings | Demo', [], { forms: 1 }) },
+        '/profile': { status: 200, look: looks('Bo Other', 'Bo Other | Demo', [], { forms: 1 }) },
       },
       'admin@test': {
         '/': { status: 200, look: looks('Home', 'Home | Demo', [navLink('/', 'Home'), navLink('/team', 'Team (3)'), navLink('/review', 'Review')], { tables: 1, markers: ['react-toastify'] }) },
@@ -1672,6 +1747,7 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       readyOf: () => ({ path: '/', waitFor: 'text=Home', timeoutMs: 5000 }),
     };
     expect('warm-up: one user of each role, the default first', visitUsers(winfo).map((u) => `${u.role}:${u.id}`), ['member:member@test', 'admin:admin@test', 'viewer:viewer@test']);
+    expect('warm-up: a second user of the default role, when the config lists one', [peerOf(winfo), peerOf({ ...winfo, list: winfo.list.filter((u) => u.id !== 'other@test') })], [{ id: 'other@test', role: 'member', peer: true }, null]);
     const wlogin = (user, stateFile) => { if (user === 'viewer@test') return 'the sign-in as viewer@test failed (exit 2)'; fs.writeFileSync(stateFile, JSON.stringify({ user })); return null; };
     const whome = path.join(tmp, 'whome');
     const wlib = path.join(whome, 'helpers', 'page');
@@ -1685,7 +1761,8 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('warm-up: the dry run reads the Screens heading', dry[1], `screens: ${wnotes} maps 2 screens`);
     const w1 = warmup(wopts);
     const wl = (re) => w1.find((l) => re.test(l));
-    expect('warm-up: each role signs in and opens its pages', [wl(/^signed in as member /), wl(/^signed in as admin /)], ['signed in as member (member@test): 5 pages opened, 2 reached', 'signed in as admin (admin@test): 5 pages opened, 4 reached']);
+    expect('warm-up: each role signs in and opens its pages', [wl(/^signed in as member /), wl(/^signed in as admin /)], ['signed in as member (member@test): 6 pages opened, 3 reached', 'signed in as admin (admin@test): 5 pages opened, 4 reached']);
+    expect('warm-up: the second member opens only the screens the first reached', [wl(/^signed in as a second member/), fs.readFileSync(path.join(wwork, 'gotos'), 'utf8').split('\n').filter((x) => x.startsWith('other@test ')).sort()], ['signed in as a second member (other@test), to keep only the labels two users share: 3 pages opened', ['other@test /', 'other@test /profile', 'other@test /settings']]);
     expect('warm-up: a role whose sign-in fails is named, and the rest goes on', w1[w1.length - 1], /viewer: the sign-in as viewer@test failed/);
     const gotos = fs.readFileSync(path.join(wwork, 'gotos'), 'utf8');
     expect('warm-up: never opens a sign-out, an API or a record route', /\/logout|\/api\/|\/records\//.test(gotos), false);
@@ -1702,15 +1779,16 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     const notesAfter = fs.readFileSync(wnotes, 'utf8');
     const screens = notesAfter.split('\n').filter((x) => x.startsWith('- `'));
     expect('warm-up: the start page, with the nav label and the heading', screens[0], '- `/` Home: member, admin. Start page after sign-in for member, admin. Nav: "Home" in nav "Main". Ready: heading "Home", a table.');
-    expect('warm-up: a screen one role reaches, with why the other does not', screens.find((x) => x.startsWith('- `/team`')), '- `/team` Team: admin (member gets 403). Nav: "Team" in nav "Main". Ready: title "Team", a table.');
-    expect('warm-up: a redirect is not a reach', screens.find((x) => x.startsWith('- `/review`')), '- `/review` Review: admin (member is sent to /). Nav: "Review" in nav "Main". Ready: heading "Review".');
-    expect('warm-up: headings that differ by role give way to the title', screens.find((x) => x.startsWith('- `/settings`')), '- `/settings` Settings: member, admin. Nav: "Settings" in the side bar (for member). Ready: title "Settings", a form.');
+    expect('warm-up: a screen one user alone reaches keeps no text, and says why the other role does not', screens.find((x) => x.startsWith('- `/team`')), '- `/team`: admin (member gets 403). Nav: a link in the nav. Ready: a table.');
+    expect('warm-up: a redirect is not a reach', screens.find((x) => x.startsWith('- `/review`')), '- `/review`: admin (member is sent to /). Nav: a link in the nav. Ready: no heading or title of its own; wait for its main content.');
+    expect('warm-up: headings that differ by user give way to the title; a label two members share stays', screens.find((x) => x.startsWith('- `/settings`')), '- `/settings` Settings: member, admin. Nav: "Settings" in the side bar (for member). Ready: title "Settings", a form.');
+    expect("warm-up: a profile keeps neither member's name nor the header's email", screens.find((x) => x.startsWith('- `/profile`')), '- `/profile`: member. Nav: a link in the header. Ready: a form.');
     expect('warm-up: a route no role reached is not on the map', screens.some((x) => x.startsWith('- `/reports`')), false);
     expect("warm-up: a person's line for another route stays, the old line of a mapped route goes", [screens.includes('- `/old` Old: a line a person wrote.'), notesAfter.includes('an old line')], [true, false]);
     expect('warm-up: the other headings stay, in their order', notesAfter.split('\n').filter((x) => x.startsWith('## ')), ['## Known failures', '## App quirks', '## Screens', '## Words']);
     expect('warm-up: the old notes are copied first', fs.readdirSync(whome).filter((f) => /^notes\.md\.\d{8}-\d{6}\.bak$/.test(f)).length, 1);
     expect('warm-up: no sign-in state is left', fs.existsSync(path.join(wwork, '.auth')), false);
-    expect('warm-up: the last line is for the summary', w1[w1.length - 1], /^Warm-up: 3 of 5 starter helpers kept \(left out: needsTable, usesNeeds\); 4 screens mapped for member, admin; viewer: /);
+    expect('warm-up: the last line is for the summary', w1[w1.length - 1], /^Warm-up: 3 of 5 starter helpers kept \(left out: needsTable, usesNeeds\); 5 screens mapped for member, admin; viewer: /);
 
     // Run again: offered only, until --again; then nothing in the library is written over.
     const libBefore = fs.readdirSync(wlib).map((f) => fs.readFileSync(path.join(wlib, f), 'utf8')).join('');
@@ -1720,7 +1798,23 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     const w2 = warmup({ ...wopts, again: true });
     expect('warm-up: --again leaves the library its own helpers', [w2.includes('left as it is pageTitle: the library has its own'), fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').includes('as the project keeps it')], [true, true]);
 
-    // The map's text rules.
+    // The map's text rules: a text is kept only when two users saw the same one, and passes the checks.
+    const blankLook = { title: '', heading: null, tables: 0, forms: 0, tabs: 0, signIn: false, links: [] };
+    const seen = (id, role, route, look) => ({ id, role, visits: [{ ...blankLook, ...look, route, path: route, from: route === '/' ? 'ready' : 'nav', status: 200 }] });
+    expect('map: one user\'s profile heading leaves no name', screensMap([seen('a', 'member', '/profile', { heading: 'Taylor Example', title: 'Taylor Example | Demo', forms: 1 })])[0].line, '- `/profile`: member. Nav: no link found; open it by its route. Ready: a form.');
+    const mailNav = (id) => seen(id, 'member', '/', { heading: 'Home', links: [{ path: '/', query: false, label: 'Home', kind: 'nav', where: 'nav "team@example.test"' }] });
+    expect('map: a nav named by an email is the nav, even when two users see it', screensMap([mailNav('a'), mailNav('b')])[0].line, '- `/` Home: member. Start page after sign-in for member. Nav: "Home" in the nav. Ready: heading "Home".');
+    expect('map: a greeting heading is dropped, the line written with no text', screensMap([seen('a', 'member', '/', { heading: 'Good morning', tables: 1 }), seen('b', 'admin', '/', { heading: 'Good morning', tables: 1 })])[0].line, '- `/`: member, admin. Start page after sign-in for member, admin. Nav: no link found; open it by its route. Ready: a table.');
+    expect('map: a heading two users see alike stays', screensMap([seen('a', 'member', '/projects', { heading: 'Projects' }), seen('b', 'member', '/projects', { heading: 'Projects' })])[0].line, '- `/projects` Projects: member. Nav: no link found; open it by its route. Ready: heading "Projects".');
+    expect('map: a redirect to a path with data in it is not named', screensMap([seen('a', 'member', '/x', {}), { id: 'b', role: 'viewer', visits: [{ ...blankLook, route: '/x', path: '/u/ada@example.test', status: 200 }] }])[0].line, /\(viewer is sent to another page\)/);
+
+    // The map is never written into the repository: a repo config's notes.md is a tracked file.
+    const repoNotes = path.join(wrepo, '.claude', 'qa', 'notes.md');
+    write(repoNotes, '## Known failures\n\n## Screens\n');
+    const repoNotesBefore = fs.readFileSync(repoNotes, 'utf8');
+    const w3 = warmup({ ...wopts, notes: repoNotes, again: true });
+    expect('warm-up: repo notes are left untouched, with no backup beside them', [fs.readFileSync(repoNotes, 'utf8') === repoNotesBefore, fs.readdirSync(path.dirname(repoNotes)), w3.find((x) => x.startsWith('screens: '))], [true, ['notes.md'], `screens: not written: ${repoNotes} is in the repository (a repo config's notes.md), and the map holds what the test users saw, so it stays out of tracked files`]);
+    expect('warm-up: its dry run says so too', warmup({ ...wopts, notes: repoNotes, dryRun: true })[1], /^screens: not written: /);
     expect('map: a label loses its count badge', [safeLabel('Inbox (3)'), safeLabel('Inbox3'), safeLabel('Review')], ['Inbox', 'Inbox', 'Review']);
     expect('map: a heading with a digit or an email is left out', [safeText('Team of 3'), safeText('Hello ada@example.test'), safeText('Review')], [null, null, 'Review']);
     expect('map: a new notes file gets the heading alone', mergeScreens('', 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/` Home.' }]), "## Screens\nMapped by setup's warm-up on a day.\n- `/` Home.\n");

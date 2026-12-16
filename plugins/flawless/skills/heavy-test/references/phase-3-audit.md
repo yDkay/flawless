@@ -256,7 +256,7 @@ named, as they are now. Its dispatch gives the path of
 it returns `TOUCHED: <item ids>` with one clause each, or
 `TOUCHED: none`. Those items run again (below); they are not audited.
 After a dirty tree's edits, once the touched items are known, write a
-new identity file (`tree-id.mjs record`, the same files) and keep the
+new identity file (`tree-id.mjs record`, no files named) and keep the
 old one as `tree-id-<n>.txt`.
 
 - When the local HEAD moved: leave STEP 2 at DONE and re-run only the

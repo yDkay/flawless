@@ -32,11 +32,14 @@ for the config's tracker and code host kinds.
    carries a `Working tree: dirty` header line; the HEAD sha itself
    stays plain) and carry on. Since an edit to an uncommitted file
    changes the code under test without moving HEAD, a dirty run also
-   records what its dirty files hold: once the run folder is made
-   (lead-dispatch.md), `node "<skill dir>/scripts/tree-id.mjs" record <repo root> <the dirty source files> > <run folder>/tree-id.txt`,
-   the identity file. Every check of the branch and HEAD on a dirty run
-   also runs `tree-id.mjs compare` against it, and a change it names is
-   the same miss as a moved HEAD. A run with the base branch itself checked
+   records what its working tree holds: once the run folder is made
+   (lead-dispatch.md), `node "<skill dir>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`,
+   the identity file. Name no files: it takes every changed and
+   untracked path `git status` lists (never one `.gitignore` covers),
+   leaving out lockfiles, logs, empty new files and the generated files
+   a dev server rewrites. Every check of the branch and HEAD on a dirty run
+   also runs `tree-id.mjs compare` against it, and a change it names (an
+   edited, new or deleted file) is the same miss as a moved HEAD. A run with the base branch itself checked
    out has no branch to attribute to: say so in one line and stop before
    the state file.
 2. **The base sha.** The base ref from item 1 (`base-ref.sh` fetched

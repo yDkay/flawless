@@ -24,13 +24,13 @@
 // go to the runner. Exit codes: the runner's (0 a verdict, 1 FAILED, 2 SCRIPT ERROR, 3 NOT RUN), the highest
 // of a group's runs; 2 also for a groups.json that is not valid; 64 a usage error.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { homeInRepository, QA_HOME } from './qa-config.mjs';
+import { homeInRepository, QA_HOME, ticketFolder } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, 'clip-runner.mjs');
@@ -51,10 +51,6 @@ const flagValue = (name) => {
 const expandHome = (p) => (p && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 const real = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
 const tail = (s) => String(s ?? '').trim().split('\n').slice(-4).join(' ').slice(-400);
-const isInside = (child, parent) => {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-};
 
 const EXIT = { REPRODUCED: 0, 'NOT REPRODUCED': 0, VERIFIED: 0, FAILED: 1, 'SCRIPT ERROR': 2, 'NOT RUN': 3 };
 
@@ -270,12 +266,16 @@ function pluginVersion() {
 
 function install(target) {
   if (!target) return usage('install needs the ticket folder: node replay.mjs install <home>/tickets/<TICKET>');
-  const dir = path.resolve(expandHome(target));
   if (homeInRepository()) return stop('NOT RUN', `QA_HOME is ${QA_HOME}, inside this checkout's repository, which the loader refuses: unset QA_HOME or point it outside the repository.`);
-  // Records stay in ~/qa/<project>/: the copy goes into a ticket folder there and nowhere else.
-  const parts = path.relative(QA_HOME, dir).split(path.sep);
-  if (!isInside(dir, QA_HOME) || parts.length !== 3 || parts[1] !== 'tickets') {
-    return usage(`not a ticket folder: ${dir}. The ticket folder is ${QA_HOME}/<project>/tickets/<TICKET>.`);
+  // Records stay in ~/qa/<project>/: the copy goes into a ticket folder there and nowhere else, by its real
+  // path, so a ticket folder (or its repros/) that links into a checkout is refused too.
+  const t = ticketFolder(target);
+  if (!t.dir) return usage(t.why);
+  const dir = t.dir;
+  for (const p of [path.join(dir, REPROS), path.join(dir, REPROS, KIT_DIR), path.join(dir, REPROS, 'replay')]) {
+    let link = false;
+    try { link = lstatSync(p).isSymbolicLink(); } catch { /* not there yet */ }
+    if (link) return usage(`not installed: ${p} is a link. The replay command goes into the ticket folder's own repros/.`);
   }
   const missing = KIT_FILES.filter((f) => !existsSync(path.join(HERE, f)));
   if (missing.length) return stop('NOT RUN', `this copy has no ${missing.join(', ')} beside it in ${HERE}`);
@@ -412,6 +412,11 @@ async function selftest() {
     await expectRun('replay group 7 is not a group', command, ['group', '7'], { code: 64, has: ['no group 7'] });
     await expectRun('replay outside the checkout is not run', command, ['1'], { cwd: tmp, code: 3, has: ['RESULT: NOT RUN', 'inside the checkout'] });
     await expectRun('install refuses a folder outside the QA home', process.execPath, [path.join(HERE, 'replay.mjs'), 'install', path.join(tmp, 'elsewhere')], { cwd: tmp, code: 64, has: ['not a ticket folder'] });
+    const linked = path.join(home, 'tickets', 'DEMO-LINK');
+    mkdirSync(path.join(checkout, 'notes'), { recursive: true });
+    symlinkSync(path.join(checkout, 'notes'), linked);
+    await expectRun('install refuses a ticket folder that links into a checkout', process.execPath, [path.join(HERE, 'replay.mjs'), 'install', linked], { cwd: tmp, code: 64, has: ['not a ticket folder', 'is a link'] });
+    if (readdirSync(path.join(checkout, 'notes')).length) fail('the linked folder', `install wrote into ${path.join(checkout, 'notes')}`);
     writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [1] }, { group: 2, defects: [1] }] }));
     await expectRun('a defect in two groups is refused', command, ['group', '1'], { code: 2, has: ['RESULT: SCRIPT ERROR', 'defect 1 is in group 1 and group 2'] });
   } finally {

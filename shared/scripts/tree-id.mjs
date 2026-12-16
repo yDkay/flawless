@@ -7,19 +7,23 @@
 //   node tree-id.mjs compare <repo root> <identity file>  exit 0 when the tree still matches the identity
 //   node tree-id.mjs --self-test
 //
-// record takes the dirty source files the run counted (repo-relative paths). With none named, it takes
-// every path `git status` lists except lockfiles, *.log files and empty untracked files. Its output is
-// `HEAD <sha>`, then `<hash> <path>` per path, sorted: the hash git would give the file as it is now
-// (`git hash-object --no-filters`, which writes nothing), or `deleted`.
+// record takes a snapshot of the working tree: every path `git status --porcelain -z --untracked-files=all`
+// lists (so untracked files too, and never a path .gitignore covers), except lockfiles, *.log files,
+// empty untracked files and the generated files a dev server rewrites on its own (next-env.d.ts,
+// routeTree.gen.ts, *.tsbuildinfo). Paths named after the repo root are added to it and never shrink it.
+// Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted: the hash git would give the file as
+// it is now (`git hash-object --no-filters`, which writes nothing), or `deleted`.
 //
-// compare re-reads HEAD and each recorded path, and also counts a tracked file that differs from HEAD now
-// and was not recorded (an edit made since; lockfiles and *.log aside). A new untracked file alone is not
-// counted: the app may write one, and new source the app serves is reached through an edit to a file
-// already counted. It prints one line per difference (`HEAD moved: <old> to <new>`, `changed: <path>`,
-// `edited since: <path>`) and exits 1, or prints `same` and exits 0. The same content counts as the same,
-// whatever the file's time.
+// compare takes the snapshot again and diffs the two. It prints one line per difference and exits 1:
+// `HEAD moved: <old> to <new>`; `changed: <path>` (a recorded path holds other bytes, or is gone, or a
+// path recorded as deleted is back); `new since: <path>` (an untracked file that was not there, such as a
+// new route file of a file-system router); `edited since: <path>` (a tracked file that was clean);
+// `deleted since: <path>` (a tracked file that was clean and is gone). Otherwise it prints `same` and
+// exits 0. The same content counts as the same, whatever the file's time, so a rebuild to the same bytes
+// is no change. A file the snapshot leaves out never counts; any other tracked file a tool rewrites
+// during the run does, and the run holds for the user (local-qa.md, The served code).
 //
-// Read-only: git rev-parse, status, diff --name-only and hash-object, never a write to the repo or to git.
+// Read-only: git rev-parse, status and hash-object, never a write to the repo or to git.
 // Exit 2 on a usage or git error.
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
@@ -28,7 +32,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Gemfile\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|Cargo\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|Podfile\.lock|packages\.lock\.json)$/;
-const noise = (p) => LOCKFILE.test(p) || /\.log$/i.test(p);
+// Tracked files a dev server or a build rewrites by itself, derived from files the snapshot already holds.
+const GENERATED = /(^|\/)(next-env\.d\.ts|routeTree\.gen\.ts|[^/]*\.tsbuildinfo)$/;
+const noise = (p) => LOCKFILE.test(p) || /\.log$/i.test(p) || GENERATED.test(p);
 
 class Usage extends Error {}
 
@@ -70,15 +76,17 @@ function hashes(top, paths) {
   return map;
 }
 
+// The paths a snapshot holds: every status path but the noise and empty untracked files.
+function snapshotPaths(top) {
+  return statusPaths(top)
+    .filter(({ code, path: p }) => !noise(p) && !(code === '??' && isFile(path.join(top, p)) && lstatSync(path.join(top, p)).size === 0))
+    .map(({ path: p }) => p);
+}
+
 export function record(repo, named = []) {
   const top = topOf(repo);
-  let paths = named.map((p) => (path.isAbsolute(p) ? path.relative(top, p) : p).replace(/^\.\//, ''));
-  if (!paths.length) {
-    paths = statusPaths(top)
-      .filter(({ code, path: p }) => !noise(p) && !(code === '??' && isFile(path.join(top, p)) && lstatSync(path.join(top, p)).size === 0))
-      .map(({ path: p }) => p);
-  }
-  paths = [...new Set(paths)].sort();
+  const extra = named.map((p) => (path.isAbsolute(p) ? path.relative(top, p) : p).replace(/^\.\//, ''));
+  const paths = [...new Set([...snapshotPaths(top), ...extra])].sort();
   const map = hashes(top, paths);
   return [`HEAD ${headOf(top)}`, ...paths.map((p) => `${map.get(p)} ${p}`)].join('\n') + '\n';
 }
@@ -92,11 +100,18 @@ export function compare(repo, identityText) {
   const diffs = [];
   const now = headOf(top);
   if (now !== was) diffs.push(`HEAD moved: ${was} to ${now}`);
-  const current = hashes(top, [...recorded.keys()]);
-  for (const [p, h] of recorded) if (current.get(p) !== h) diffs.push(`changed: ${p}`);
-  const edited = git(top, ['diff', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean);
-  for (const p of [...new Set(edited)].sort()) if (!recorded.has(p) && !noise(p)) diffs.push(`edited since: ${p}`);
-  return diffs;
+  const status = new Map(statusPaths(top).map(({ code, path: p }) => [p, code]));
+  const added = snapshotPaths(top).filter((p) => !recorded.has(p));
+  const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
+  const found = [];
+  for (const [p, h] of recorded) if (current.get(p) !== h) found.push([p, `changed: ${p}`]);
+  for (const p of added) {
+    const gone = current.get(p) === 'deleted';
+    const kind = status.get(p) === '??' ? 'new since' : gone ? 'deleted since' : 'edited since';
+    found.push([p, `${kind}: ${p}`]);
+  }
+  found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return [...diffs, ...found.map(([, l]) => l)];
 }
 
 function selfTest() {
@@ -125,13 +140,15 @@ function selfTest() {
     w('package-lock.json', '{"changed":true}\n');
     w('server.log', 'line\n');
     w('empty.txt', '');
+    w('.gitignore', '.next/\n');
+    mkdirSync(path.join(dir, '.next'), { recursive: true }); w('.next/out.js', 'built\n');
     const id = record(dir);
     const listed = id.trim().split('\n').slice(1).map((l) => l.slice(l.indexOf(' ') + 1));
-    expect('record lists the source files only', listed, ['src/app.js', 'src/gone.js', 'src/new file é.js', 'src/other.js']);
+    expect('record lists every changed path but the noise', listed, ['.gitignore', 'src/app.js', 'src/gone.js', 'src/new file é.js', 'src/other.js']);
     expect('a deleted file is recorded as deleted', id.includes('deleted src/gone.js'), true);
     expect('an untouched tree matches', compare(dir, id), []);
-    w('server.log', 'more lines\n'); w('package-lock.json', '{"again":true}\n'); w('src/written-by-app.json', '{}\n');
-    expect('a log, a lockfile and a new untracked file do not count', compare(dir, id), []);
+    w('server.log', 'more lines\n'); w('package-lock.json', '{"again":true}\n'); w('.next/out.js', 'built again\n'); w('.next/more.js', 'x\n'); w('new-empty.txt', '');
+    expect('a log, a lockfile, an ignored build folder and an empty new file do not count', compare(dir, id), []);
     w('src/app.js', 'export const a = 11;\n');
     expect('an edit to a dirty file counts', compare(dir, id), ['changed: src/app.js']);
     w('src/app.js', 'export const a = 10;\n');
@@ -144,13 +161,37 @@ function selfTest() {
     unlinkSync(path.join(dir, 'src/gone.js'));
     g('add', 'src/app.js');
     expect('staging the same content does not count', compare(dir, id), []);
+    w('app/status/page.tsx', 'export default () => "status";\n');
+    expect('a new untracked route counts', compare(dir, id), ['new since: app/status/page.tsx']);
+    rmSync(path.join(dir, 'app'), { recursive: true });
+    unlinkSync(path.join(dir, 'src/new file é.js'));
+    expect('an untracked file there at the start and then deleted counts', compare(dir, id), ['changed: src/new file é.js']);
+    w('src/new file é.js', 'export const d = 4;\n');
     w('README.md', 'edited\n'); g('add', 'README.md'); g('commit', '-q', '-m', 'readme', '--', 'README.md');
     expect('a commit moves HEAD and counts', compare(dir, id).filter((l) => l.startsWith('HEAD moved')).length, 1);
-    w('src/untouched.js', 'export const e = 5;\n'); g('add', 'src/untouched.js'); g('commit', '-q', '-m', 'add', '--', 'src/untouched.js');
-    const id3 = record(dir);
+    w('src/untouched.js', 'export const e = 5;\n'); w('next-env.d.ts', 'ref 1\n');
+    g('add', 'src/untouched.js', 'next-env.d.ts'); g('commit', '-q', '-m', 'add', '--', 'src/untouched.js', 'next-env.d.ts');
+    // A dirty start that holds a rebuilt tracked bundle: recording the source only still snapshots it.
+    w('dist/bundle.js', 'var a=1;\n'); g('add', 'dist/bundle.js'); g('commit', '-q', '-m', 'bundle', '--', 'dist/bundle.js');
+    w('dist/bundle.js', 'var a=2;\n');
+    const id3 = record(dir, ['src/app.js']);
+    expect('a dirty tracked bundle not named is still recorded', id3.includes(' dist/bundle.js'), true);
+    expect('a dirty start with a tracked bundle matches', compare(dir, id3), []);
+    w('dist/bundle.js', 'var a=2;\n');
+    expect('a rebuild to the same bytes matches', compare(dir, id3), []);
+    w('dist/bundle.js', 'var a=3;\n');
+    expect('a rebuild to other bytes counts', compare(dir, id3), ['changed: dist/bundle.js']);
+    w('dist/bundle.js', 'var a=2;\n');
+    w('next-env.d.ts', 'ref 2\n');
+    expect('a generated file the dev server rewrites does not count', compare(dir, id3), []);
     w('src/untouched.js', 'export const e = 6;\n');
     expect('an edit to a file that was clean counts', compare(dir, id3), ['edited since: src/untouched.js']);
-    expect('record with named paths lists only those', record(dir, ['src/app.js']).trim().split('\n').length, 2);
+    w('src/untouched.js', 'export const e = 5;\n');
+    unlinkSync(path.join(dir, 'src/untouched.js'));
+    expect('deleting a tracked file that was clean counts', compare(dir, id3), ['deleted since: src/untouched.js']);
+    w('src/untouched.js', 'export const e = 5;\n');
+    expect('named paths add to the snapshot', record(dir, ['README.md']).includes(' README.md'), true);
+    expect('named paths never shrink it', record(dir, ['src/app.js']), id3);
     let threw = false;
     try { compare(dir, 'not an identity\n'); } catch (e) { threw = e instanceof Usage; }
     expect('an identity file without its HEAD line is a usage error', threw, true);

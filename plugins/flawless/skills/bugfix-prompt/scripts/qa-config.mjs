@@ -30,7 +30,7 @@
 // refused (homeStop): its configs and approvals would be the repo's own files.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1303,133 +1303,239 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// This machine's paths to files tidy moved, inside the ticket's own .md files: a record's bugfix prompt line or an
-// old bugfix prompt's replay line then still names a file that exists. Only the ticket's reports, bugfix prompts and the top
-// of each run folder are read; a path already under its new folder never matches again.
-function rewritePaths(ticket, moved, dryRun) {
-  if (!moved.length) return [];
-  const prefixes = [ticket];
-  const home = os.homedir();
-  if (ticket.startsWith(`${home}/`)) prefixes.push(`~${ticket.slice(home.length)}`);
-  const swaps = [];
-  for (const prefix of prefixes) {
-    for (const { from, to } of moved) swaps.push([new RegExp(`${escapeRegExp(`${prefix}/${from}`)}(?![\\w.-])`, 'g'), `${prefix}/${to}`]);
-  }
-  const files = [];
-  const mdIn = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)) : []);
-  files.push(...mdIn(path.join(ticket, 'reports')), ...mdIn(path.join(ticket, 'bugfix-prompts')));
-  const runs = path.join(ticket, 'runs');
-  if (existsSync(runs)) {
-    for (const r of readdirSync(runs)) if (statSync(path.join(runs, r)).isDirectory()) files.push(...mdIn(path.join(runs, r)));
-  }
-  const changed = [];
-  for (const f of files) {
-    const before = readFileSync(f, 'utf8');
-    let after = before;
-    for (const [re, to] of swaps) after = after.replace(re, to);
-    if (after === before) continue;
-    if (!dryRun) writeFileSync(f, after);
-    changed.push(path.relative(ticket, f));
-  }
-  return changed;
+const lexists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+
+// The real path of a place that may not exist yet: its nearest existing parent's real path, as the disk
+// spells it, with the rest added. null when that parent is a link that leads nowhere.
+function realPlace(p) {
+  let dir = path.resolve(p);
+  const rest = [];
+  while (!lexists(dir) && path.dirname(dir) !== dir) { rest.unshift(path.basename(dir)); dir = path.dirname(dir); }
+  try { return path.join(realpathSync.native(dir), ...rest); } catch { return null; }
 }
 
-function tidyOne(folder, dryRun) {
-  const ticket = path.resolve(expandHome(folder));
-  if (path.basename(path.dirname(ticket)) !== 'tickets') {
-    console.log(`not a ticket folder: ${ticket}. A ticket folder is <home>/tickets/<TICKET>.`);
-    return 64;
+// The one check for a ticket folder a command writes in (tidy, replay.mjs install): its real path must be
+// exactly <QA_HOME>/<project>/tickets/<TICKET>, with QA_HOME's real path too, and the folder must not be a
+// link. So a checkout's path, a relative path that resolves into a checkout, or a ticket folder that links
+// into one is refused before anything is written. Returns { dir } (the real path) or { why }.
+export function ticketFolder(p) {
+  const given = path.resolve(expandHome(String(p)));
+  const want = `A ticket folder is ${QA_HOME}/<project>/tickets/<TICKET>`;
+  if (isLink(given)) return { why: `not a ticket folder: ${given} is a link. ${want}, a real folder.` };
+  const home = realPlace(QA_HOME);
+  const dir = realPlace(given);
+  const rel = home && dir ? path.relative(home, dir) : '..';
+  const parts = rel.split(path.sep);
+  if (path.isAbsolute(rel) || parts.length !== 3 || parts[1] !== 'tickets' || parts.some((x) => !x || x === '.' || x === '..')) {
+    return { why: `not a ticket folder: ${given}${dir && dir !== given ? ` (${dir})` : ''}. ${want}.` };
   }
-  if (!existsSync(ticket)) { console.log(`TIDY: ${ticket}: nothing there yet`); return 0; }
-  const verb = dryRun ? 'would move' : 'moved';
-  const moved = [];
-  // Where a path to each moved name now points: the file's new place, or, for the old replay command
-  // retired into superseded/, the one installed again in repros/.
-  const pointers = [];
-  const left = [];
-  let failed = 0;
+  return { dir };
+}
+
+const OLD_PROMPT_FILE = /^(?:lite-)?briefs?-.+\.md$/;
+
+// This machine's paths to files tidy moves, inside the ticket's own .md files as they will be once the moves
+// are made: a record's bugfix prompt line or an old bugfix prompt's replay line then still names a file that
+// exists. Only the ticket's reports, bugfix prompts and the top of each run folder are read; a path already
+// under its new folder never matches again. Each entry is { rel, src, text }: the file's planned place, where
+// it is read from now, and its new text. Reads only.
+function rewritesFor(ticket, prefixesFor, moves, pointers) {
+  if (!pointers.length) return [];
+  const swaps = [];
+  for (const prefix of prefixesFor) {
+    for (const { from, to } of pointers) swaps.push([new RegExp(`${escapeRegExp(`${prefix}/${from}`)}(?![\\w.-])`, 'g'), `${prefix}/${to}`]);
+  }
+  const files = new Map();
+  const mdIn = (rel) => {
+    const dir = path.join(ticket, rel);
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return;
+    for (const f of readdirSync(dir)) if (f.endsWith('.md')) files.set(`${rel}/${f}`, path.join(dir, f));
+  };
+  mdIn('reports');
+  mdIn('bugfix-prompts');
+  const runs = path.join(ticket, 'runs');
+  if (existsSync(runs) && statSync(runs).isDirectory()) {
+    for (const r of readdirSync(runs)) if (statSync(path.join(runs, r)).isDirectory()) mdIn(`runs/${r}`);
+  }
+  for (const { from, to } of moves) {
+    if (/^(reports|bugfix-prompts)\/[^/]+\.md$/.test(to)) files.set(to, path.join(ticket, from));
+  }
+  const out = [];
+  for (const [rel, src] of [...files].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
+    if (!isFile(src)) continue;
+    const before = readFileSync(src, 'utf8');
+    let after = before;
+    for (const [re, to] of swaps) after = after.replace(re, to);
+    if (after !== before) out.push({ rel, src, text: after });
+  }
+  return out;
+}
+
+// Everything tidy would do to one ticket folder, worked out before anything is written. A source or a place
+// that is a link, or whose real path leads out of the ticket folder, goes in `refused`, and then nothing at
+// all is done there.
+function planTidy(ticket, given) {
+  const plan = { refused: [], moves: [], left: [], kit: null, groups: null, groupsError: null, rewrites: [], pointers: [], kitPointers: [], strangers: [] };
+  const inside = (abs) => { const r = realPlace(abs); return r !== null && (r === ticket || r.startsWith(ticket + path.sep)); };
+  const guard = (rel) => { const abs = path.join(ticket, rel); if ((isLink(abs) || !inside(abs)) && !plan.refused.includes(rel)) plan.refused.push(rel); };
+  for (const d of [...TICKET_DIRS, OLD_PROMPT_DIR]) if (lexists(path.join(ticket, d))) guard(d);
+  const taken = new Set();
   const move = (from, to) => {
-    const src = path.join(ticket, from);
-    const dst = path.join(ticket, to);
-    if (existsSync(dst)) { left.push(`${from} (${to} is there already)`); return false; }
-    try {
-      if (!dryRun) { mkdirSync(path.dirname(dst), { recursive: true }); renameSync(src, dst); }
-      console.log(`${verb} ${from} -> ${to}`);
-      moved.push({ from, to });
-      if (!to.startsWith('superseded/')) pointers.push({ from, to });
-      return true;
-    } catch (e) {
-      failed++;
-      console.log(`FAIL ${from}: ${firstLine(e)}`);
-      return false;
-    }
+    guard(from);
+    guard(to);
+    if (lexists(path.join(ticket, to)) || taken.has(to)) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
+    taken.add(to);
+    plan.moves.push({ from, to });
+    if (!to.startsWith('superseded/')) plan.pointers.push({ from, to });
+    return true;
   };
 
-  const top = readdirSync(ticket);
+  const top = readdirSync(ticket).sort();
   for (const name of top) {
     const rule = TOP_FILES.find((r) => r.re.test(name));
-    if (rule && statSync(path.join(ticket, name)).isFile()) move(name, `${rule.dir}/${rule.dir === 'bugfix-prompts' ? promptName(name) : name}`);
+    const abs = path.join(ticket, name);
+    if (rule && (isLink(abs) || isFile(abs))) move(name, `${rule.dir}/${rule.dir === 'bugfix-prompts' ? promptName(name) : name}`);
   }
 
-  // An old briefs/ folder: each file moves to bugfix-prompts/ under its new name, and the folder goes once empty.
+  // An old briefs/ folder: the bugfix prompts an older version wrote there (brief-*.md, briefs-*.md and their
+  // lite- forms) move to bugfix-prompts/ under their new names. Any other file stays and is named; the folder
+  // goes once empty.
   const oldDir = path.join(ticket, OLD_PROMPT_DIR);
-  if (top.includes(OLD_PROMPT_DIR) && statSync(oldDir).isDirectory()) {
-    for (const name of readdirSync(oldDir)) move(`${OLD_PROMPT_DIR}/${name}`, `bugfix-prompts/${promptName(name)}`);
-    if (!dryRun && !readdirSync(oldDir).length) rmdirSync(oldDir);
+  if (top.includes(OLD_PROMPT_DIR) && !isLink(oldDir) && statSync(oldDir).isDirectory()) {
+    for (const name of readdirSync(oldDir).sort()) {
+      if (OLD_PROMPT_FILE.test(name)) move(`${OLD_PROMPT_DIR}/${name}`, `bugfix-prompts/${promptName(name)}`);
+      else if (name !== '.DS_Store') plan.left.push(`left: ${OLD_PROMPT_DIR}/${name} (not a file this plugin writes)`);
+    }
   }
 
-  // The replay command: an old one at the top runs the old layout, so it is retired and installed again in
-  // repros/, by a copy of this loader that sits beside the replay command's own files. Any other copy leaves
-  // it, with its groups.json, for one that does.
+  // The replay command: an old one at the top runs the old layout, so it is retired into superseded/. When
+  // repros/ holds a replay command already, that one is kept as it is: tidy never installs over it. Otherwise
+  // it is installed again in repros/, by a copy of this loader that sits beside the replay command's own
+  // files; any other copy leaves the old one, with its groups.json, for one that does.
   const oldKit = ['replay', '.replay'].filter((n) => top.includes(n));
+  const current = ['replay', '.replay'].some((n) => lexists(path.join(ticket, 'repros', n)));
   const canInstall = ['replay.mjs', 'clip-runner.mjs'].every((f) => existsSync(path.join(HERE, f)));
-  if (oldKit.length && !canInstall) {
-    left.push(`${[...oldKit, ...(top.includes('groups.json') ? ['groups.json'] : [])].join(', ')} (the replay command moves with the next skill that installs it)`);
+  if (oldKit.length && !current && !canInstall) {
+    plan.left.push(`left at the top: ${[...oldKit, ...(top.includes('groups.json') ? ['groups.json'] : [])].join(', ')} (the replay command moves with the next skill that installs it)`);
   } else {
     if (oldKit.length) {
       let dir = `superseded/${stamp()}`;
-      for (let n = 2; existsSync(path.join(ticket, dir)); n++) dir = `superseded/${stamp()}-${n}`;
+      for (let n = 2; lexists(path.join(ticket, dir)); n++) dir = `superseded/${stamp()}-${n}`;
       for (const n of oldKit) move(n, `${dir}/${n}`);
     }
     if (top.includes('groups.json')) move('groups.json', 'repros/groups.json');
-    if (oldKit.length && dryRun) {
-      console.log(`would install the replay command again: ${path.join(ticket, 'repros', 'replay')}`);
-      for (const n of oldKit) pointers.push({ from: n, to: `repros/${n}` });
-    } else if (oldKit.length && !failed) {
-      const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
-      if (r.status === 0) {
-        console.log(`installed the replay command again: ${path.join(ticket, 'repros', 'replay')}`);
-        for (const n of oldKit) pointers.push({ from: n, to: `repros/${n}` });
+    if (oldKit.length) {
+      plan.kitPointers = oldKit.map((n) => ({ from: n, to: `repros/${n}` }));
+      if (current) {
+        let note = 'no installed.json';
+        try {
+          const j = JSON.parse(readFileSync(path.join(ticket, 'repros', '.replay', 'installed.json'), 'utf8'));
+          note = `installed ${String(j.installed || '?').slice(0, 10)}, ${j.version || 'version unknown'}`;
+        } catch { /* the note says there is none */ }
+        plan.kit = { kind: 'kept', line: `left: repros/ already holds a replay command (${note}), kept` };
       } else {
-        failed++;
-        console.log(`FAIL the replay command was not installed again (exit ${r.status}): ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`);
+        guard('repros/replay');
+        guard('repros/.replay');
+        plan.kit = { kind: 'install', command: path.join(ticket, 'repros', 'replay') };
       }
     }
   }
 
-  // An older groups.json names its set's index by file name, so it follows the index's new name.
-  const groups = path.join(ticket, 'repros', 'groups.json');
-  if (existsSync(groups)) {
+  // An older groups.json names its set's index by file name, so it follows the index's new name: read where
+  // the file is now, written where it will be.
+  const groupsMove = plan.moves.find((m) => m.to === 'repros/groups.json');
+  const groupsSrc = groupsMove ? path.join(ticket, groupsMove.from) : path.join(ticket, 'repros', 'groups.json');
+  if (isFile(groupsSrc)) {
+    if (!groupsMove) guard('repros/groups.json');
     try {
-      const g = JSON.parse(readFileSync(groups, 'utf8'));
+      const g = JSON.parse(readFileSync(groupsSrc, 'utf8'));
       if (typeof g.index === 'string' && promptName(g.index) !== g.index) {
-        console.log(`${dryRun ? 'would rename' : 'renamed'} the index in repros/groups.json: ${g.index} -> ${promptName(g.index)}`);
-        if (!dryRun) { g.index = promptName(g.index); writeFileSync(groups, `${JSON.stringify(g, null, 2)}\n`); }
+        plan.groups = { from: g.index, to: promptName(g.index), text: `${JSON.stringify({ ...g, index: promptName(g.index) }, null, 2)}\n` };
       }
+    } catch (e) {
+      plan.groupsError = firstLine(e);
+    }
+  }
+
+  const known = new Set([...TICKET_DIRS, OLD_PROMPT_DIR, ...plan.moves.map((m) => m.from), 'replay', '.replay', 'groups.json', '.DS_Store']);
+  plan.strangers = top.filter((n) => !known.has(n) && !TOP_FILES.some((r) => r.re.test(n)));
+  if (plan.strangers.length) plan.left.push(`left at the top: ${plan.strangers.join(', ')} (not a file this plugin writes)`);
+
+  // Paths in the .md files are written as the skill was given the folder: its real path, the path given,
+  // and either one under ~.
+  const home = os.homedir();
+  plan.prefixes = [...new Set([ticket, given].flatMap((t) => (t.startsWith(`${home}/`) ? [t, `~${t.slice(home.length)}`] : [t])))];
+  plan.rewrites = rewritesFor(ticket, plan.prefixes, plan.moves, [...plan.pointers, ...plan.kitPointers]);
+  for (const { rel } of plan.rewrites) guard(rel);
+  return plan;
+}
+
+// One ticket folder: the plan, then each step of it. A dry run prints the same lines, each verb as
+// "would <verb>" where the real run says what it did ("would move" for "moved").
+function tidyOne(folder, dryRun) {
+  const given = path.resolve(expandHome(folder));
+  const t = ticketFolder(folder);
+  if (!t.dir) { console.log(t.why); return 64; }
+  const ticket = t.dir;
+  if (!existsSync(ticket)) { console.log(`TIDY: ${ticket}: nothing there yet`); return 0; }
+  const plan = planTidy(ticket, given);
+  if (plan.refused.length) {
+    console.log(`refused: ${plan.refused.join(', ')} ${plan.refused.length > 1 ? 'are links or lead' : 'is a link or leads'} out of the ticket folder; nothing moved`);
+    console.log(`TIDY: ${ticket}: refused`);
+    return 1;
+  }
+  let failed = 0;
+  const done = new Set();
+  for (const { from, to } of plan.moves) {
+    try {
+      if (!dryRun) { mkdirSync(path.dirname(path.join(ticket, to)), { recursive: true }); renameSync(path.join(ticket, from), path.join(ticket, to)); }
+      console.log(`${dryRun ? 'would move' : 'moved'} ${from} -> ${to}`);
+      done.add(to);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${from}: ${firstLine(e)}`);
+    }
+  }
+  const oldDir = path.join(ticket, OLD_PROMPT_DIR);
+  if (!dryRun && existsSync(oldDir) && statSync(oldDir).isDirectory() && !readdirSync(oldDir).length) rmdirSync(oldDir);
+
+  let rewrites = plan.rewrites;
+  if (plan.kit && plan.kit.kind === 'kept') console.log(plan.kit.line);
+  if (plan.kit && plan.kit.kind === 'install') {
+    let ok = dryRun;
+    if (!dryRun && !failed) {
+      const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
+      ok = r.status === 0;
+      if (!ok) console.log(`FAIL the replay command was not installed again (exit ${r.status}): ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`);
+    }
+    if (ok) console.log(`${dryRun ? 'would install' : 'installed'} the replay command again: ${plan.kit.command}`);
+    else {
+      failed++;
+      rewrites = rewritesFor(ticket, plan.prefixes, plan.moves, plan.pointers);
+    }
+  }
+
+  if (plan.groupsError) { failed++; console.log(`FAIL repros/groups.json: ${plan.groupsError}`); }
+  else if (plan.groups) {
+    const file = path.join(ticket, 'repros', 'groups.json');
+    try {
+      if (!dryRun) writeFileSync(file, plan.groups.text);
+      console.log(`${dryRun ? 'would rename' : 'renamed'} the index in repros/groups.json: ${plan.groups.from} -> ${plan.groups.to}`);
     } catch (e) {
       failed++;
       console.log(`FAIL repros/groups.json: ${firstLine(e)}`);
     }
   }
 
-  const known = new Set([...TICKET_DIRS, OLD_PROMPT_DIR, ...moved.map((m) => m.from), 'replay', '.replay', 'groups.json', '.DS_Store']);
-  const strangers = top.filter((n) => !known.has(n) && !TOP_FILES.some((r) => r.re.test(n)));
-  if (strangers.length) left.push(`${strangers.join(', ')} (not a file this plugin writes)`);
-  for (const l of left) console.log(`left at the top: ${l}`);
+  for (const l of plan.left) console.log(l);
 
-  const rewritten = rewritePaths(ticket, pointers, dryRun);
-  if (rewritten.length) console.log(`${dryRun ? 'would rewrite' : 'rewrote'} this machine's paths in ${rewritten.length} file${rewritten.length > 1 ? 's' : ''}: ${rewritten.join(', ')}`);
-  console.log(`TIDY: ${ticket}: ${moved.length ? `${moved.length} ${dryRun ? 'to move' : 'moved'}` : 'already tidy'}${failed ? `, ${failed} failed` : ''}`);
+  // A file a failed move left at its old place is not rewritten.
+  rewrites = rewrites.filter(({ rel, src }) => dryRun || done.has(rel) || src === path.join(ticket, rel));
+  if (!dryRun) for (const { rel, text } of rewrites) writeFileSync(path.join(ticket, rel), text);
+  if (rewrites.length) console.log(`${dryRun ? 'would rewrite' : 'rewrote'} this machine's paths in ${rewrites.length} file${rewrites.length > 1 ? 's' : ''}: ${rewrites.map((r) => r.rel).join(', ')}`);
+  const n = dryRun ? plan.moves.length : done.size;
+  console.log(`TIDY: ${ticket}: ${n ? `${n} ${dryRun ? 'to move' : 'moved'}` : 'already tidy'}${failed ? `, ${failed} failed` : ''}`);
   return failed ? 1 : 0;
 }
 
@@ -1451,6 +1557,113 @@ async function cmdTidy(folders, dryRun) {
 }
 
 // ---------- self-test ----------
+
+// tidy's cases: a checkout's ticket-like folder by an absolute and a relative path, a ticket folder that links
+// into a checkout, the old layout, a repros/ that already holds a replay command, and a dry run that prints
+// the real run's lines. Returns true when every case passed.
+function tidySelftest(tmp, base, self) {
+  const qaHome = path.join(tmp, 'tidy-qa');
+  const co = path.join(tmp, 'tidy-checkout');
+  const put = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
+  const g = (...a) => spawnSync('git', ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'commit.gpgsign=false', '-c', 'user.name=selftest', '-c', 'user.email=selftest@example.test', ...a], { cwd: co, env: base, encoding: 'utf8' });
+  const tidy = (args, cwd = co) => {
+    const r = spawnSync(process.execPath, [self, 'tidy', ...args], { cwd, env: { ...base, QA_HOME: qaHome }, encoding: 'utf8' });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  // Every file and link under a folder with what it holds, so a case can see that nothing changed.
+  const sums = (dir) => {
+    const out = [];
+    const walk = (d, rel) => {
+      for (const n of readdirSync(d).sort()) {
+        const abs = path.join(d, n);
+        const st = lstatSync(abs);
+        if (st.isSymbolicLink()) out.push(`${rel}${n} -> link`);
+        else if (st.isDirectory()) walk(abs, `${rel}${n}/`);
+        else out.push(`${rel}${n} ${createHash('sha256').update(readFileSync(abs)).digest('hex').slice(0, 12)}`);
+      }
+    };
+    if (existsSync(dir)) walk(dir, '');
+    return out.join('\n');
+  };
+  let good = true;
+  const check = (name, ok, detail) => {
+    if (ok) { console.log(`ok ${name}`); return; }
+    good = false;
+    console.log(`FAIL ${name}: ${detail}`);
+  };
+  // The old layout: records, a bugfix prompt and its index at the top, an old briefs/ folder with a prompt
+  // and a file of someone else's, an old replay command and a groups.json naming the old index.
+  const legacy = (t) => {
+    put(path.join(t, 'report-abc.md'), `**Bugfix prompt:** ${t}/brief-abc-g1.md\n`);
+    put(path.join(t, 'brief-abc-g1.md'), `Replay: "${t}/replay" 1\n`);
+    put(path.join(t, 'briefs', 'brief-old-g1.md'), 'an older prompt\n');
+    put(path.join(t, 'briefs', 'notes.txt'), 'not ours\n');
+    put(path.join(t, 'groups.json'), '{"sha":"abc","index":"briefs-abc.md","groups":[{"group":1,"defects":[1]}]}\n');
+    put(path.join(t, 'replay'), '#!/bin/sh\necho old\n');
+    put(path.join(t, '.replay', 'replay.mjs'), '// old\n');
+  };
+  const occupied = (t) => {
+    put(path.join(t, 'replay'), '#!/bin/sh\necho old\n');
+    put(path.join(t, '.replay', 'replay.mjs'), '// old\n');
+    put(path.join(t, 'repros', 'replay'), '#!/bin/sh\necho pinned\n');
+    put(path.join(t, 'repros', '.replay', 'replay.mjs'), '// pinned\n');
+    put(path.join(t, 'repros', '.replay', 'installed.json'), '{"installed":"2026-12-01T00:00:00Z","version":"1.0.0-pinned"}\n');
+  };
+
+  mkdirSync(co, { recursive: true });
+  g('init', '-q');
+  legacy(path.join(co, 'tickets', 'G-2'));
+  put(path.join(co, 'notes', 'replay'), '#!/bin/sh\necho mine\n');
+  g('add', '-A');
+  g('commit', '-q', '-m', 'selftest');
+  const clean = () => g('status', '--porcelain').stdout === '';
+  const want = 'not a ticket folder';
+
+  let r = tidy([path.join(co, 'tickets', 'G-2')]);
+  check('tidy refuses a checkout folder by its absolute path, writing nothing', r.code === 64 && r.out.includes(want) && clean(), `exit ${r.code}, clean ${clean()}: ${r.out.trim()}`);
+  r = tidy(['tickets/G-2', '--dry-run']);
+  check('and by a relative path, dry run or not', r.code === 64 && clean(), `exit ${r.code}: ${r.out.trim()}`);
+  r = tidy(['tickets/G-2']);
+  check('a relative path that resolves into the checkout writes nothing', r.code === 64 && clean(), `exit ${r.code}, clean ${clean()}: ${r.out.trim()}`);
+  mkdirSync(path.join(qaHome, 'p', 'tickets'), { recursive: true });
+  symlinkSync(path.join(co, 'notes'), path.join(qaHome, 'p', 'tickets', 'T-LINK'));
+  r = tidy([path.join(qaHome, 'p', 'tickets', 'T-LINK')]);
+  check('a ticket folder that links into a checkout is refused', r.code === 64 && r.out.includes('is a link') && clean(), `exit ${r.code}, clean ${clean()}: ${r.out.trim()}`);
+  const linkedRepros = path.join(qaHome, 'p', 'tickets', 'T-REPROS');
+  put(path.join(linkedRepros, 'groups.json'), '{"sha":"abc","groups":[]}\n');
+  put(path.join(linkedRepros, 'report-x.md'), 'x\n');
+  symlinkSync(path.join(co, 'notes'), path.join(linkedRepros, 'repros'));
+  const beforeLinked = sums(linkedRepros);
+  r = tidy([linkedRepros]);
+  check('a ticket folder whose repros/ links out is refused, nothing moved', r.code === 1 && r.out.includes('refused: repros') && sums(linkedRepros) === beforeLinked && clean(), `exit ${r.code}: ${r.out.trim()}`);
+
+  // The old layout, a dry run, then the real run on the same folder: the dry run writes nothing and prints
+  // the real run's lines, its verbs as "would <verb>".
+  const asDone = (out, t) => out.split(t).join('<T>').replace(/superseded\/\d{8}-\d{6}(-\d+)?/g, 'superseded/<stamp>')
+    .replace(/^would (move|rename|install|rewrite) /gm, (m, v) => `${{ move: 'moved', rename: 'renamed', install: 'installed', rewrite: 'rewrote' }[v]} `)
+    .replace(/: (\d+) to move$/gm, ': $1 moved');
+  for (const [name, fill] of [['the old layout', legacy], ['a repros/ that holds a replay command', occupied]]) {
+    const t = path.join(qaHome, 'p', 'tickets', name === 'the old layout' ? 'T-OLD' : 'T-KIT');
+    fill(t);
+    const before = sums(t);
+    const dry = tidy([t, '--dry-run']);
+    check(`${name}: the dry run writes nothing`, dry.code === 0 && sums(t) === before, `exit ${dry.code}: ${dry.out.trim()}`);
+    const real = tidy([t]);
+    check(`${name}: the dry run prints the real run's lines`, real.code === 0 && asDone(dry.out, t) === asDone(real.out, t), `\n--- dry\n${dry.out.trim()}\n--- real\n${real.out.trim()}`);
+    if (name === 'the old layout') {
+      const report = readFileSync(path.join(t, 'reports', 'report-abc.md'), 'utf8');
+      const groups = JSON.parse(readFileSync(path.join(t, 'repros', 'groups.json'), 'utf8'));
+      const there = ['bugfix-prompts/bugfix-prompt-abc-g1.md', 'bugfix-prompts/bugfix-prompt-old-g1.md', 'briefs/notes.txt', 'repros/replay', 'repros/.replay/replay.mjs'].every((f) => existsSync(path.join(t, f)));
+      check('the old layout moves as before, the rest of briefs/ stays', there && !existsSync(path.join(t, 'report-abc.md')) && report.includes(`${t}/bugfix-prompts/bugfix-prompt-abc-g1.md`) && groups.index === 'bugfix-prompts-abc.md' && real.out.includes('left: briefs/notes.txt') && real.out.includes('renamed the index'), real.out.trim());
+      check('the dry run named the index rename and the rewrite', dry.out.includes('would rename the index in repros/groups.json: briefs-abc.md -> bugfix-prompts-abc.md') && /would rewrite this machine's paths in 2 files/.test(dry.out), dry.out.trim());
+    } else {
+      const kit = (x) => x.split('\n').filter((l) => l.startsWith('repros/')).join('\n');
+      check('a repros/ replay command is kept as it was, and named', kit(sums(t)) === kit(before) && real.out.includes('left: repros/ already holds a replay command (installed 2026-12-01, 1.0.0-pinned), kept') && !real.out.includes('installed the replay command'), real.out.trim());
+    }
+  }
+  return good;
+}
+
 
 // The approval, QA_CONFIG and QA_HOME cases: each one runs this file's where, approve, tidy, health or
 // browsers in a throwaway QA home and checkout (with a worktree and two levels of submodule nested in it). Every config appends its project to a
@@ -1558,6 +1771,7 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
   run('approve refuses it', ['approve'], { extra: { QA_HOME: later }, code: 1, has: refused });
   if (existsSync(later)) { good = false; console.log(`FAIL approve wrote ${later}`); } else console.log('ok and writes nothing there');
   run('tidy refuses it', ['tidy', path.join(inHome, 'team', 'tickets', 'T-1')], { extra: { QA_HOME: inHome }, code: 1, has: refused });
+  if (!tidySelftest(tmp, base, self)) good = false;
   run('browsers falls back to the defaults without reading it', ['browsers'], { extra: { QA_HOME: inHome } });
   const homeLink = path.join(tmp, 'home-link');
   symlinkSync(inHome, homeLink);
