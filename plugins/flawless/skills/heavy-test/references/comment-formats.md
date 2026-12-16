@@ -1695,6 +1695,9 @@ and never offer to post it.
    It moves what an older version of the plugin left at the folder's
    top into `reports/`, `bugfix-prompts/` and `repros/`, and prints
    `TIDY: <folder>: <n> moved` or `TIDY: <folder>: already tidy`.
+   Exit 64 means the path is not a ticket folder of the QA home (a
+   relative path, a checkout's folder, or a link): settle it again,
+   and write nothing at that path.
 2. The name: `reports/pass-<sha>.md` or `reports/bugs-<sha>.md` in the
    ticket folder, `<sha>` the anchor sha (1). Never overwrite a file
    that exists: add `-2`, `-3`, and so on before `.md`. The bugfix prompts

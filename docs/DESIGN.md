@@ -135,8 +135,8 @@ changing one.
   it with `git show <sha>:<file>`, not from a working tree another
   session may be changing, and says so when the tree moved under it. A
   run that started dirty is identified by its branch, its HEAD and what
-  its dirty files hold (`scripts/tree-id.mjs`), so an edit to an
-  uncommitted file is caught like a moved HEAD. Code that changed since
+  its working tree holds (`scripts/tree-id.mjs`), so an edit to an
+  uncommitted file, or a new untracked one, is caught like a moved HEAD. Code that changed since
   the run is found by comparing the tested tree with the current one
   (`git diff <old> <new>`), never a three-dot diff, which hides what a
   rebase or a reset took away.
@@ -467,7 +467,10 @@ changing one.
   route that signs out, deletes, or names an API, an id or a parameter.
   It runs by itself only on an empty library, asks nothing else, and
   never stops setup (`kept-helpers.mjs warmup`, setup's step 7b). The
-  map holds routes and labels only. A run goes to a mapped screen by its
+  map holds routes, and only the labels two different test users see
+  alike and the repo's own source holds, since one user's screen can
+  show their own name and seed data is shared; it is never written into
+  the repository. A run goes to a mapped screen by its
   route instead of exploring to find it; a screen the branch changes is
   read from the branch's code, which wins over the map.
 - **Clip and replay scripts paste the helpers they call, never import

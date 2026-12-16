@@ -83,8 +83,18 @@ answered hours later, a new day, a long subagent wait), and wherever
    a dirty run, also
    `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
    with the identity file the dispatch names: exit 1 (it names the
-   files) is a miss too, since an uncommitted file was edited after the
-   run started and the app now serves other code.
+   files) is a miss too, since a file was edited, added or deleted
+   after the run started and the app now serves other code. A new
+   untracked file counts (a new route file is new code, whatever its
+   kind), and so does a tracked file a tool rewrote; lockfiles, logs,
+   ignored files, databases and their journals, binary and empty files,
+   data files in the app's upload, media, storage, tmp, log and coverage
+   folders (source code there still counts),
+   editor swap and lock files, and the generated files the script names
+   do not. Exit 2 means the check could not run
+   (its `tree-id:` line says why: an empty or missing identity file, a
+   git error): the code under test cannot be proved the same, so it is
+   a miss too, with that line in place of the files.
 2. **The marker, when there is one:** `<loader> served <file> <text>`,
    with the pair the session picked: exit 0, the text is served; exit 1,
    it is not, so the served code is not the branch; exit 2, there is no
@@ -112,7 +122,8 @@ instead. When the user answers that HOLD with the branch back at a
 newer sha (they pulled or committed), or on a dirty run with files
 `tree-id.mjs compare` still names (they kept their edits), that is new
 code, never a loop on `BRANCH CHANGED`: the session records the new sha
-(or a new identity file, the old one kept as `tree-id-<n>.txt`), every later dispatch
+(or a new identity file, `tree-id.mjs record` again with no files named,
+the old one kept as `tree-id-<n>.txt`), every later dispatch
 carries it, and the new code goes through the step's rule for moved
 commits (phase 2 step 2, phase 3 step 1 stale guard, the re-test's
 restart at step 0) before any item runs on it.
