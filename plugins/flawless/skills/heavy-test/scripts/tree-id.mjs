@@ -12,8 +12,10 @@
 // lists (never a path .gitignore covers), except what the app, a tool or an editor writes on its own:
 // lockfiles, logs, databases and their journals (*.db, *.sqlite*, *-journal, *-wal, *-shm), editor files
 // (*.swp, *~, .#*, .DS_Store) and the generated files a dev server rewrites (next-env.d.ts,
-// routeTree.gen.ts, *.tsbuildinfo). An untracked file counts only when it looks like source: a source
-// extension (SOURCE_EXT), not binary, not empty. Paths named after the repo root are added to it and never
+// routeTree.gen.ts, *.tsbuildinfo). An untracked file counts unless it is empty, binary (a NUL byte in its
+// first 8 KB, a UTF-16 or UTF-32 text aside), or in a folder an app writes into as it runs (APP_WRITES:
+// uploads/, storage/, tmp/, log/, logs/, coverage/): a deny-list, so a new route of any framework counts
+// (a .md page, a .yaml route file, a template, a .sql migration). Paths named after the repo root are added to it and never
 // shrink it. Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted: the hash git would give
 // the file as it is now (`git hash-object --no-filters`, which writes nothing; for a link, the hash of the
 // path it holds, as git stores a link), `folder` for a folder, or `deleted`.
@@ -42,8 +44,9 @@ const GENERATED = /(^|\/)(next-env\.d\.ts|routeTree\.gen\.ts|[^/]*\.tsbuildinfo)
 // beside a file (a swap file, a backup, a lock, Finder's folder file), tracked or not.
 const WRITTEN = /(^|\/)(?:[^/]+\.(?:db|sqlite\d?|sqlite\d?-\w+)|[^/]+-(?:journal|wal|shm)|[^/]*\.sw[a-p]|[^/]+~|\.#[^/]*|\.DS_Store)$/i;
 const noise = (p) => LOCKFILE.test(p) || /\.log$/i.test(p) || GENERATED.test(p) || WRITTEN.test(p);
-// The extensions of the source an app serves, as kept-helpers.mjs (EXT) knows them, and a few more.
-const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx|rb|py|php|erb|haml|slim|html?|s?css|sass|less|go|java|kt|cs|cshtml|razor|exs?|heex|eex|rs|swift|dart|graphql|gql|json)$/i;
+// Folders an app writes into as it runs (an upload, a cache, a log, a coverage report): an untracked file
+// there never counts.
+const APP_WRITES = /(^|\/)(?:uploads|storage|tmp|log|logs|coverage)\//i;
 
 class Usage extends Error {}
 
@@ -93,22 +96,27 @@ function hashes(top, paths) {
   return new Map(paths.map((p) => [p, map.get(p)]));
 }
 
-// An untracked file that looks like source: a source extension, a regular file or a link, not empty,
-// and no NUL byte in its first 8 KB.
-function looksLikeSource(abs) {
-  if (!SOURCE_EXT.test(abs)) return false;
+// An untracked file that may be source: a link, or a regular file outside the app's write folders that is
+// not empty and not binary. A file that starts with a UTF-16 or UTF-32 byte order mark is text, NULs and all.
+function mayBeSource(rel, abs) {
+  if (APP_WRITES.test(rel)) return false;
   const kind = kindOf(abs);
   if (kind === 'link') return true;
   if (kind !== 'file' || lstatSync(abs).size === 0) return false;
   const buf = Buffer.alloc(8192);
   const fd = openSync(abs, 'r');
-  try { return !buf.subarray(0, readSync(fd, buf, 0, 8192, 0)).includes(0); } finally { closeSync(fd); }
+  let head;
+  try { head = buf.subarray(0, readSync(fd, buf, 0, 8192, 0)); } finally { closeSync(fd); }
+  const bom = (...b) => b.every((x, i) => head[i] === x);
+  if (bom(0xff, 0xfe) || bom(0xfe, 0xff) || bom(0x00, 0x00, 0xfe, 0xff)) return true;
+  return !head.includes(0);
 }
 
-// The paths a snapshot holds: every status path but the noise, and of the untracked ones only source.
+// The paths a snapshot holds: every status path but the noise, and of the untracked ones those that may be
+// source.
 function snapshotPaths(top) {
   return statusPaths(top)
-    .filter(({ code, path: p }) => !noise(p) && (code !== '??' || looksLikeSource(path.join(top, p))))
+    .filter(({ code, path: p }) => !noise(p) && (code !== '??' || mayBeSource(p, path.join(top, p))))
     .map(({ path: p }) => p);
 }
 
@@ -173,7 +181,7 @@ function selfTest() {
     mkdirSync(path.join(dir, '.next'), { recursive: true }); w('.next/out.js', 'built\n');
     const id = record(dir);
     const listed = id.trim().split('\n').slice(1).map((l) => l.slice(l.indexOf(' ') + 1));
-    expect('record lists every changed path but the noise, and of the new files only source', listed, ['src/app.js', 'src/gone.js', 'src/new file é.js', 'src/other.js']);
+    expect('record lists every changed path but the noise', listed, ['.gitignore', 'src/app.js', 'src/gone.js', 'src/new file é.js', 'src/other.js']);
     expect('a deleted file is recorded as deleted', id.includes('deleted src/gone.js'), true);
     expect('an untouched tree matches', compare(dir, id), []);
     w('server.log', 'more lines\n'); w('package-lock.json', '{"again":true}\n'); w('.next/out.js', 'built again\n'); w('.next/more.js', 'x\n'); w('new-empty.txt', '');
@@ -225,12 +233,19 @@ function selfTest() {
     const id4 = record(dir);
     w('prisma/dev.db', 'SQLite format 3\0 more rows'); w('prisma/dev.db-journal', 'j'); w('data/app.sqlite3-wal', 'w');
     w('public/uploads/avatar-1.png', '\x89PNG\0'); w('src/.app.js.swp', 'b0VIM'); w('src/app.js~', 'old');
-    w('.DS_Store', 'x'); w('public/uploads/note.txt', 'hello'); w('src/blob.js', 'a\0b');
+    w('.DS_Store', 'x'); w('public/uploads/note.txt', 'hello'); w('storage/cache/page.html', '<p>'); w('tmp/x.json', '{}'); w('src/blob.js', 'a\0b');
     symlinkSync('user@host.1234:1', path.join(dir, 'src/.#app.js'));
-    expect('a database, its journals, an upload, editor files and non-source files do not count', compare(dir, id4), []);
+    expect("a database, its journals, uploads, the app's write folders, editor files and binaries do not count", compare(dir, id4), []);
     w('app/beta/page.tsx', 'export default () => "beta";\n');
     expect('while a new route still does', compare(dir, id4), ['new since: app/beta/page.tsx']);
     rmSync(path.join(dir, 'app'), { recursive: true });
+    // New source of any framework counts, whatever its extension: a Markdown page, a YAML route file, a
+    // template, a migration, a schema, a locale, and a UTF-16 view.
+    const kinds = ['src/pages/about.md', 'config/routes/admin.yaml', 'templates/base.html.twig', 'db/migrate/001_add.sql', 'prisma/schema/user.prisma', 'config/locales/en.yml'];
+    for (const f of kinds) w(f, 'new source\n');
+    w('Views/Home.cshtml', Buffer.from('\ufeff<h1>Home</h1>', 'utf16le'));
+    expect('a new file of any source kind counts, a UTF-16 one too', compare(dir, id4), [...kinds, 'Views/Home.cshtml'].sort().map((f) => `new since: ${f}`));
+    for (const f of [...kinds, 'Views/Home.cshtml']) unlinkSync(path.join(dir, f));
     // Links: one to a folder (a linked node_modules) and a broken one, at the start and changed later.
     mkdirSync(path.join(dir, 'shared-mods'));
     symlinkSync(path.join(dir, 'shared-mods'), path.join(dir, 'linked.js'));

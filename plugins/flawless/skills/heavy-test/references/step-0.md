@@ -34,11 +34,11 @@ for the config's tracker and code host kinds.
    changes the code under test without moving HEAD, a dirty run also
    records what its working tree holds: once the run folder is made
    (lead-dispatch.md), `node "<skill dir>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`,
-   the identity file. Name no files: it takes every changed path
-   `git status` lists, and every untracked one that looks like source
-   (never one `.gitignore` covers), leaving out what the app or an
-   editor writes as the run goes on (lockfiles, logs, databases and
-   their journals, uploads and other files with no source extension,
+   the identity file. Name no files: it takes every changed and
+   untracked path `git status` lists (never one `.gitignore` covers),
+   leaving out what the app or an editor writes as the run goes on
+   (lockfiles, logs, databases and their journals, binary and empty
+   files, the app's upload, storage, tmp, log and coverage folders,
    swap and lock files) and the generated files a dev server rewrites.
    It must exit 0 and the file must start with `HEAD `: otherwise say
    its error line and stop before the state file, since a dirty run

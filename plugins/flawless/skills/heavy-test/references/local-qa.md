@@ -86,11 +86,12 @@ answered hours later, a new day, a long subagent wait), and wherever
    with the identity file the dispatch names: exit 1 (it names the
    files) is a miss too, since a file was edited, added or deleted
    after the run started and the app now serves other code. A new
-   untracked source file counts (a new route file is new code), and so
-   does a tracked file a tool rewrote; lockfiles, logs, ignored files,
-   databases and their journals, uploads and other untracked files with
-   no source extension, editor swap and lock files, and the generated
-   files the script names do not. Exit 2 means the check could not run
+   untracked file counts (a new route file is new code, whatever its
+   kind), and so does a tracked file a tool rewrote; lockfiles, logs,
+   ignored files, databases and their journals, binary and empty files,
+   files in the app's upload, storage, tmp, log and coverage folders,
+   editor swap and lock files, and the generated files the script names
+   do not. Exit 2 means the check could not run
    (its `tree-id:` line says why: an empty or missing identity file, a
    git error): the code under test cannot be proved the same, so it is
    a miss too, with that line in place of the files.

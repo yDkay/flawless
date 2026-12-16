@@ -1205,7 +1205,9 @@ export function screensMap(roles, { inCode = () => true } = {}) {
     const label = best ? keep(safeLabel(sharedText(same.map((l) => [l.user, clean(l.label).replace(/\s*\(?\d+\)?$/, '')])) || '')) : null;
     const named = best ? keep(safeText(sharedText(same.map((l) => [l.user, navName(l.where) || ''])) || '')) : null;
     const head = keep(safeText(sharedText(ok.map((s) => [s.user, s.v.heading || ''])) || ''));
-    const title = head ? null : keep(safeText(sharedText(ok.map((s) => [s.user, core(clean(s.v.title))])) || ''));
+    // The title is checked even when the heading is kept, so the first pass of mapWithCode asks for it too.
+    const titleKept = keep(safeText(sharedText(ok.map((s) => [s.user, core(clean(s.v.title))])) || ''));
+    const title = head ? null : titleKept;
     const v = ok[0].v;
     const holds = [v.tables && 'a table', v.forms && 'a form', v.tabs && 'tabs'].filter(Boolean);
     const write = (text) => {
@@ -1228,18 +1230,28 @@ export function screensMap(roles, { inCode = () => true } = {}) {
   return out;
 }
 
-// Seed, fixture, factory and mock files: the made-up records two test users share live there, never a
-// screen's own label.
-const SEEDY = /(?:^|\/)[^/]*(?:seed|fixture|factor(?:y|ies)|mock|fake)[^/]*$|(?:^|\/)(?:mocks?|factories|fakes?)\/|\.sql$/i;
+// Where a screen's own label never lives, though the made-up records two test users share may: seed,
+// fixture, factory and mock files, test and story files beside the code (Board.test.tsx), __x__/ folders
+// (__snapshots__/), lockfiles, SQL, and Markdown outside a route or content folder (a README).
+const SEEDY = new RegExp([
+  /(?:^|\/)[^/]*(?:seed|fixture|factor(?:y|ies)|mock|fake)[^/]*$/,
+  /(?:^|\/)(?:mocks?|factories|fakes?)\//,
+  /(?:^|\/)__\w+__\//,
+  /\.(?:test|spec|stories|story|cy|e2e)\.[^/]+$/,
+  /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Gemfile\.lock|poetry\.lock|Pipfile\.lock|uv\.lock|Cargo\.lock|composer\.lock|go\.sum|mix\.lock|pubspec\.lock|Podfile\.lock)$/,
+  /\.sql$/,
+].map((r) => r.source).join('|'), 'i');
+const isProse = (f) => /\.mdx?$/i.test(f) && !/(?:^|\/)(?:pages|routes|content|app)\//i.test(f);
 
-// Which of the texts the repo's tracked source holds, case aside, outside tests, seeds, fixtures and
-// mocks: one git grep. A Set of what it matched (lower case), or null when git could not tell.
+// Which of the texts the repo's tracked source holds as a whole word or phrase, case aside, outside tests,
+// seeds, fixtures, mocks and prose: one git grep -w. A Set of what it matched (lower case), or null when
+// git could not tell.
 export function textsInCode(root, texts) {
   const want = [...new Set(texts.map(clean).filter(Boolean))];
   if (!want.length) return new Set();
   let text;
   try {
-    text = execFileSync('git', ['-C', root, 'grep', '-I', '-i', '-o', '-F', '-z', '--no-color', ...want.flatMap((t) => ['-e', t]), '--', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
+    text = execFileSync('git', ['-C', root, 'grep', '-I', '-i', '-w', '-o', '-F', '-z', '--no-color', ...want.flatMap((t) => ['-e', t]), '--', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
   } catch (e) {
     if (e.status === 1) return new Set();
     return null;
@@ -1249,9 +1261,27 @@ export function textsInCode(root, texts) {
     const i = line.indexOf('\0');
     if (i < 0) continue;
     const file = line.slice(0, i);
-    if (!TESTY.test(file) && !SEEDY.test(file)) found.add(line.slice(i + 1).toLowerCase());
+    if (!TESTY.test(file) && !SEEDY.test(file) && !isProse(file)) found.add(line.slice(i + 1).toLowerCase());
   }
   return found;
+}
+
+// A text is in the code when the search matched it, or matched a longer phrase that holds it as whole
+// words (one match can hide a shorter text inside it: "Your settings" holds "Settings").
+const wordsIn = (found, t) => {
+  const want = clean(t).toLowerCase();
+  const esc = want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${esc}(?:$|[^\\p{L}\\p{N}_])`, 'u');
+  return found.has(want) || [...found].some((m) => re.test(m));
+};
+
+// The Screens lines with the code rule: a first pass asks every text the other rules keep, one search
+// answers them all, and the second pass keeps those the code holds. With no answer from git, no text.
+export function mapWithCode(roles, root) {
+  const asked = [];
+  screensMap(roles, { inCode: (t) => { asked.push(t); return true; } });
+  const found = textsInCode(root, asked) || new Set();
+  return screensMap(roles, { inCode: (t) => wordsIn(found, t) });
 }
 
 const INTRO = /^Mapped by setup's warm-up\b/;
@@ -1431,12 +1461,8 @@ export function warmup(opts = {}) {
     say(`kept: ${kept.length ? `${kept.length} starter helpers in ${library}${sha ? `, Checked on ${sha}` : ', not stamped (no commit to name)'}` : `none in ${library}`}`);
 
     // 4. The Screens heading.
-    // Texts the two-user rule keeps must also be in the repo's own source: a first pass asks which.
-    const asked = [];
-    screensMap(roles, { inCode: (t) => { asked.push(t); return true; } });
-    const inRepoCode = textsInCode(root, asked);
-    const lower = inRepoCode ? [...inRepoCode] : [];
-    const entries = screensMap(roles, { inCode: (t) => lower.some((m) => m.includes(t.toLowerCase())) });
+    // Texts the two-user rule keeps must also be in the repo's own source.
+    const entries = mapWithCode(roles, root);
     let screensLine;
     if (!notes) screensLine = 'screens: no notes.md, so the map was not written';
     else if (repoNotes) screensLine = notWritten;
@@ -1714,7 +1740,11 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     write(path.join(wrepo, 'app/(shop)/settings/page.tsx'), 'export default 1;\n');
     write(path.join(wrepo, 'tests/routes.js'), "const r = { path: '/from-a-test' };\n");
     // The app's own labels, and seed data two users share, which the map never quotes.
-    write(path.join(wrepo, 'src/labels.js'), "export const labels = ['Home', 'Settings', 'Your settings', 'Team', 'Review', 'Main'];\n");
+    write(path.join(wrepo, 'src/labels.js'), "export const labels = ['Home', 'Settings', 'Your settings', 'Team', 'Review', 'Main', 'Projects', 'Supernova'];\n");
+    // Seed names that also sit in a test beside the code, a snapshot and a README: none of them is code.
+    write(path.join(wrepo, 'src/Board.test.tsx'), "expect(screen.getByText('Acme Board')).toBeVisible();\n");
+    write(path.join(wrepo, 'src/__snapshots__/Board.snap'), 'exports[`board`] = `<h1>Zed Works</h1>`;\n');
+    write(path.join(wrepo, 'README.md'), '# Demo\nSign in as Ops Lead.\n');
     write(path.join(wrepo, 'db/seeds.js'), "export const team = { name: \"Taylor Example's team\" };\n");
     sh(tmp, 'init', '-q', '-b', 'main', wrepo);
     sh(wrepo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '.');
@@ -1867,8 +1897,14 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('map: one two users\' navs link to stays', screensMap([ownNav('a', 'shared'), ownNav('b', 'shared')]).map((e) => e.route), ['/', '/u/shared']);
     expect("map: a redirect to a route the map does not vouch for is not named", screensMap([seen('a', 'member', '/x', {}), { id: 'b', role: 'viewer', visits: [{ ...blankLook, route: '/x', path: '/u/ada-lovelace', from: 'given', status: 200 }] }])[0].line, /\(viewer is sent to another page\)/);
     expect('map: seed text two users share is left out when the code does not hold it', screensMap([seen('a', 'member', '/t', { heading: "Taylor Example's team" }), seen('b', 'member', '/t', { heading: "Taylor Example's team" })], { inCode: (t) => t !== "Taylor Example's team" })[0].line, '- `/t`: member. Nav: no link found; open it by its route. Ready: no heading or title of its own; wait for its main content.');
-    const found = textsInCode(wrepo, ["Taylor Example's team", 'Settings', 'Nowhere at all']);
-    expect('map: the code search finds UI labels, never seed data', ["taylor example's team", 'settings', 'nowhere at all'].map((t) => [...found].some((m) => m.includes(t))), [false, true, false]);
+    const found = textsInCode(wrepo, ["Taylor Example's team", 'Settings', 'Nowhere at all', 'Acme Board', 'Zed Works', 'Ops Lead', 'Nova']) || new Set();
+    expect('map: the code search finds UI labels, never seed data, a test, a snapshot, a README or part of a word', ["Taylor Example's team", 'Settings', 'Nowhere at all', 'Acme Board', 'Zed Works', 'Ops Lead', 'Nova'].map((t) => wordsIn(found, t)), [false, true, false, false, false, false, false]);
+    expect('map: a text inside a longer phrase of the code counts as whole words only', [wordsIn(new Set(['your settings']), 'Settings'), wordsIn(new Set(['supernova']), 'Nova')], [true, false]);
+    const board = (id) => ({ id, role: 'member', visits: [
+      { ...blankLook, route: '/', path: '/', from: 'ready', status: 200, heading: 'Home', title: 'Home | Demo' },
+      { ...blankLook, route: '/projects', path: '/projects', from: 'given', status: 200, heading: 'Acme Board', title: 'Projects | Demo' },
+    ] });
+    expect('map: a heading the code lacks gives way to a title it holds', mapWithCode([board('a'), board('b')], wrepo).find((e) => e.route === '/projects').line, '- `/projects` Projects: member. Nav: no link found; open it by its route. Ready: title "Projects".');
     const greetNav = (id, role) => seen(id, role, '/', { heading: 'Good morning', links: [{ path: '/', query: false, label: 'Home', kind: 'nav', where: 'the nav' }] });
     expect('map: a greeting drops only itself, a shared label stays', screensMap([greetNav('a', 'member'), greetNav('b', 'admin')])[0].line, '- `/` Home: member, admin. Start page after sign-in for member, admin. Nav: "Home" in the nav. Ready: no heading or title of its own; wait for its main content.');
     expect('map: "Hi-Fi" is no greeting', screensMap([seen('a', 'member', '/hifi', { heading: 'Hi-Fi' }), seen('b', 'member', '/hifi', { heading: 'Hi-Fi' })])[0].line, /^- `\/hifi` Hi-Fi: /);
