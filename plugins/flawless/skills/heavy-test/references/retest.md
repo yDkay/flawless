@@ -1322,7 +1322,10 @@ inside an item while `<loader> health` is all `ok` right after is a
 finding for that item, never a dead stack.
 
 **The replays first** (comment-formats.md 6.7), once the ground check
-has passed and before any browser opens: `replay group <N>` for each
+has passed and before any browser opens: first
+`node "<skill dir>/scripts/replay.mjs" refresh "<ticket folder>"`, which
+installs the skill's runner again when the ticket folder's is older, then
+`replay group <N>` for each
 group of the set that holds an open defect, from the repo root, as 6.7
 says, with this skill's `qa-wait.sh`. Its stack rule is stack.md's When
 it fails, the ground check first. Keep each `DEFECT <N>:` line with its

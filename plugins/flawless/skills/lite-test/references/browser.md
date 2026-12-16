@@ -93,8 +93,9 @@ user's ready page, and waits for the ready signal. Its last line is
 `{"url":"...","onReadyPath":true}`: the ready page, not a redirect to a
 sign-in page, is the login evidence, nothing else is. Exit 2 is a failed
 sign-in or a ready page that never loaded, or a refusal that names the
-browser: a user not in `users.list`, a browser name that does not end
-with this user's handle (take it from `handles.tsv`), or a browser
+browser: a user not in `users.list`, a browser name that is not
+`lite-<TICKET>-<label>-<handle>` for this user (take the handle from
+`handles.tsv`), or a browser
 already open as another user (close it, `<pw> -s=<browser> close`, then
 sign in again). Otherwise run `<cfg> health` to tell a
 down stack (`STACK DOWN`) from a sign-in problem (`stack.md`, Signing
@@ -126,7 +127,7 @@ the state saved earlier for that same user (a page that then lands on a
 sign-in page gets the full sign-in, without `--reuse`). It refuses,
 with exit 2, a state saved for another user and one from a run folder
 of an older version, which names no user: sign in without `--reuse`,
-once. Then then the case's trace start line
+once. Then the case's trace start line
 again and the case from its first action, since its trace died with the
 browser.
 

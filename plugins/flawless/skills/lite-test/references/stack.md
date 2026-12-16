@@ -227,9 +227,12 @@ of characters that is not a letter or a digit turned into `-`, with no
 `users.list` already has that handle, the user adds its list position,
 again until it is free (`north@one.test` and `north@two.test` give
 `north` and `north-2`). So no two users share a handle, even with the
-same role. A browser is
+same role. An app with no sign-in (`login: null`, no users) has one
+handle, `visitor`: every browser is the signed-out visitor, opened with
+any user id (`'visitor'`). A browser is
 `lite-<TICKET>-<label>-<handle>`, where `<label>` is the dispatch's label
-(`c1` for chain 1, `r1` for re-run 1, `t1` for a retest group):
+(`c1` for chain 1, `r1` for re-run 1, `t1` for a retest group), and
+`signin.sh` refuses any other shape:
 `lite-PROJ-123-c1-owner`. Two subagents never drive the same browser
 name at the same time, and the `lite-` prefix keeps these apart from
 any other run on the same ticket.

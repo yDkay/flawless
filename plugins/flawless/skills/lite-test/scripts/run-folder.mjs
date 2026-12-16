@@ -26,12 +26,14 @@
 //               --ready only opens the ready page again in a browser already open. HEADED=1 opens
 //               a visible browser. Exit 2 when the sign-in or the ready page fails, 1 when no
 //               browser can start, 142 when a step timed out; any other exit is the CLI's own.
-//               It ties every browser to one user: the browser name must end with the user's
-//               handle, the state is .auth/<browser>.<key>.json (key: the start of the user id's
+//               It ties every browser to one user: the browser name must be
+//               lite-<TICKET>-<label>-<handle> exactly (<TICKET> from the run folder's place,
+//               <home>/tickets/<TICKET>/runs/<folder>; any ticket elsewhere), the state is .auth/<browser>.<key>.json (key: the start of the user id's
 //               sha256), and .auth/<browser>.open holds the key of the user it was opened as. Exit 2
 //               for a user not in the table, a browser named for another user, a --reuse whose
 //               state is another user's or names no user (a folder from an older version), and a
-//               sign-in into a browser that is open as another user.
+//               sign-in into a browser that is open as another user. An app with no sign-in
+//               (login: null) has one visitor: any user id, handle \`visitor\`.
 //   ready.js, ready-u<i>.js       run-code scripts: open the ready page (app.ready, or the
 //               users.list entry's own ready) and wait for the ready signal
 //   dbq         only when the config sets data.dbRead: dbq <file of SQL> [<bind params>] runs
@@ -70,8 +72,6 @@ function handleTable(list, dflt) {
     return { id, handle, key: createHash('sha256').update(id).digest('hex').slice(0, 12) };
   });
   if (new Set(rows.map((r) => r.handle)).size !== rows.length) throw new Error('run-folder: two users got the same handle');
-  // A browser named for a longer handle that ends with this one (north-2 ends with -2) is not this user's.
-  for (const r of rows) r.longer = rows.filter((o) => o !== r && o.handle.endsWith(`-${r.handle}`)).map((o) => o.handle);
   return rows;
 }
 
@@ -222,10 +222,22 @@ const readyCases = [];
   readyCases.push(`  ${q(u.id)}) RJ=ready-u${i}.js; RT=${readySecs(merged)} ;;`);
 });
 
-// The handle table, for the dispatches (handles.tsv) and for signin.sh's own checks.
-const handles = handleTable(users.list, users.default);
-writeFileSync(path.join(R, 'handles.tsv'), `# handle\tuser id (written by run-folder.mjs from users.list; a browser is lite-<TICKET>-<label>-<handle>)\n${handles.map((h) => `${h.handle}\t${h.id}\n`).join('')}`);
-const identityCases = handles.map((h) => `  ${q(h.id)}) H=${h.handle}; K=${h.key}; SH='${h.longer.join(' ')}' ;;`);
+// The handle table, for the dispatches (handles.tsv) and for signin.sh's own checks. An app with no
+// sign-in (login: null) has one identity, the signed-out visitor: every user id is it, with the handle
+// \`visitor\` and a fixed key, since every browser holds the same empty state.
+const noSignIn = config.login === null;
+const handles = noSignIn ? [] : handleTable(users.list, users.default);
+writeFileSync(path.join(R, 'handles.tsv'), `# handle\tuser id (written by run-folder.mjs from users.list; a browser is lite-<TICKET>-<label>-<handle>)\n${noSignIn ? 'visitor\t(any id: the app has no sign-in)\n' : handles.map((h) => `${h.handle}\t${h.id}\n`).join('')}`);
+const identityCases = handles.map((h) => `  ${q(h.id)}) H=${h.handle}; K=${h.key} ;;`);
+const otherUser = noSignIn
+  ? '  *) H=visitor; K=nosignin ;;'
+  : `  *) echo "signin: $U is not a seeded user of this project's config (users.list); the handles are in $R/handles.tsv" >&2; exit 2 ;;`;
+// The browser's exact name: lite-<TICKET>-<label>-<handle>, the label a letter and a number (c1, r2, t1).
+// The ticket is the folder above runs/; a folder elsewhere takes any ticket.
+const ere = (t) => t.replace(/[.[\]()*+?{}|^$\\]/g, '\\$&');
+const ticket = path.basename(path.dirname(R)) === 'runs' ? path.basename(path.dirname(path.dirname(R))) : null;
+const namePrefix = `lite-${ticket ? ere(ticket) : '.+'}-[a-z][0-9]+-`;
+const nameShown = `lite-${ticket || '<TICKET>'}-<label>-`;
 
 // The sign-in script. Each step is bounded, so the whole call stays under the Bash tool's
 // 600-second ceiling: the loader's sign-in 150 s, opening the browser and loading the state 60 s
@@ -245,11 +257,9 @@ B=\${1:?browser name}; U=\${2:?user id}; M=\${3:-}
 # its saved state and its open marker to that user.
 case "$U" in
 ${identityCases.join('\n')}
-  *) echo "signin: $U is not a seeded user of this project's config (users.list); the handles are in $R/handles.tsv" >&2; exit 2 ;;
+${otherUser}
 esac
-named=; case "$B" in *-"$H") named=1 ;; esac
-for L in $SH; do case "$B" in *-"$L") named= ;; esac; done
-[ -n "$named" ] || { echo "signin: browser $B is not named for $U: its name ends with -$H (handles.tsv)" >&2; exit 2; }
+printf '%s\\n' "$B" | grep -Eqx ${q(namePrefix)}"$H" || { echo "signin: browser $B is not named for $U: its name is ${nameShown}$H (handles.tsv)" >&2; exit 2; }
 S=".auth/$B.$K.json"
 case "$U" in
 ${readyCases.join('\n')}
@@ -318,7 +328,7 @@ try {
 }
 console.log(`pw: ${first}`);
 console.log(`folder: ${R} (pw, signin.sh, handles.tsv, ready.js${readyCases.length ? ` and ${readyCases.length} per-user ready script(s)` : ''}${hasDbRead ? ', dbq' : ''}; ${helperPaths.length} page helper(s))`);
-console.log(`handles: ${handles.length ? handles.map((h) => `${h.handle} = ${h.id}`).join(', ') : 'none (no users.list)'}`);
+console.log(`handles: ${noSignIn ? 'visitor (the app has no sign-in: every browser is the signed-out visitor)' : handles.length ? handles.map((h) => `${h.handle} = ${h.id}`).join(', ') : 'none (no users.list)'}`);
 process.exit(first.startsWith('playwright-cli') ? 0 : 1);
 
 // ---------------------------------------------------------------------------------------------------------
@@ -335,7 +345,6 @@ async function selfTest(withBrowser) {
   const table = handleTable([{ id: 'north@one.test' }, { id: 'north@two.test' }, { id: 'North-2@three.test' }, { id: 'Viewer.Two@x.test' }, { id: '@x.test' }, { id: '2-3@y.test' }, { id: 'north@two.test' }], 'owner@x.test');
   const got = table.map((r) => r.handle).join(' ');
   say(got === 'north north-2 north-2-3 viewer-two user 2-3 owner', 'the handles are slugs, and an earlier user keeps a shared one', got);
-  say(table.find((r) => r.handle === '2-3').longer.join() === 'north-2-3', 'a longer handle that ends with another is noted', JSON.stringify(table.find((r) => r.handle === '2-3').longer));
   say(handleTable([{ id: 'north@one.test' }, { id: 'north@two.test' }]).map((r) => `${r.handle}:${r.key}`).join() === handleTable([{ id: 'north@one.test' }, { id: 'north@two.test' }]).map((r) => `${r.handle}:${r.key}`).join(), 'the table is the same on every run');
 
   const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'qa-run-folder-selftest-')));
@@ -357,7 +366,8 @@ esac
 exit 0
 `);
   chmodSync(stub, 0o755);
-  const users = ['north@one.test', 'north@two.test', '2@y.test'];
+  // c1.north gets the handle c1-north: a dispatch label (c1) and north's handle, as one name.
+  const users = ['north@one.test', 'north@two.test', 'c1.north@x.test'];
   const config = (extra) => `export default {
   project: 'rf-selftest',
   match: { path: ${JSON.stringify(checkout)} },
@@ -372,20 +382,20 @@ exit 0
   const list = path.join(tmp, 'stub.list');
   const env = { ...process.env, QA_HOME: qa, STUB_LOG: log, STUB_LIST: list };
   delete env.QA_CONFIG;
-  const run = path.join(home, 'tickets', 'T-1', 'lite-run-1');
+  const run = path.join(home, 'tickets', 'T-1', 'runs', 'lite-abc1234');
   const keyOf = Object.fromEntries(handleTable(users.map((id) => ({ id }))).map((r) => [r.id, r.key]));
   try {
     const prep = spawnSync(process.execPath, [me, run], { cwd: checkout, env, encoding: 'utf8' });
-    say(prep.status === 0 && prep.stdout.includes('handles: north = north@one.test, north-2 = north@two.test, 2 = 2@y.test'), 'run-folder.mjs prints the handles', `exit ${prep.status}: ${prep.stdout}${prep.stderr}`);
+    say(prep.status === 0 && prep.stdout.includes('handles: north = north@one.test, north-2 = north@two.test, c1-north = c1.north@x.test'), 'run-folder.mjs prints the handles', `exit ${prep.status}: ${prep.stdout}${prep.stderr}`);
     const tsv = existsSync(path.join(run, 'handles.tsv')) ? readFileSync(path.join(run, 'handles.tsv'), 'utf8') : '';
-    say(tsv.split('\n').filter((l) => l && !l.startsWith('#')).join('|') === 'north\tnorth@one.test|north-2\tnorth@two.test|2\t2@y.test', 'handles.tsv holds the table', JSON.stringify(tsv));
+    say(tsv.split('\n').filter((l) => l && !l.startsWith('#')).join('|') === 'north\tnorth@one.test|north-2\tnorth@two.test|c1-north\tc1.north@x.test', 'handles.tsv holds the table', JSON.stringify(tsv));
 
     const auth = (f) => path.join(run, '.auth', f);
     // signin.sh with these arguments: its exit, a phrase of its output, and the commands it sent the CLI.
     // A refusal (exit 2) must come before any browser opens or loads a state.
-    const signin = (args, want, has, name) => {
+    const signin = (args, want, has, name, dir = run) => {
       writeFileSync(log, '');
-      const r = spawnSync('sh', [path.join(run, 'signin.sh'), ...args], { cwd: tmp, env, encoding: 'utf8' });
+      const r = spawnSync('sh', [path.join(dir, 'signin.sh'), ...args], { cwd: tmp, env, encoding: 'utf8' });
       const out = `${r.stdout}${r.stderr}`;
       const cmds = readFileSync(log, 'utf8');
       const opened = / open | state-load /.test(` ${cmds} `);
@@ -395,7 +405,9 @@ exit 0
     const A = 'lite-T-1-c1-north';
     signin([A, 'nobody@x.test', '--reuse'], 2, 'is not a seeded user', 'a user not in users.list is refused, and no browser opens');
     signin([A, 'north@two.test', '--reuse'], 2, 'is not named for north@two.test', "a browser named for another user's handle is refused");
-    signin(['lite-T-1-c1-north-2', '2@y.test', '--reuse'], 2, 'is not named for 2@y.test', 'a name that ends with a longer handle is not the shorter handle\'s');
+    signin([A, 'c1.north@x.test', '--reuse'], 2, 'its name is lite-T-1-<label>-c1-north', "north's chain 1 browser is not c1.north's, though its name ends with -c1-north");
+    signin(['lite-T-1-c1-c1-north', 'north@one.test', '--reuse'], 2, 'is not named for north@one.test', "c1.north's chain 1 browser is not north's, though its name ends with -north");
+    signin(['lite-T-9-c1-north', 'north@one.test', '--reuse'], 2, 'is not named for north@one.test', "a browser of another ticket's name is refused");
     writeFileSync(auth(`${A}.${keyOf['north@two.test']}.json`), '{}');
     signin([A, 'north@one.test', '--reuse'], 2, "is another user's", "--reuse of another user's state is refused (exit 2), and no browser opens");
     rmSync(auth(`${A}.${keyOf['north@two.test']}.json`));
@@ -412,6 +424,28 @@ exit 0
     signin([A, 'north@one.test', '--ready'], 2, 'is open as another user', '--ready in a browser open as another user is refused');
     writeFileSync(list, '### Browsers\n');
     signin([A, 'north@one.test', '--reuse'], 0, 'onReadyPath', 'a marker of a browser no longer open does not stop a --reuse');
+
+    // An app with no sign-in (setup's login: null, users empty): one visitor, any id, handle visitor.
+    const checkout2 = path.join(tmp, 'checkout-nologin');
+    mkdirSync(checkout2, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: checkout2 });
+    mkdirSync(path.join(qa, 'rf-nologin'), { recursive: true });
+    writeFileSync(path.join(qa, 'rf-nologin', 'qa.config.mjs'), `export default {
+  project: 'rf-nologin',
+  match: { path: ${JSON.stringify(checkout2)} },
+  app: { baseURL: 'http://127.0.0.1:9', start: 'nothing: the self-test uses a stub CLI', ready: { path: '/' } },
+  login: null,
+  users: { default: null, list: [] },
+  browser: { playwright: ${JSON.stringify(path.dirname(path.dirname(fake)))}, cli: ${JSON.stringify(stub)} },
+};
+`);
+    const run2 = path.join(qa, 'rf-nologin', 'tickets', 'T-3', 'runs', 'lite-abc1234');
+    const prep2 = spawnSync(process.execPath, [me, run2], { cwd: checkout2, env, encoding: 'utf8' });
+    say(prep2.status === 0 && prep2.stdout.includes('handles: visitor'), 'with no sign-in, run-folder.mjs names the one handle, visitor', `exit ${prep2.status}: ${prep2.stdout}${prep2.stderr}`);
+    const V = 'lite-T-3-c1-visitor';
+    writeFileSync(path.join(run2, '.auth', `${V}.nosignin.json`), '{}');
+    signin([V, 'visitor', '--reuse'], 0, 'onReadyPath', 'with no sign-in, any id opens the visitor browser', run2);
+    signin(['lite-T-3-c1-owner', 'visitor', '--reuse'], 2, 'is not named for visitor', 'with no sign-in, a browser not named for the visitor is refused', run2);
     if (withBrowser) await browserCase({ tmp, qa, checkout, me, say });
   } finally {
     if (good) rmSync(tmp, { recursive: true, force: true });
@@ -481,9 +515,11 @@ async function browserCase({ tmp, qa, checkout, say }) {
   const short = mkdtempSync('/tmp/qa-rf-');
   const env = { ...process.env, QA_HOME: qa, TMPDIR: short };
   delete env.QA_CONFIG;
-  const run = path.join(home, 'tickets', 'T-2', 'lite-run-1');
+  const run = path.join(home, 'tickets', 'T-2', 'runs', 'lite-abc1234');
   const A = 'lite-T-2-c1-north';
   const B = 'lite-T-2-c1-north-2';
+  const V = 'lite-T-4-c1-visitor';
+  let vrun = null;
   const sh = (args, opts = {}) => new Promise((resolve) => {
     const c = spawn('sh', args, { cwd: run, env, ...opts });
     let out = '';
@@ -511,7 +547,26 @@ async function browserCase({ tmp, qa, checkout, say }) {
     await close(A);
     r = await sh(['./signin.sh', A, 'north@two.test', '--reuse']);
     say(r.code === 2, "browser: north@two's --reuse in north@one's browser is refused", `exit ${r.code}: ${r.out.trim()}`);
+    // An app with no sign-in: the visitor's browser opens the ready page with an empty state.
+    const checkout3 = path.join(tmp, 'checkout-visitor');
+    mkdirSync(checkout3, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: checkout3 });
+    mkdirSync(path.join(qa, 'rf-visitor'), { recursive: true });
+    writeFileSync(path.join(qa, 'rf-visitor', 'qa.config.mjs'), `export default {
+  project: 'rf-visitor',
+  match: { path: ${JSON.stringify(checkout3)} },
+  app: { baseURL: '${base}', start: 'served by the run-folder self-test', ready: { path: '/login', timeoutMs: 15000 } },
+  login: null,
+  users: { default: null, list: [] },
+  browser: { playwright: ${JSON.stringify(runtime)} },
+};
+`);
+    vrun = path.join(qa, 'rf-visitor', 'tickets', 'T-4', 'runs', 'lite-abc1234');
+    const prep3 = spawnSync(process.execPath, [fileURLToPath(import.meta.url), vrun], { cwd: checkout3, env, encoding: 'utf8' });
+    r = prep3.status === 0 ? await sh(['./signin.sh', V, 'visitor'], { cwd: vrun }) : { code: prep3.status, out: `${prep3.stdout}${prep3.stderr}` };
+    say(r.code === 0 && r.out.includes('onReadyPath'), 'browser: with no sign-in, the visitor browser opens the ready page', `exit ${r.code}: ${tail(r)}`);
   } finally {
+    if (vrun) await sh(['./pw', `-s=${V}`, 'close'], { cwd: vrun });
     await close(A);
     await close(B);
     server.close();

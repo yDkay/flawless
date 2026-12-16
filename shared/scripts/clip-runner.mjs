@@ -132,20 +132,25 @@ const tail = (s) => String(s ?? '').trim().split('\n').slice(-4).join(' ').slice
 // An expect() message above its call log, without colors.
 const headOf = (e) => String(e?.message ?? '').replace(/\x1b\[[0-9;]*m/g, '').split(/\n\s*Call log:/i)[0];
 // What stopped a locator assertion before it compared anything: the Error line of its message, when it is not
-// "element(s) not found" (a strict mode violation, a selector that does not parse, an unknown engine). Only a
-// locator matcher (a Locator line) that received no value counts, so a plain matcher on a text that holds an
-// "Error:" line stays a verdict. Playwright 1.63 and 1.64 word it the same way.
+// "element(s) not found" (a strict mode violation, a selector that does not parse, an unknown engine, an
+// element the matcher cannot read, such as toBeChecked on a button). Only a locator matcher (a Locator line)
+// that received no value counts, so a plain matcher on a text that holds an "Error:" line stays a verdict.
+// Playwright prints its own Error line last, just above the call log: an expected text or a custom message
+// above it may hold "Error:" lines of its own. Playwright 1.63 and 1.64 word it the same way.
 function locatorProblem(e) {
   if (!e || e.matcherResult === undefined || e.matcherResult.actual !== undefined) return null;
   const head = headOf(e);
   if (!/^\s*Locator:/m.test(head)) return null;
-  const m = head.match(/^\s*Error: (.+)$/m);
+  const m = [...head.matchAll(/^\s*Error: (.+)$/gm)].at(-1);
   if (!m || /^element\(s\) not found/.test(m[1].trim())) return null;
   return m[1].trim();
 }
-// The lines of an expect() message that say what the page had: its Received and Error lines, which firstLine leaves out.
+// The lines of an expect() message that say what the page had, when firstLine left them out: its Received
+// lines and Playwright's own Error line (the last one).
 const keyLines = (e) => {
-  const k = headOf(e).split('\n').map((l) => l.trim()).filter((l) => /^(Received|Error)\b/.test(l));
+  const lines = headOf(e).split('\n').map((l) => l.trim());
+  const shown = firstLine(e?.message);
+  const k = [...lines.filter((l) => /^Received\b/.test(l)), ...lines.filter((l) => /^Error\b/.test(l)).slice(-1)].filter((l) => !shown.includes(l));
   return k.length ? ` | ${k.join(' ').slice(0, 200)}` : '';
 };
 
@@ -819,9 +824,11 @@ async function record(scriptArg, { demo = false, outDir: outOverride = null, rep
       const isVerdict = (e) => e && e.matcherResult !== undefined && locatorProblem(e) === null;
       const notVerdict = (e) => {
         const why = locatorProblem(e);
-        return new ScriptError(why
-          ? `check "${label}": the locator did not resolve: ${why.replace(/[\s:.]+$/, '').slice(0, 200)}; this is no verdict: make the locator find the one element the check is about`
-          : `check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+        if (!why) return new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e.message)}`);
+        const reason = why.replace(/[\s:.]+$/, '').slice(0, 200);
+        return new ScriptError(/strict mode violation|selector|unknown engine/i.test(why)
+          ? `check "${label}": the locator did not resolve: ${reason}; this is no verdict: make the locator find the one element the check is about`
+          : `check "${label}": the check could not run: ${reason}; this is no verdict: fix the matcher or the element it reads`);
       };
       const own = { started: 0, done: 0, failed: 0, subjects: [] };
       const outer = tally.scope;
@@ -1214,6 +1221,13 @@ async function selftestGuards({ replay }) {
       ['absent', 'bug', "await check('Banner shows', async () => { await expect(page.locator('#never')).toBeVisible({ timeout: 500 }); });", 'REPRODUCED', 'an element that is not there is still a reproduction', 'Error: element(s) not found'],
       ['mismatch', 'bug', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'REPRODUCED', 'a mismatch is still a reproduction, and DETAIL keeps the Received line', 'Received: "New task"'],
       ['error-text', 'bug', "await check('Text reads', async () => { await expect('Saving\\nError: could not save').toContain('Saved'); });", 'REPRODUCED', 'a plain matcher on a text with an Error line is still a reproduction'],
+      ['plain-detail', 'bug', "await check('Count reads', async () => { await expect(1).toBe(2); });", 'REPRODUCED', 'a plain matcher\'s DETAIL names its Received line once', (d) => d.split('Received').length === 2],
+      // Playwright's own Error line is the last one: an expected text or a custom message may hold another.
+      ['absent-error-expected', 'bug', "await check('Banner reads', async () => { await expect(page.locator('#never')).toHaveText('Saving\\nError: could not save', { timeout: 500 }); });", 'REPRODUCED', 'an absent element is a reproduction even when the expected text has an Error line', 'Error: element(s) not found'],
+      ['absent-custom-message', 'bug', "await check('Banner shows', async () => { await expect(page.locator('#never'), 'Error: banner missing').toBeVisible({ timeout: 500 }); });", 'REPRODUCED', 'an absent element is a reproduction even when the custom message starts with Error:', 'element(s) not found'],
+      ['absent-custom-pass', 'pass', "await check('Banner shows', async () => { await expect(page.locator('#never'), 'Error: banner missing').toBeVisible({ timeout: 500 }); });", 'FAILED', 'an absent element in a pass check with such a message is FAILED', 'element(s) not found'],
+      // A matcher that cannot read the element it found compared nothing either, and says so in its own words.
+      ['not-a-checkbox', 'bug', "await check('Heading checked', async () => { await expect(page.getByRole('heading', { level: 2 })).toBeChecked({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a matcher that cannot read its element is a script error', 'the check could not run'],
       ['mismatch-pass', 'pass', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'FAILED', 'a mismatch in a pass check is FAILED, and DETAIL keeps the Received line', 'Received: "New task"'],
       // A failing expect() the check caught is hidden, so it is the script's.
       ['caught-bug', 'bug', `await check('Caught', async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 300 }); } catch {} });`, 'SCRIPT_ERROR', 'a bug check that caught its failing expect is a script error, never NOT REPRODUCED', 'caught 1 failing expect()'],
@@ -1224,7 +1238,8 @@ async function selftestGuards({ replay }) {
     ];
     for (const [name, kind, body, want, label, inDetail] of cases) {
       const r = await run(script(name, kind, body), { outDir: path.join(dir, 'out'), replay: true });
-      say(r.status === want && (!inDetail || String(r.detail).includes(inDetail)), label, `${LABEL[r.status]}: ${r.detail}`);
+      const detailOk = !inDetail || (typeof inDetail === 'function' ? inDetail(String(r.detail)) : String(r.detail).includes(inDetail));
+      say(r.status === want && detailOk, label, `${LABEL[r.status]}: ${r.detail}`);
     }
     if (replay) return good;
     // Clip cases: the earlier clip, trace and gif stay until this run's mp4 is made.
