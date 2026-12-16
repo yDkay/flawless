@@ -1,8 +1,10 @@
 # The plugin's own checks (node tools/test.mjs), on macOS and Ubuntu with Node 20, the lowest Node the
 # plugin supports. It uses no secret: GitHub sets CI, so the leak checks, which need a private word list,
 # print as skipped, and so do the checks that need claude, which is not installed here.
-# The macOS job must pass. The Ubuntu job may fail without failing the run until it has passed once:
-# drop its continue-on-error then.
+# The macOS and Ubuntu jobs must pass.
+# The browser job adds the browser group (node tools/test.mjs --browser) on Ubuntu, with the Playwright pin
+# setup installs, in a QA home of its own outside the checkout. It may fail without failing the run until it
+# has passed once: drop its continue-on-error then.
 name: test
 
 on:
@@ -30,7 +32,6 @@ jobs:
   ubuntu:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,3 +40,27 @@ jobs:
         with:
           node-version: 20
       - run: node tools/test.mjs
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Not yet seen passing here: see the header.
+    continue-on-error: true
+    env:
+      QA_HOME: ${{ runner.temp }}/qa
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      # Setup's pinned install. The package.json is written by hand, since npm init refuses a folder named .runtime.
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p "$QA_HOME/.runtime"
+          cd "$QA_HOME/.runtime"
+          echo '{ "name": "qa-runtime", "private": true }' > package.json
+          npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1
+          node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - run: node tools/test.mjs --browser
