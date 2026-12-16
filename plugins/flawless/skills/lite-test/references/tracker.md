@@ -50,9 +50,13 @@ command.
   host of `git remote get-url <remote>` (a GitHub Enterprise server),
   with curl's 60 s and 20 MB caps, then once more through `gh` (which
   signs its own requests) on an HTTP error from one of those hosts. It
-  deletes a file that is not an image, so an error page is never read.
+  follows a redirect one hop at a time and checks each like a link
+  before anything is sent to it, so a redirect to another host is asked
+  about too (GitHub's own upload storage excepted), and `gh` is held to
+  the same hosts. It deletes a file that is not an image, so an error
+  page is never read.
   Each line it prints: `saved <file> ...` is read; `ask <host>: <link>`
-  (another host), `refused (...)` and `not read (...)` each get one line
+  (another host, or a redirect to one), `refused (...)` and `not read (...)` each get one line
   under Not covered, with the link or its host. On a `not read (HTTP
   error, a signed link ...)`, read the PR once more for a fresh link.
   Never read a token yourself or put one in a command. A bare
