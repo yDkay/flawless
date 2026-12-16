@@ -247,7 +247,7 @@ tickets/<TICKET>/repros/
     installed.json                             when, from which folder, and the plugin version
 ```
 
-It copies the three scripts from the folder it runs from, so a skill that installs the replay carries all three side by side in its `scripts/`. It refuses any folder but `<QA home>/<project>/tickets/<TICKET>` (by its real path, or by its plain path when the project or `tickets` folder links elsewhere), a ticket folder or a `repros/` that is a link, and a folder whose real path is in this checkout's repository (exit 64), and creates that folder and its `repros/` when they are missing. Run again, it replaces the copies with the skill's current ones. It prints `INSTALLED: <ticket folder>/repros/replay` and a `USE:` line, exit 0, or `RESULT: NOT RUN` (exit 3) when one of the three scripts is not beside it.
+It copies the three scripts from the folder it runs from, so a skill that installs the replay carries all three side by side in its `scripts/`. It refuses any folder but `<QA home>/<project>/tickets/<TICKET>` (by its real path, or by its plain path when the project or `tickets` folder links elsewhere), a ticket folder or a `repros/` that is a link, and a folder whose real path is in a checkout (exit 64), and creates that folder and its `repros/` when they are missing. Run again, it replaces the copies with the skill's current ones. It prints `INSTALLED: <ticket folder>/repros/replay` and a `USE:` line, exit 0, or `RESULT: NOT RUN` (exit 3) when one of the three scripts is not beside it.
 
 Run the command from inside the checkout under test:
 

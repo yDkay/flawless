@@ -1335,6 +1335,15 @@ export function ticketFolder(p) {
     return { why: `not a ticket folder: ${given}${dir && dir !== given ? ` (${dir})` : ''}. ${want}.` };
   }
   if (inRepository(dir)) return { why: `not a ticket folder: ${given} leads into this checkout's repository (${dir}). ${want}, outside it.` };
+  // Nor into any other git work tree, wherever tidy runs from, unless that work tree is the QA home or
+  // holds it (a QA home kept in git).
+  let near = dir;
+  while (!existsSync(near) && path.dirname(near) !== near) near = path.dirname(near);
+  const top = gitPlain(['rev-parse', '--show-toplevel'], near);
+  const home = realPlace(QA_HOME);
+  if (top && home && !(home === diskPath(top) || home.startsWith(diskPath(top) + path.sep))) {
+    return { why: `not a ticket folder: ${given} leads into the git work tree ${diskPath(top)} (${dir}). ${want}, outside any checkout.` };
+  }
   return { dir };
 }
 
@@ -1664,6 +1673,14 @@ function tidySelftest(tmp, base, self) {
   symlinkSync(co, path.join(qaHome, 'p4'));
   r = tidy([path.join(qaHome, 'p4', 'tickets', 'G-2')]);
   check('a project folder that links into the checkout is refused', r.code === 64 && r.out.includes("leads into this checkout's repository") && clean(), `exit ${r.code}, clean ${clean()}: ${r.out.trim()}`);
+  r = tidy([path.join(qaHome, 'p4', 'tickets', 'G-2'), '--dry-run'], tmp);
+  check('and so it is when tidy runs from outside that checkout', r.code === 64 && r.out.includes('leads into the git work tree') && !r.out.includes('would move') && clean(), `exit ${r.code}: ${r.out.trim()}`);
+  const gitHome = path.join(tmp, 'tidy-git-qa');
+  mkdirSync(path.join(gitHome, 'p', 'tickets', 'T-1'), { recursive: true });
+  put(path.join(gitHome, 'p', 'tickets', 'T-1', 'report-a.md'), 'a\n');
+  spawnSync('git', ['init', '-q'], { cwd: gitHome, env: base });
+  const rg = spawnSync(process.execPath, [self, 'tidy', path.join(gitHome, 'p', 'tickets', 'T-1')], { cwd: tmp, env: { ...base, QA_HOME: gitHome }, encoding: 'utf8' });
+  check('a QA home kept in git is still tidied', rg.status === 0 && existsSync(path.join(gitHome, 'p', 'tickets', 'T-1', 'reports', 'report-a.md')), `exit ${rg.status}: ${rg.stdout}${rg.stderr}`);
 
   // A move that fails (repros/ cannot be written): the moves that were made still get their paths
   // rewritten, and groups.json is renamed where it stayed, with no second copy.
