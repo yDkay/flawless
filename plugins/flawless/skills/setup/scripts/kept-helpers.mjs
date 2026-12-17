@@ -831,6 +831,8 @@ export const normRoute = (r) => (`/${String(r).trim()}`.replace(/\/{2,}/g, '/').
 export function routeOk(p, skip = SKIP_SEG, ids = true) {
   if (typeof p !== 'string' || !p.startsWith('/') || p.startsWith('//') || p.length > 120) return false;
   if (/[?#:[\]{}*<>()$\s'"`\\,;=+!@%&|^~]/.test(p)) return false;
+  // No control or format character (a zero-width space, a bidi override): a decoded link can hold one.
+  if (/\p{C}/u.test(p)) return false;
   const segs = p.split('/').filter(Boolean);
   if (segs.length > 4) return false;
   return !segs.some((s) => /\.[a-z0-9]{1,5}$/i.test(s) || skip.test(s) || (ids && (/^\d+$/.test(s)
@@ -1020,7 +1022,8 @@ async function warmupVisit(page, C, routeOk, look) {
   // sent a user on to can be that user's own (/u/<their name>) or a record (/records/231231). Its path
   // stays, so a redirect shows as one (the map then does not count the ready page as reached), and
   // configured marks the route as the config's own.
-  const asked = norm(String(C.ready.path || '/').split(/[?#]/)[0]);
+  // Decoded like the page's path (warmupLook), so a ready path written encoded (/caf%C3%A9) still matches.
+  const asked = norm((() => { const r = String(C.ready.path || '/').split(/[?#]/)[0]; try { return decodeURI(r); } catch (e) { return r; } })());
   out.visits.push({ ...first, route: asked, from: 'ready', configured: true, status });
   // Where the redirect landed is a route like any other: opened when a source gives it, mapped when one vouches.
   const seen = new Set([asked]);
@@ -1340,6 +1343,9 @@ const INTRO = /^Mapped by setup's warm-up\b/;
 // A line in the shape the warm-up writes (its route, its roles, `Nav: ...`, `Ready: ...`).
 const MAP_LINE = /^- `\/[^`]*`[^:]*: .*\bNav: .*\. Ready: .*\.$/;
 
+// A route as the map compares it: decoded (an older version wrote /u/jos%C3%A9, this one /u/josé).
+const decodedRoute = (r) => { try { return normRoute(decodeURI(r)); } catch { return normRoute(r); } };
+
 // An old warm-up line checked again: null when it must go, else the line, with a part that names a page
 // the map leaves out made neutral. It goes only for what an older version could leak: test data in it (a
 // link's host aside), a route of its own shaped like an id in the one form an older version wrote it (the
@@ -1350,11 +1356,11 @@ const MAP_LINE = /^- `\/[^`]*`[^:]*: .*\bNav: .*\. Ready: .*\.$/;
 function recheckMapLine(l, { vouched = new Set(), refused = new Set(), redirected = new Set() } = {}) {
   if (!MAP_LINE.test(l)) return l;
   if (dataIn(l.replace(/\bhttps?:\/\//gi, ''))) return null;
-  const own = normRoute(/^- `([^`]+)`/.exec(l)[1]);
+  const own = decodedRoute(/^- `([^`]+)`/.exec(l)[1]);
   // An id-shaped route of its own is a leak only in the form an older version gave it, the ready page's
   // landing ("Start page after sign-in for"): a year, a wizard step or a person's --route /teams/42 stays.
   if (!vouched.has(own) && ((idShaped(own) && /\. Start page after sign-in for /.test(l)) || redirected.has(own))) return null;
-  const out = (r) => { const n = normRoute(r); return !vouched.has(n) && (idShaped(n) || refused.has(n) || redirected.has(n)); };
+  const out = (r) => { const n = decodedRoute(r); return !vouched.has(n) && (idShaped(n) || refused.has(n) || redirected.has(n)); };
   return l
     .replace(/ Nav: (.*?) on `(\/[^`]*)`((?: \(for [^)]*\))?)\. Ready: /, (m, nav, on, forWho) => (out(on) ? ' Nav: no link found; open it by its route. Ready: ' : m))
     .replace(/is sent to (\/[^\s);]*)/g, (m, r) => (out(r) ? 'is sent to another page' : m));
@@ -2029,8 +2035,8 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     // R09: the visit script on a stand-in page whose ready page redirects. The ready visit keeps the configured
     // route, so neither a record nor a user's own page the app sent the user on to becomes a screen, and a
     // nav hint never names a page the map leaves out.
-    const visitOn = async (site, given = []) => {
-      const cfg = { mark: MARK, base: 'http://localhost:3000', ready: { path: '/', waitFor: null, goneText: null, timeoutMs: 5000 }, given, scan: [], follow: true, max: MAX_VISITS, budget: 60000, markers: [], attrs: [] };
+    const visitOn = async (site, given = [], readyPath = '/') => {
+      const cfg = { mark: MARK, base: 'http://localhost:3000', ready: { path: readyPath, waitFor: null, goneText: null, timeoutMs: 5000 }, given, scan: [], follow: true, max: MAX_VISITS, budget: 60000, markers: [], attrs: [] };
       let url = `${cfg.base}/`;
       const at = (u) => u.replace(cfg.base, '') || '/';
       const page = {
@@ -2127,6 +2133,15 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     const doc = { title: '', body: { querySelectorAll: () => [] }, querySelector: () => null, querySelectorAll: (q) => (q === 'a[href]' ? [anchor] : []) };
     const looked = vm.runInNewContext(`(${warmupLook.toString()})(cfg)`, { document: doc, location: { pathname: '/caf%C3%A9', href: 'http://localhost/caf%C3%A9', origin: 'http://localhost' }, URL, cfg: { attrs: [], markers: [] } });
     expect('look: the page path and its links are decoded', [looked.path, looked.links.map((x) => x.path)], ['/café', ['/naïve']]);
+    // R3-1: a decoded route with a zero-width space or a bidi override is refused.
+    expect('routes: a control or format character is refused', ['/x\u200b', '/x\u202etxt', '/x\u2066y', '/\ufeffx', '/x\u0007'].map((r) => routeOk(r)), [false, false, false, false, false]);
+    // R3-2: a ready path written encoded, as smoke's note gives it, is still the start page.
+    const encReady = await visitOn({ '/caf%C3%A9': { status: 200, final: '/café', look: { tables: 1 } }, '/café': { status: 200, look: { tables: 1 } } }, [], '/caf%C3%A9');
+    expect('map: a ready path written encoded is the start page under its decoded route', screensMap([{ id: 'a', role: 'member', visits: encReady }]).map((e) => e.line), ['- `/café`: member. Start page after sign-in for member. Nav: no link found; open it by its route. Ready: a table.']);
+    // R3-3: an old leaked start-page line written encoded goes when this run's ready page lands on it decoded.
+    const toJose = await visitOn({ '/': { status: 200, final: '/u/josé' }, '/u/josé': { status: 200, look: { forms: 1 } } });
+    const joseOld = ['## Screens', '- `/u/jos%C3%A9`: member. Start page after sign-in for member. Nav: no link found; open it by its route. Ready: a form.', '- `/home`: member. Nav: a link in the nav on `/u/jos%C3%A9`. Ready: a table.', ''].join('\n');
+    expect('map: an old line for an encoded slug the ready page lands on goes, and a hint on it is made neutral', mergeScreens(joseOld, 'x', [], screensRoutes([{ id: 'a', role: 'member', visits: toJose }])).split('\n').filter((l) => l.startsWith('- ')), ['- `/home`: member. Nav: no link found; open it by its route. Ready: a table.']);
     expect('map: a merge counts the old lines it dropped and those it changed', [gone.length, changed.length], [3, 2]);
     expect('map: with no visits to go by, a merge still drops an old line with an id', mergeScreens(leaked, 'x', []).includes('/records/231231'), false);
     expect('map: a new notes file gets the heading alone', mergeScreens('', 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/` Home.' }]), "## Screens\nMapped by setup's warm-up on a day.\n- `/` Home.\n");
