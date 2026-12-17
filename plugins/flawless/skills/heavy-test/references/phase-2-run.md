@@ -958,8 +958,10 @@ mapped by its code (below); a second stop on the same items makes them
   returned, the row's fix. A row whose step is the driver's is applied
   in the re-dispatch; any other row (the user's, or a symptom an
   `app.repairs` entry matches) goes back to the orchestrator as
-  `STATUS: stack` with the row, and the orchestrator applies the repair
-  in place or asks the user, then sends you again. Then one re-dispatch
+  `STATUS: stack` with the row (unless your `RESUME` says no pause for
+  it: then those items are ⬜ with the row, `lead-brief.md`, When you
+  stop), and the orchestrator applies the repair in place or asks the
+  user, then sends you again. Then one re-dispatch
   of those items; still failing, ⬜ with the symptom.
 - Any other `ERROR <what>`: one re-dispatch of the missing items, then ⬜
   with that reason.

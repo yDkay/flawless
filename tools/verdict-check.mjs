@@ -9,7 +9,8 @@
 // 1. The texts that decide a verdict (PLACES): comment-formats.md 2.2, heavy-test's audit step 7 up to the
 //    rulings, its step 0 paragraph on items left `not re-checked`, its step 3 texts that classify an item
 //    (from "Two reproductions from reset" through On return, and the bullets that weigh each ❌, ⬜ and thin
-//    ✅), the run brief's `REPEAT ON FAIL` bullet, lite-test's step 5 re-run lines, and lite-test's verdict
+//    ✅, and step 6's text on a disputed ✅), the run brief's `REPEAT ON FAIL` bullet, lite-test's step 5
+//    re-run lines, and lite-test's verdict
 //    bullet in output.md 1. Each is split into blocks (a bullet, a table row, a paragraph), and every block must match
 //    the copy in tools/verdict-texts.json: a changed, added or removed block fails. After a change made on
 //    purpose, run --write and read the diff of that file before committing it.
@@ -197,6 +198,8 @@ const EVENT_SCENARIOS = [
   { name: 'heavy: a stated thin ✅, its re-run errored', items: [{ stated: true, run: 'thin', rerun: 'not-run' }], row: 4 },
   { name: 'heavy: a stated disputed ✅, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'disputed', rerun: 'reproduced', second: 'not-run' }], row: 2 },
   { name: 'heavy: a stated disputed ✅, its re-run met a refused ready page', items: [{ stated: true, run: 'disputed', rerun: 'stack-down' }], row: 4 },
+  { name: 'heavy: two stated ✅ and an added ⬜ the audit failed once, its second run errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: false, run: 'blocked', rerun: 'reproduced', second: 'not-run' }], row: 4 },
+  { name: 'heavy: two stated ✅ and a stated disputed ✅ the audit failed once, its second run errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'disputed', rerun: 'reproduced', second: 'not-run' }], row: 4 },
   { name: 'heavy: three stated, a ✅ and two ❌ whose re-runs errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 3 },
   { name: 'heavy: two stated ✅ and a ❌ whose re-run errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 4 },
   { name: 'heavy: two stated ✅, a ❌ confirmed Minor', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'reproduced' }], defects: ['minor'], row: 4 },
@@ -223,6 +226,7 @@ const CLASSIFY_PLACES = [
   { name: 'run brief, repeat on fail', file: RUN_BRIEF, start: '- **`REPEAT ON FAIL`.**', end: '\n- **A ⬜:**' },
   { name: 'lite step 5, re-run passed', file: LITE_SKILL, start: '- Re-run ✅:', end: '\n- `pre-existing`:' },
   { name: 'lite step 5, re-run blocked', file: LITE_SKILL, start: '- Re-run ⬜:', end: '\n\n**Notes on the base.**' },
+  { name: 'heavy step 6, a disputed pass', file: HEAVY, start: 'A code-only doubt never flips', end: '\n\n**Widen on a wrong pass.**' },
 ];
 PLACES.push(...CLASSIFY_PLACES);
 
@@ -347,7 +351,7 @@ for (const s of EVENT_SCENARIOS) {
   // "flaky" said as a refusal ("never flaky", "not flaky", "rather than flaky", "instead of flaky") is not
   // the item made flaky. A trigger clause is read with the clause or sentence after it, so a rule split in
   // two ("... was never re-checked. It keeps its ❌ as `not re-checked`") reads as one.
-  const flakyWord = (c) => /\bflaky\b/.test(c.replace(/`flaky[^`]*`/g, '').replace(/\b(?:never|not|rather than|instead of|nor)\s+(?:be\s+|as\s+)?flaky\b/g, ''));
+  const flakyWord = (c) => /\bflaky\b/.test(c.replace(/`flaky[^`]*`/g, '').replace(/\b(?:never|not|rather than|instead of|nor)\s+(?:(?:be|been|is|counted|treated|marked|read|labelled|called|made|as|a)\s+){0,3}flaky\b/g, ''));
   const mustSay = (where, t, trigger, what) => {
     const cs = clauses(t);
     const at = cs.map((c, i) => (trigger.test(c) ? i : -1)).filter((i) => i >= 0);
@@ -370,6 +374,14 @@ for (const s of EVENT_SCENARIOS) {
   mustSay(`${HEAVY} step 3, Every ❌`, everyFail, /re-run never ran|re-check never ran|re-run could not run/, 'a run ❌ whose re-run never ran');
   mustSay(`${HEAVY} step 3, Every ⬜`, everyBlocked, /second run that could not run|second run could not run/, 'a ⬜ the audit failed once with a second run that could not run');
   mustSay(`${HEAVY} step 3, Every thin ✅`, everyThin, /re-run never ran|re-run could not run/, 'a thin ✅ whose re-run never ran');
+  // A disputed ✅ or a ⬜ that the audit failed once, with a second run that could not run, takes the audit's
+  // ❌ with `not re-checked`: step 7 counts it by that mark, so the mark must be the ❌, never a ✅ left as run.
+  const dispute = place(CLASSIFY_PLACES[5], text[HEAVY]);
+  if (!dispute) problems.push(`${HEAVY} step 6: the text on a disputed ✅ is gone`);
+  mustSay(`${HEAVY} step 6, a disputed ✅`, dispute, /second run (?:that )?could not run/, 'a disputed ✅ the audit failed once with a second run that could not run');
+  for (const c of clauses(dispute)) if (/second run (?:that )?could not run/.test(c) && !/the audit's ❌/.test(c)) problems.push(`${HEAVY} step 6: a disputed ✅ whose second run could not run does not take the audit's ❌, so step 7 would count it as passed: "${c}"`);
+  if (becomes && !/for an item the run did not fail, takes the audit's ❌ as its mark/.test(flat(becomes))) problems.push(`${HEAVY} step 3: the table no longer gives an item the run did not fail the audit's ❌ as its mark`);
+  if (!rows.some((r) => (r[1] || '').startsWith('`not re-checked') && /disputed ✅/.test(r[0] || ''))) problems.push(`${HEAVY} step 3: no \`not re-checked\` row names a disputed ✅ whose second run could not run`);
   for (const [where, t] of [[`${HEAVY} step 3, Two reproductions`, becomes], [`${RUN_BRIEF} REPEAT ON FAIL`, place(CLASSIFY_PLACES[2], text[RUN_BRIEF])]]) {
     if (t && !/`- Second run: not run \(<the error>\)`/.test(flat(t))) problems.push(`${where}: no longer gives \`- Second run: not run (<the error>)\` for a second run that could not run`);
     if (t && !/\(once, second run not run\)/.test(flat(t))) problems.push(`${where}: no longer gives the \`(once, second run not run)\` clause`);
@@ -378,6 +390,7 @@ for (const s of EVENT_SCENARIOS) {
   const bullet = (term) => (step7.match(new RegExp(`- \\*\\*${term}\\.\\*\\*(.*?)(?= - \\*\\*|$)`)) || [])[1] || '';
   const untestedB = bullet('Untested');
   const passedB = bullet('Passed');
+  if (!/disputed ✅ that the audit failed once/.test(untestedB)) problems.push(`${HEAVY} step 7: Untested no longer names the disputed ✅ that took the audit's ❌`);
   if (!/❌ that keeps `not re-checked` \(step 0[^)]*step 3/.test(untestedB)) problems.push(`${HEAVY} step 7: Untested no longer names a ❌ that keeps \`not re-checked\` by step 0 and step 3`);
   if (!/`flaky`/.test(passedB)) problems.push(`${HEAVY} step 7: Passed no longer names a \`flaky\` item`);
   for (const sentence of passedB.split(/(?<=\.) /)) if (/❌[^.]*not re-checked/.test(sentence) && !/never/.test(sentence)) problems.push(`${HEAVY} step 7: Passed counts a ❌ that keeps \`not re-checked\`: "${sentence}"`);

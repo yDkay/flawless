@@ -41,7 +41,7 @@ const GATE = `${PLUGIN}/skills/heavy-test/references/question-gate.md`;
 // pause, a HOLD, Everything else or a stack return not refused by no, not, never or without (within the
 // three words before it) fails every rule that carries this probe.
 const REMAINING = /every remaining (?:item|case)s?(?: of the (?:step|run))? (?:needs?|waits? on|depends? on|is for) (?:that|this|the|one) user|(?:its|that user's|the user's) (?:items|cases) (?:are|make up) (?:most|all|every one) of the (?:step|run|remaining)/i;
-const LOOP_WORD = /`?(?:STATUS: )?stack`?(?! (?:watch|check|is up|repair))|Everything else|\bpause\b|\bHOLD\b/g;
+const LOOP_WORD = /`?(?:STATUS: )?stack`?(?! (?:watch|check|is up|itself|works|repair))|Everything else|\bpause\b|\bHOLD\b/g;
 function EVERY_REMAINING(part) {
   for (const sentence of part.split(/(?<=\.) (?=[A-Z(`])/)) {
     if (!REMAINING.test(sentence)) continue;
@@ -88,7 +88,17 @@ const RULES = [
     name: 'heavy SKILL.md: a `stack` return for the same reason gets a third and last lead that finishes the step',
     file: HEAVY, start: '- `stack`: run the ground check', end: '- `incomplete`, a return',
     must: ['a second time for the same reason', 'is sent a third and last time', 'mark the items still waiting on it ⬜ with that reason', 'That lead writes its output as any lead does', 'Only a `stack` return for that same reason while the ground check is still green, or `incomplete`, from that last lead ends the step', 'A `stack` return for another reason, or one whose ground check now fails, goes as `stack` does'],
-    not: ['is not sent a third time', "as `incomplete`'s last try says (flip it DONE"],
+    not: ['is not sent a third time', "as `incomplete`'s last try says (flip it DONE", /any (?:other )?return (?:but `done` )?(?:of|from) that (?:last|third) lead (?:also )?ends the step/i],
+  },
+  {
+    name: "heavy phase 2: a Known failures row the RESUME says no pause for is ⬜, not `stack` again",
+    file: P2, start: '- `ERROR <symptom> (Known failures', end: '- Any other `ERROR <what>`',
+    must: ['unless your `RESUME` says no pause for it: then those items are ⬜ with the row'],
+  },
+  {
+    name: "heavy audit: a Known failures row the RESUME says no pause for keeps the items `not re-checked`",
+    file: P3, start: 'An `ERROR <symptom> (Known failures', end: "An `ERROR`, or a ⬜, whose reason is a user's ready page failing",
+    must: ['unless your `RESUME` says no pause for it: then its items keep their marks with `not re-checked: <the row>`'],
   },
   {
     name: 'heavy: the `: account` form is carried to every later lead',

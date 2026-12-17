@@ -482,7 +482,8 @@ return clause ends `(twice)`, `(once of two)` or `(once, second run not
 run)`. "Once of two" always means two runs.
 
 What a failure that did not show twice becomes, by kind (each keeps its
-❌ and enters no write-up). `flaky` means a run of the item failed and
+❌, or, for an item the run did not fail, takes the audit's ❌ as its
+mark, and enters no write-up). `flaky` means a run of the item failed and
 another run of it passed, both seen; a failure whose re-check never ran
 is `not re-checked`, never flaky:
 
@@ -530,7 +531,9 @@ no repair); `BRANCH CHANGED` to `HOLD (branch changed)`, `CLI MISSING` to
 gives. An `ERROR <symptom> (Known failures: <the row's symptom words>)`
 gets that row's fix once every subagent in flight has returned (a
 driver row of `references/local-qa.md` in the re-dispatch; a row of
-`<notes>` through the orchestrator, as a stack repair), then one
+`<notes>` through the orchestrator, as a stack repair, unless your
+`RESUME` says no pause for it: then its items keep their marks with
+`not re-checked: <the row>`, `lead-brief.md`, When you stop), then one
 re-dispatch; still failing, its items are ⬜ with the symptom. An
 `ERROR`, or a ⬜, whose reason is a user's ready page failing while
 `<loader> health` passes, with no Known failures row: run `<loader>
@@ -1130,8 +1133,9 @@ write-up. A disputed ✅ whose re-run cannot run (it ended ⬜, or in an
 error after its retries, a refused ready page included) keeps its ✅
 with `not re-checked: <the reason>`, a pass not confirmed, and its
 dispute becomes a question. A disputed ✅ that the audit failed once and
-whose second run could not run takes step 3's table row for it:
-`not re-checked`, untested. A ✅ that
+whose second run could not run takes step 3's table row for it: it
+takes the audit's ❌ as its mark with `not re-checked`, a failure seen
+and not confirmed, untested and never passed. A ✅ that
 flips to ❌ here (twice) is a new fail: steps 4, 5, and 5b, its `-pass`
 files in place of step 3's.
 
@@ -1212,11 +1216,14 @@ what that table's terms are in a full run:
   are not items.
 - **Untested.** An item that ends ⬜, and a ❌ that keeps
   `not re-checked` (step 0, for a stack that is down; step 3, for a
-  re-check that never ran). A ✅ that keeps `not re-checked`, and a
-  `flaky` item, count as tested.
+  re-check that never ran, a ⬜ or a disputed ✅ that the audit failed
+  once and whose second run could not run included, which take the
+  audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
+  count as tested.
 - **Passed.** An item that ends ✅, with `not re-checked` or without,
   and a `flaky` item (one a run saw pass). A ❌ that keeps
-  `not re-checked` never counts as passed.
+  `not re-checked` never counts as passed, a disputed ✅ that took the
+  audit's ❌ included.
 - **Stated.** An item whose `Source:` is the ticket, the PR, or a
   commit or doc, or that carries a plan tag.
 - **A defect.** A confirmed claim sheet, at the sheet's severity, never
