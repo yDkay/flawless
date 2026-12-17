@@ -691,7 +691,9 @@ file. It decides:
    `introduced` when the spacing changes what the line does (a value, a
    selector, a pattern), `exposed` or `pre-existing` when it is only
    formatting; `needs judgment (no line diff)`: the cause's file changed
-   but git shows no line of it (it reads it as binary), so compare
+   but no line of it can be placed (git reads it as binary or shows no
+   hunk, the diff has no entry for it, or the diff's sections did not
+   match its files), so compare
    `git show <base sha>:<file>` with the file at `<sha>` around the
    cause; `needs judgment (base uncertain)`, first among the reasons
    whenever the helper ran with `--base-uncertain`: `<base sha>` may be

@@ -47,7 +47,7 @@
 // the cause: a removed guard leaves the next line unchanged. A cause in a file the branch deleted:
 // its line number is then the base's. No line diff: the file changed but git shows it as binary or with
 // no hunk, or the diff has no entry for it (a file in no diff is unchanged only when its blob is the
-// base's, or its text differs only by line endings), or the diff's files and sections did not pair up,
+// base's, or its text differs only by line endings), or a section of the diff matches none of its files,
 // so no line can be placed: the reader compares the two versions. Base uncertain (with
 // --base-uncertain): the RESULT is "needs judgment (base uncertain)", with any other reason after it,
 // whatever the lines say, unless it is error; each cause's own line still says what git shows against
@@ -59,8 +59,10 @@
 // at head; 2 on a usage or git error. Read-only: it runs git diff, cat-file, rev-parse, ls-files and
 // hash-object (without -w, on a working tree file), never a checkout. The diff is pinned, so a user's git
 // config or environment cannot change what it reads: file names from the same call's NUL-delimited raw
-// part (--raw -z), never from a section's header (which must still match them), a/ and b/ prefixes, no hunk context and no inter-hunk context, the myers algorithm (git's
-// default) with the indent heuristic, git's default rename limit, no textconv, no external diff, and GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF and
+// part (--raw -z), never from a section's header (each section is paired with the file whose header it
+// is; a file with no section, as git before 2.51.1 lists a whitespace-only one under -w, is read as left
+// out of the diff), a/ and b/ prefixes, submodules as one short section, no diff.orderFile, no hunk context and no inter-hunk
+// context, the myers algorithm (git's default) with the indent heuristic, git's default rename limit, no textconv, no external diff, and GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF and
 // the pathspec variables dropped from its environment. Each hunk is read line by line, so only its '+'
 // lines count as added. A cause's file git shows as binary (a NUL byte, a -diff attribute, a binary diff
 // driver) is read again as text, so it is never "unchanged" for want of a line diff; other changed ones
@@ -68,7 +70,7 @@
 // note on stderr counts the ones left out. When one an attribute or a driver made binary is left out, an
 // introduced result becomes "needs judgment (moved-code test incomplete: <n> files left out)".
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, statSync, chmodSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, statSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,10 +135,10 @@ export const headerPath = (p) => (UNSAFE.test(p)
 // its header: a '+' line is an added head line, a '-' line a removed base line, and a context line (' ', or
 // an empty line under diff.suppressBlankEmpty) is neither, with its base line kept, so no context setting
 // can make an untouched line read as added.
-// With `names` (splitRaw), each `diff --git` section takes its paths from the next entry, never from its
-// header, so no file name (a quote, a backslash, a tab, " b/") can be misread. The header must still be the
-// one git prints for those paths, and every entry must have its section: otherwise the sections and the
-// entries did not pair up, and the map is marked unreadable. Without names (a unit test), the header and
+// With `names` (splitRaw), each `diff --git` section takes its paths from its entry, never from its header,
+// so no file name (a quote, a backslash, a tab, " b/") can be misread: the entry is the next one whose paths
+// git would print as that header. An entry with no section is left out, as a file the diff does not show;
+// a section that matches no entry marks the map unreadable. Without names (a unit test), the header and
 // the rename lines are read instead.
 export function parseDiff(text, names = null) {
   const files = new Map();
@@ -172,10 +174,17 @@ export function parseDiff(text, names = null) {
     if (line.startsWith('diff --git ')) {
       let m = line.match(/^diff --git a\/(.*) b\/(.*)$/);
       if (names) {
-        // An unmerged path may print "* Unmerged path <path>" and no section.
-        while (names[ni] && names[ni].status === 'U' && headerOf(names[ni]) !== line) ni++;
-        const n = names[ni++];
-        if (!n || headerOf(n) !== line) files.unreadable = true;
+        // A section is its record's when its header is the one git prints for that record's paths. The
+        // records before it have no section: an unmerged path, or a change the diff's options hide (git
+        // before 2.51.1 still lists a whitespace-only or line-ending-only file under -w or
+        // --ignore-cr-at-eol), read as if the diff left it out. A type change (a file to a link, a
+        // submodule to a file) prints two sections for its one record: the second, the head side, wins.
+        let k = ni;
+        while (k < names.length && headerOf(names[k]) !== line) k++;
+        let n = null;
+        if (k < names.length) { n = names[k]; ni = k + 1; }
+        else if (ni > 0 && names[ni - 1].status === 'T' && headerOf(names[ni - 1]) === line) n = names[ni - 1];
+        else files.unreadable = true;
         m = n ? [null, n.basePath, n.headPath] : null;
       }
       cur = { headPath: m ? m[2] : null, basePath: m ? m[1] : null, isNew: false, deleted: false, binary: false, blobs: null, hunks: [] };
@@ -212,7 +221,6 @@ export function parseDiff(text, names = null) {
       oldLeft = hunk.b; newLeft = hunk.d;
     }
   }
-  if (names && names.slice(ni).some((n) => n.status !== 'U')) files.unreadable = true;
   return files;
 }
 
@@ -291,20 +299,89 @@ const INDENT_MEANING = /\.(md|mdx|markdown|rst)$/i;
 const TRAIL_FORMAT = /\.(jsx|tsx|py|pyi|css|scss|less)$/i;
 // Multi-line strings that keep their indentation: backtick templates and raw strings, and triple quotes.
 const BACKTICK_STRINGS = /\.(m?js|cjs|jsx|ts|mts|cts|tsx|vue|svelte|go)$/i;
-const TRIPLE_STRINGS = /\.(java|kts?|scala|swift|dart|groovy|cs)$/i;
+const TRIPLE_STRINGS = /\.(java|kts?|scala|swift|dart|groovy|cs|exs?)$/i;
 // Where ''' opens a multi-line string too.
-const SINGLE_TRIPLE = /\.(dart|groovy)$/i;
-// Multi-line strings the fence count does not read: a heredoc or nowdoc (PHP, Ruby, shell, Perl), a C++ raw
-// string, a C# verbatim string, and a Rust or PHP quoted string that runs past its line (a line whose last
-// quote opens a string). In a file that holds one, a whitespace-only change needs judgment, whatever the line.
+const SINGLE_TRIPLE = /\.(dart|groovy|exs?)$/i;
+// Whether a string literal of the text runs past its line, read by a small lexer of the language's comments
+// and strings, so an apostrophe in a comment or a quote inside another string opens nothing. `o` says what
+// the language has: line comment starts (`line`), `#` comments at a word start (`hashWord`), /* */
+// comments (`block`), its quote characters (`quotes`), single quotes with no escapes (`rawSingle`, shell),
+// char literals and lifetimes to step over (`char`), Rust raw strings r#"…"# (`rustRaw`), C# verbatim
+// strings @"…" (`verbatim`), and C# raw """ strings, which the fence count reads (`tripleSkip`). A
+// backslash before a newline inside a string counts as running past the line.
+export function stringSpansLines(text, o) {
+  const t = text || '';
+  const n = t.length;
+  for (let i = 0; i < n;) {
+    const c = t[i];
+    if (o.block && c === '/' && t[i + 1] === '*') { const e = t.indexOf('*/', i + 2); if (e < 0) return false; i = e + 2; continue; }
+    if ((o.line || []).some((m) => t.startsWith(m, i)) || (o.hashWord && c === '#' && (i === 0 || /\s/.test(t[i - 1])))) {
+      const e = t.indexOf('\n', i); if (e < 0) return false; i = e + 1; continue;
+    }
+    if (o.tripleSkip && t.startsWith('"""', i)) { const e = t.indexOf('"""', i + 3); i = e < 0 ? n : e + 3; continue; }
+    if (o.rustRaw && /[rb]/.test(c) && (i === 0 || !/\w/.test(t[i - 1]))) {
+      const m = /^b?r(#*)"/.exec(t.slice(i, i + 260));
+      if (m) {
+        const close = `"${m[1]}`;
+        const from = i + m[0].length, e = t.indexOf(close, from);
+        if (t.slice(from, e < 0 ? n : e).includes('\n')) return true;
+        i = e < 0 ? n : e + close.length; continue;
+      }
+    }
+    if (o.verbatim && (t.startsWith('@"', i) || t.startsWith('$@"', i) || t.startsWith('@$"', i))) {
+      let j = t.indexOf('"', i) + 1;
+      while (j < n) {
+        if (t[j] === '"' && t[j + 1] === '"') { j += 2; continue; }
+        if (t[j] === '"') break;
+        if (t[j] === '\n') return true;
+        j++;
+      }
+      i = j + 1; continue;
+    }
+    if (o.char && c === "'") {
+      if (t[i + 1] === '\\') { const e = t.indexOf("'", i + 2); if (e > 0 && e - i <= 12 && !t.slice(i, e).includes('\n')) { i = e + 1; continue; } }
+      else if (t[i + 2] === "'" && t[i + 1] !== '\n') { i += 3; continue; }
+      i++; continue; // a lifetime, or a quote this reading cannot place
+    }
+    if ((o.quotes || '').includes(c)) {
+      const raw = o.rawSingle && c === "'";
+      let j = i + 1;
+      for (; j < n; j++) {
+        if (!raw && t[j] === '\\') { if (t[j + 1] === '\n') return true; j++; continue; }
+        if (t[j] === c) break;
+        if (t[j] === '\n') return true;
+      }
+      i = j + 1; continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+// Multi-line strings the fence count does not read, by file type: a heredoc or nowdoc (PHP, Ruby, shell,
+// Perl, a Dockerfile), a C++ raw string or a Lua long string that runs past its line, and a quoted string
+// that runs past its line (stringSpansLines). In a file that holds one, on either side, a whitespace-only
+// change needs judgment, whatever the line; a file of those types that holds none is read as any other.
+const SHELL_HEREDOC = /(?<!<)<<(?!<)-?\s*(['"]?)[A-Za-z_]\w*\1/; // never a here-string (<<<)
+const RUBY_HEREDOC = /<<[-~]?(['"`]?)[A-Za-z_]\w*\1/;
+// Whether a string an opener starts (a C++ raw string, a Lua long string) runs past its line: from the opener
+// to its close, or to the end when it has none.
+const opensPast = (t, opener, closeOf) => [...t.matchAll(opener)].some((m) => {
+  const e = t.indexOf(closeOf(m), m.index + m[0].length);
+  return t.slice(m.index, e < 0 ? t.length : e).includes('\n');
+});
 const UNREAD_STRING = [
-  [/\.php$/i, /<<<|^[^"\n]*"(?:\\.|[^"\\\n])*$|^[^'\n]*'(?:\\.|[^'\\\n])*$/m],
-  [/\.(rb|rake|gemspec|sh|bash|zsh|ksh|pl|pm)$|(^|\/)(Rakefile|Gemfile|Dockerfile)$/i, /<<[-~]?(['"]?)[A-Za-z_]\w*\1/],
-  [/\.(cc|cpp|cxx|hpp|hh|h)$/i, /\bR"[^(\s]*\(/],
-  [/\.cs$/i, /@"|\$@"|@\$"/],
-  [/\.rs$/i, /^[^"\n]*"(?:\\.|[^"\\\n])*$/m],
+  [/\.php$/i, (t) => /<<</.test(t) || stringSpansLines(t, { line: ['//', '#'], block: true, quotes: `'"` })],
+  [/\.(rb|rake|gemspec|ru)$|(^|\/)(Rakefile|Gemfile)$/i, (t) => RUBY_HEREDOC.test(t) || stringSpansLines(t, { line: ['#'], quotes: `'"` })],
+  [/\.(sh|bash|zsh|ksh)$/i, (t) => SHELL_HEREDOC.test(t) || stringSpansLines(t, { hashWord: true, quotes: `'"`, rawSingle: true })],
+  [/\.(pl|pm)$/i, (t) => SHELL_HEREDOC.test(t) || stringSpansLines(t, { hashWord: true, quotes: `'"` })],
+  [/(^|\/)Dockerfile$|\.dockerfile$/i, (t) => SHELL_HEREDOC.test(t)],
+  [/\.(cc|cpp|cxx|hpp|hh|h)$/i, (t) => opensPast(t, /\bR"([^(\s]*)\(/g, (m) => `)${m[1]}"`)],
+  [/\.lua$/i, (t) => opensPast(t, /\[(=*)\[/g, (m) => `]${m[1]}]`)],
+  [/\.cs$/i, (t) => stringSpansLines(t, { line: ['//'], block: true, quotes: '"', char: true, verbatim: true, tripleSkip: true })],
+  [/\.rs$/i, (t) => stringSpansLines(t, { line: ['//'], block: true, quotes: '"', char: true, rustRaw: true })],
 ];
-const unreadString = (f, text) => UNREAD_STRING.some(([ext, re]) => ext.test(f) && re.test(text || ''));
+const unreadString = (f, text) => text != null && UNREAD_STRING.some(([ext, test]) => ext.test(f) && test(text));
 // JSX in a .js file: text between tags is shown as written, so spacing in it is not formatting.
 const JS_FILE = /\.(m?js|cjs)$/i;
 const PY_STRINGS = /\.(py|pyi)$/i;
@@ -457,7 +534,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
   });
   const causeFiles = new Set(parsed.map((c) => c.f));
   const diffArgs = (ws, text) => ['diff', '--raw', '-z', '--no-abbrev', '-U0', '--inter-hunk-context=0', '-M', '-l1000', ws, '--no-color', '--no-ext-diff', '--no-textconv',
-    '--diff-algorithm=myers', '--indent-heuristic', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', ...(text ? ['--text'] : []),
+    '--diff-algorithm=myers', '--indent-heuristic', '--submodule=short', '-O/dev/null', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', ...(text ? ['--text'] : []),
     base, ...(worktree ? [] : [head]), '--'];
   // The size of one side of a binary entry: from the object store, else (a working tree file) from disk.
   const sizeOf = (sizes, id, file) => {
@@ -606,6 +683,13 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       continue;
     }
     const indentSyntax = INDENT_SYNTAX.test(f);
+    // What the whole file holds, read once and only for a whitespace-only change: a tag outside its quoted
+    // text (JSX in a .js file), and a multi-line string this helper does not read, on either side.
+    let strs = null;
+    const fileStrings = () => (strs ??= {
+      jsx: JS_FILE.test(f) && TAG.test(code(text)),
+      unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
+    });
     const added = [];
     const wsMeaning = [];
     let firstBase = null, wsOnly = false;
@@ -624,7 +708,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
           wsOnly = true;
           // A base line it cannot read is never taken as formatting.
           const why = was === null ? 'the base line could not be read'
-            : whitespaceMeaning(f, now, was, { ...stringOpen(f, lines, L), jsx: JS_FILE.test(f) && TAG.test(text), unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)) });
+            : whitespaceMeaning(f, now, was, { ...stringOpen(f, lines, L), ...fileStrings() });
           if (why) wsMeaning.push({ base: rW.baseLine, why });
         }
         if (firstBase === null) firstBase = rW.baseLine;
@@ -799,6 +883,23 @@ function selfTest() {
     w('lib/h.rb', ['SQL = <<-SQL', 'SELECT id', 'SQL', ''].join('\n'));
     w('src/s.rs', ['const S: &str = "first', 'second";', ''].join('\n'));
     w('src/q2.php', ['<?php', "$s = 'first", "second';", ''].join('\n'));
+    // Heredocs in a shell script: with a space after <<, with a tab-stripping and quoted delimiter; a here-string
+    // is no multi-line string.
+    w('gen.sh', ['cat << EOF > out.yaml', 'root:', '  child: 1', 'EOF', ''].join('\n'));
+    w('gen2.sh', ["cat <<-'EOF'", 'root:', '  child: 1', 'EOF', ''].join('\n'));
+    w('here.sh', ['if true; then', 'grep -q x <<< "a b"', 'fi', ''].join('\n'));
+    // Files of those types with no multi-line string: re-indenting a line is formatting.
+    w('src/User.php', ['<?php', '/** Show the user\'s profile. */', 'function show() {', 'return 1;', '}', ''].join('\n'));
+    w('src/Repo.cs', ['class Repo {', 'const string Q = @"SELECT 1";', '}', ''].join('\n'));
+    w('src/lib.rs', ["fn quote() -> char { '\"' }", 'fn one() -> u8 {', '1', '}', ''].join('\n'));
+    w('src/V.cs', ['class V {', 'const string Q = @"SELECT id', 'FROM t";', '}', ''].join('\n'));
+    w('src/raw.rs', ['const Q: &str = r#"SELECT id', 'FROM t"#;', ''].join('\n'));
+    w('src/long.lua', ['local q = [[SELECT id', 'FROM t]]', ''].join('\n'));
+    w('lib/doc.ex', ['@doc """', 'Says hi', '"""', ''].join('\n'));
+    // A .js file with markup in a string only: no JSX, so spacing between tokens is formatting.
+    w('src/mail.js', ["export const body = 'Hello<br/>there';", "export const steps = ['registered','changeLocation'];", ''].join('\n'));
+    // A submodule and a file that becomes a link.
+    w('cfg.json', ['{ "a": 1 }', ''].join('\n'));
     // A file a clean filter rewrites: the working tree's text is not the blob's, and the diff has no entry.
     g('config', 'filter.up.clean', 'tr a-z A-Z'); g('config', 'filter.up.smudge', 'cat');
     w('notes.up', ['first line', 'second line', ''].join('\n'));
@@ -814,7 +915,7 @@ function selfTest() {
     const lock = (v) => JSON.stringify({ name: 'app', lockfileVersion: 3, packages: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`node_modules/p${i}`, { version: i === 7 ? v : '1.0.0' }])) }, null, 2) + '\n';
     w('package-lock.json', lock('1.0.0'));
     w('data/x.dat', blob(9, 'old'));
-    g('add', '.'); g('commit', '-q', '-m', 'base');
+    g('add', '.'); g('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendor/sub`); g('commit', '-q', '-m', 'base');
     const base = g('rev-parse', 'HEAD').trim();
     g('checkout', '-q', '-b', 'feature');
     // a.js: line 3 rewritten, a comment inserted at the top, line 6 re-indented only, helperThatMoves moved to d.js.
@@ -883,6 +984,18 @@ function selfTest() {
     w('lib/h.rb', ['SQL = <<-SQL', '  SELECT id', 'SQL', ''].join('\n'));
     w('src/s.rs', ['const S: &str = "first', '  second";', ''].join('\n'));
     w('src/q2.php', ['<?php', "$s = 'first", "  second';", ''].join('\n'));
+    w('gen.sh', ['cat << EOF > out.yaml', 'root:', 'child: 1', 'EOF', ''].join('\n'));
+    w('gen2.sh', ["cat <<-'EOF'", 'root:', 'child: 1', 'EOF', ''].join('\n'));
+    w('here.sh', ['if true; then', '  grep -q x <<< "a b"', 'fi', ''].join('\n'));
+    w('src/User.php', ['<?php', '/** Show the user\'s profile. */', 'function show() {', '    return 1;', '}', ''].join('\n'));
+    w('src/Repo.cs', ['class Repo {', '    const string Q = @"SELECT 1";', '}', ''].join('\n'));
+    w('src/lib.rs', ["fn quote() -> char { '\"' }", 'fn one() -> u8 {', '    1', '}', ''].join('\n'));
+    w('src/V.cs', ['class V {', 'const string Q = @"SELECT id', '  FROM t";', '}', ''].join('\n'));
+    w('src/raw.rs', ['const Q: &str = r#"SELECT id', '  FROM t"#;', ''].join('\n'));
+    w('src/long.lua', ['local q = [[SELECT id', '  FROM t]]', ''].join('\n'));
+    w('lib/doc.ex', ['@doc """', '  Says hi', '"""', ''].join('\n'));
+    w('src/mail.js', ["export const body = 'Hello<br/>there';", "export const steps = ['registered', 'changeLocation'];", ''].join('\n'));
+    rmSync(path.join(dir, 'cfg.json')); symlinkSync('src/b.js', path.join(dir, 'cfg.json'));
     w('src/Hello.js', ['export const H = ({ name }) => (', '  <p>', '    Hello{name}', '  </p>', ');', ''].join('\n'));
     w('lib/q.dart', ["const sql = '''", '  SELECT id', "FROM t''';", ''].join('\n'));
     w('src/q.php', ['<?php', '$sql = <<<SQL', '  SELECT id', 'SQL;', ''].join('\n'));
@@ -891,7 +1004,7 @@ function selfTest() {
     w('package-lock.json', lock('1.0.1'));
     w('data/x.dat', blob(9, 'new'));
     for (let k = 0; k < 3; k++) w(`assets/n${k}.bin`, blob(k, 'added'));
-    g('add', '.'); g('commit', '-q', '-m', 'feature');
+    g('add', '.'); g('update-index', '--add', '--cacheinfo', `160000,${'2'.repeat(40)},vendor/sub`); g('commit', '-q', '-m', 'feature');
     const head = g('rev-parse', 'HEAD').trim();
     // A user's git config must not change what the helper reads.
     g('config', 'diff.noprefix', 'true');
@@ -1005,6 +1118,18 @@ function selfTest() {
     expect('indentation inside a Rust string that runs past its line needs judgment', one('src/s.rs:2').result, wsJudge);
     expect('indentation inside a PHP single-quoted string that runs past its line needs judgment', one('src/q2.php:3').result, wsJudge);
     expect('a file a clean filter rewrites, unchanged, is unchanged', one('notes.up:1').result, 'unchanged since base');
+    expect('de-indent inside a shell heredoc written << EOF needs judgment', one('gen.sh:3').result, wsJudge);
+    expect("de-indent inside a <<-'EOF' heredoc needs judgment", one('gen2.sh:3').result, wsJudge);
+    expect('re-indenting a line of a shell script with a one-line here-string is formatting', one('here.sh:2').result, 'unchanged since base');
+    expect('re-indenting a line of a PHP file with an apostrophe in a comment is formatting', one('src/User.php:4').result, 'unchanged since base');
+    expect('re-indenting a line of a C# file with a one-line verbatim string is formatting', one('src/Repo.cs:2').result, 'unchanged since base');
+    expect('re-indenting a line of a Rust file with a quote char literal is formatting', one('src/lib.rs:3').result, 'unchanged since base');
+    expect('indentation inside a C# verbatim string that runs past its line needs judgment', one('src/V.cs:3').result, wsJudge);
+    expect('indentation inside a Rust raw string that runs past its line needs judgment', one('src/raw.rs:2').result, wsJudge);
+    expect('indentation inside a Lua long string needs judgment', one('src/long.lua:2').result, wsJudge);
+    expect('indentation inside an Elixir heredoc needs judgment', one('lib/doc.ex:2').result, wsJudge);
+    expect('a .js file with markup only in a string: spacing between tokens is formatting', one('src/mail.js:2').result, 'unchanged since base');
+    expect('a changed submodule and a file turned into a link leave the rest of the diff readable', one('src/a.js:4').result, 'introduced');
     expect('JSX text that loses a space in a .js file needs judgment', one('src/Hello.js:3').result, wsJudge);
     expect("indentation inside a Dart ''' string needs judgment", one('lib/q.dart:2').result, wsJudge);
     expect('indentation inside a PHP heredoc needs judgment', one('src/q.php:3').result, wsJudge);
@@ -1036,7 +1161,7 @@ function selfTest() {
     const hostile = path.join(scratch, 'hostile-gitconfig');
     writeFileSync(hostile, ['[diff]', '\tinterHunkContext = 3', '\talgorithm = histogram', '\tindentHeuristic = false', '\tcontext = 5', '\tnoprefix = true',
       '\tmnemonicPrefix = true', '\trenames = false', '\trenameLimit = 1', '\tsuppressBlankEmpty = true', '\trelative = true', '\texternal = /usr/bin/false',
-      '\tcolorMoved = zebra', '[diff "hostile"]', `\ttextconv = ${shift}`, '\talgorithm = patience', '[diff "shift"]', '\tbinary = true',
+      '\tcolorMoved = zebra', '\tsubmodule = log', `\torderFile = ${path.join(scratch, 'no-such-order-file')}`, '[diff "hostile"]', `\ttextconv = ${shift}`, '\talgorithm = patience', '[diff "shift"]', '\tbinary = true',
       '[color]', '\tui = always', '\tdiff = always', '[core]', '\tquotePath = true', `\tattributesFile = ${attrs}`, '\tpager = cat', ''].join('\n'));
     Object.assign(process.env, { GIT_CONFIG_GLOBAL: hostile, GIT_DIFF_OPTS: '--unified=3', GIT_EXTERNAL_DIFF: '/usr/bin/false' });
     round = '[hostile git config] ';
@@ -1061,9 +1186,18 @@ function selfTest() {
     expect('paths come from the raw part, never the header', JSON.stringify([...byRaw.keys()].map((k) => [k, byRaw.get(k).basePath])), JSON.stringify([['src/Area b/thing.js', 'src/Area b/thing.js'], ['src/n"q".js', 'src/o"q".js']]));
     expect('a section with no raw entry marks the diff unreadable', parseDiff(raw.patch + 'diff --git a/x b/x\n', raw.names).unreadable, true);
     expect('   and the entries and sections paired: readable', byRaw.unreadable, undefined);
-    const shifted = splitRaw([':100644 100644 1111111 2222222 M', 'src/one.js', ':100644 100644 3333333 4444444 M', 'src/two.js', '',
+    // git before 2.51.1 lists a whitespace-only file under -w with no section: the next section is still paired
+    // with its own file.
+    const oldGit = splitRaw([':100644 100644 1111111 2222222 M', 'src/one.js', ':100644 100644 3333333 4444444 M', 'src/two.js', '',
       ['diff --git a/src/two.js b/src/two.js', '@@ -1 +1 @@', '-a', '+b', ''].join('\n')].join('\0'));
-    expect('a section whose header is not its entry\'s marks the diff unreadable', parseDiff(shifted.patch, shifted.names).unreadable, true);
+    const og = parseDiff(oldGit.patch, oldGit.names);
+    expect('a file with no section (old git, -w) is left out, the rest stays readable', `${[...og.keys()]}|${og.unreadable}|${og.get('src/two.js').hunks.length}`, 'src/two.js|undefined|1');
+    expect('a section that matches no file marks the diff unreadable', parseDiff(oldGit.patch + 'diff --git a/src/three.js b/src/three.js\n', oldGit.names).unreadable, true);
+    const tc = splitRaw([':100644 120000 1111111 2222222 T', 'cfg.json', ':100644 100644 3333333 4444444 M', 'src/two.js', '',
+      ['diff --git a/cfg.json b/cfg.json', 'deleted file mode 100644', '@@ -1 +0,0 @@', '-{}', 'diff --git a/cfg.json b/cfg.json', 'new file mode 120000', '@@ -0,0 +1 @@', '+x',
+        'diff --git a/src/two.js b/src/two.js', '@@ -1 +1 @@', '-a', '+b', ''].join('\n')].join('\0'));
+    const tcd = parseDiff(tc.patch, tc.names);
+    expect('a type change prints two sections for one file: the head side wins, the rest stays readable', `${[...tcd.keys()]}|${tcd.unreadable}|${tcd.get('cfg.json').isNew}`, 'cfg.json,src/two.js|undefined|true');
     const unmerged = splitRaw([':000000 000000 0000000 0000000 U', 'src/u.js', ':100644 100644 1111111 2222222 M', 'src/m.js', '',
       ['* Unmerged path src/u.js', 'diff --git a/src/m.js b/src/m.js', '@@ -1 +1 @@', '-a', '+b', ''].join('\n')].join('\0'));
     const um = parseDiff(unmerged.patch, unmerged.names);
