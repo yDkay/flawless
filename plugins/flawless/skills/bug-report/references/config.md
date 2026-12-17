@@ -143,7 +143,8 @@ export default {
       goneText: 'Loading',               //   optional: text that must disappear
       timeoutMs: 120000,
       allowStatus: [],                   //   optional: 4xx statuses the working page answers, e.g. [404] for an app served
-    },                                   //   from a 404 fallback; never 401, 403 or 5xx; any other 400 or more fails it
+    },                                   //   from a 404 fallback; never 401, 403 or 5xx; any other 400 or more fails it.
+                                         //   smoke and the clip runner both honour it (the runner on every page a clip judges)
     async probe({ request, baseURL }) {  // optional: one signed-in call that proves the session works;
       const r = await request.get(`${baseURL}/api/me`);   //   gets { request, page, context, baseURL, user, repoRoot }
       return r.ok() || `api/me answered ${r.status()}`;   //   true passes; false or a reason string fails

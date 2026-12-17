@@ -442,7 +442,11 @@ Rules for the script:
   path), as `references/clip-runner.md`'s Pass mode says, asserting the
   claim with `expect()` and a short timeout (2 to 5 s). A step never
   waits for what a check will assert, so a missing claim ends FAILED,
-  not SCRIPT ERROR.
+  not SCRIPT ERROR. Await every `check()`. A claim about an error page
+  the app chose (a viewer refused a page, 403; a removed record, 404; a
+  form post answered 422) lists its status in `allowStatus`; a check
+  that passes on a page the app failed on (5xx) is NOT RUN, never
+  VERIFIED (clip-runner.md, The page a check judges).
 - **Hold the result before its check**: `pause(1500)` to `pause(2500)`,
   so the viewer sees the result, then the check gets its green tick and
   a green box on the page where it looked. A result that disappears (a toast, a
@@ -652,8 +656,9 @@ word.
 | `NOT RUN`: no project config | Run from inside the checkout; else the user runs `/flawless:setup` |
 | `NOT RUN`: the project config is not valid (a non-local `app.baseURL`, a removed key, or another problem) | `<cfg> check` lists each problem; the user fixes it with `/flawless:setup` (a repo config is the team's) |
 | `NOT RUN`: sign-in failed | The app is down or the user id is wrong: `<cfg> health`, then `<cfg> smoke <user>` (with the Bash timeout section 4 gives) |
-| `NOT RUN`: a page answered an error status (`the start page <path> answered 500`, or a check's or a step's page) | The app failed there (5xx), the sign-in did not hold or the user may not open it (401, 403), or there is no page there (other 4xx): tell the user, with the `DETAIL` line. Only when that error page is the claim itself, list its status in the script's `allowStatus` |
-| `NOT RUN`: the start page was not ready | It is the config's ready page and the ready signal never showed, or the loading text stayed: the app did not finish loading; `<cfg> smoke <user>` shows why. Do not set `ready: false` to get past it |
+| `NOT RUN`: the app or this account is down (`... and the ready page ... answered 503 too`) | A page answered an error and the app's ready page failed too: tell the user, who starts the app again (`<cfg> smoke <user>` shows which part is down); record again once it answers. Do not edit the script |
+| `NOT RUN`: a check passed on a page the app failed on (`<path> answered 500 (the app failed), so nothing was judged`, or the browser's own error page) | The app is up but that page failed: tell the user, with the `DETAIL` line. Only when the claim is that error page (a refused page, 403; a removed record, 404), list its status in the script's `allowStatus` |
+| `NOT RUN`: the start page is the config's ready page and was not ready | The ready signal never showed in the config's `timeoutMs`, or the loading text stayed: the app did not finish loading; `<cfg> smoke <user>` shows why. Start the clip on another page, or set `ready: false`, only when the claim is not that page's loading |
 | `NOT RUN`: no Playwright that can record clips | The repo's Playwright is too old; the user sets `browser.playwright` or lets `/flawless:setup` install one into `~/qa/.runtime` |
 | `NOT RUN`: Chromium is not installed | The user runs the install command the line prints |
 | `NOT RUN`: ffmpeg not found | The user installs ffmpeg (macOS: `brew install ffmpeg`) |

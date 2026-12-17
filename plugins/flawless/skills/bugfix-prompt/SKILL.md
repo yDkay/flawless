@@ -331,14 +331,13 @@ more.
 
    A replay whose command is refused is not run and not retried: its
    defect goes into `noReplay`, its Replay line saying the replay
-   command was refused. A replay never judges an error page the script
-   does not list: `NOT RUN` with `answered <status>` in `DETAIL` means
-   the app failed on that page (or the sign-in did not hold), so nothing
-   was judged; when the defect is that error page itself, list its
-   status in the script's `allowStatus` (clip-runner.md, The page a
-   check judges) and replay again. An error `check()` raises stays the
-   result even when the script catches it: never wrap `check()` in a
-   `try`.
+   command was refused. A `NOT RUN` for an error page or a ready page
+   is handled as comment-formats.md 6.3 (The run) says: the app being
+   down is a retry once it answers, never a script change; an error
+   page that is the defect's Expected or Actual goes into the script's
+   `allowStatus` (clip-runner.md, The page a check judges). An error
+   `check()` raises stays the result even when the script catches it:
+   never wrap `check()` in a `try`, and await every `check()`.
 4. **The copy step**, once the replays are done and before you draft
    any bugfix prompt, from inside the checkout:
    `node "${CLAUDE_SKILL_DIR}/scripts/replay.mjs" install "<ticket folder>"`.

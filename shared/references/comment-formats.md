@@ -1079,10 +1079,26 @@ app.
   - `NOT REPRODUCED`: compare with the run's evidence, and fix the
     steps, the data, or a locator, never what the check demands; replay
     again.
-  - Anything but `REPRODUCED` at the last try, or `NOT RUN`: the defect
-    goes into its group's `noReplay` and keeps its written Steps, and
-    its Replay line says what the replay printed, in plain words. The
-    script stays in `repros/` for a person to fix.
+  - `NOT RUN` whose `DETAIL` says the app or this account is down (the
+    ready page failed too), or that the app is not answering: the app,
+    not the script. Do not touch the script; check the app with
+    `qa-config.mjs health` and replay again once it answers, never
+    starting or repairing it yourself. A defect still down at the last
+    try goes into `noReplay` as below, its Replay line saying the app
+    was down.
+  - `NOT RUN` on a page that answered an error while the app is up (a
+    check that passed on a 5xx or on the browser's error page), or a
+    ready page that never got ready: when the defect's Expected or
+    Actual is that error page (a refused page, 403; a removed record,
+    404; a form post answered 400 or 422; the failing page, 5xx), list
+    its status in the script's `allowStatus`; when it is a page left
+    loading, start the script on another page or set `ready: false`
+    (clip-runner.md, `ready` and The page a check judges); then replay
+    again. Otherwise it is the app's failure: go on as below.
+  - Anything but `REPRODUCED` at the last try, or any other `NOT RUN`:
+    the defect goes into its group's `noReplay` and keeps its written
+    Steps, and its Replay line says what the replay printed, in plain
+    words. The script stays in `repros/` for a person to fix.
   So does a `REPRODUCED` replay whose `TIME:` is over 540 s: its Replay
   line reads `NO REPLAY: the replay takes <n> s, longer than a re-test waits for a group`,
   and its script stays in `repros/`. When a group's replays add up to
