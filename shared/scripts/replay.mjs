@@ -425,7 +425,24 @@ async function selftest() {
   // Round 2: appDown makes every page answer 503, as an app that is down; / is the ready page the runner
   // looks at when a page answered an error.
   let appDown = false;
+  // Round 3, a project that signs in: /login sets the session cookie, /dash is the ready page (its signal
+  // shows only signed in; it sets a cookie of its own and counts its visits, or answers 500 with dashDown),
+  // /orders answers 401 signed out or with ?expired, /seen says whether the ready page's cookie reached the clip.
+  let dashDown = false;
+  let dashHits = 0;
+  const cookieOf = (req, name) => (new RegExp(`(?:^|; )${name}=(\\w+)`).exec(req.headers.cookie || '') || [])[1] || null;
+  const html = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(`<!doctype html><html><body><main>${body}</main></body></html>`); };
   const server = http.createServer((req, res) => {
+    const where = req.url.split('?')[0];
+    if (where === '/login') return html(res, 200, '<h1>Signed in</h1>', { 'set-cookie': `user=${new URL(req.url, 'http://x').searchParams.get('u')}; Path=/` });
+    if (where === '/dash') {
+      dashHits += 1;
+      if (dashDown) return html(res, 500, '<h1>Internal Server Error</h1>');
+      return html(res, 200, `<h1>Dashboard</h1>${cookieOf(req, 'user') ? '<div id="signed-in"></div>' : ''}`, { 'set-cookie': 'seen=1; Path=/' });
+    }
+    // A session the app no longer takes on this page (?expired), while the ready page still works.
+    if (where === '/orders') return cookieOf(req, 'user') && !req.url.includes('expired') ? html(res, 200, '<h1>Orders</h1>') : html(res, 401, '<h1>Sign in</h1>');
+    if (where === '/seen') return html(res, 200, `<h1>${cookieOf(req, 'seen') ? 'The dashboard was seen' : 'Not seen yet'}</h1>`);
     if (appDown) { res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Service Unavailable</h1></body></html>'); return; }
     if (req.url.split('?')[0] === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
     if (req.url.split('?')[0] === '/removed.html') { res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Not found</h1><p>This task was removed</p></main></body></html>'); return; }
@@ -531,6 +548,39 @@ async function selftest() {
     if (readdirSync(path.join(checkout, 'notes')).length) fail('the linked folder', `install wrote into ${path.join(checkout, 'notes')}`);
     writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [1] }, { group: 2, defects: [1] }] }));
     await expectRun('a defect in two groups is refused', command, ['group', '1'], { code: 2, has: ['RESULT: SCRIPT ERROR', 'defect 1 is in group 1 and group 2'] });
+    // Round 3: what the runner asks when a page answered an error, in a project that signs in.
+    {
+      writeFileSync(path.join(home, 'qa.config.mjs'), `export default {
+  project: 'replay-selftest',
+  match: { path: ${JSON.stringify(checkout)} },
+  app: { baseURL: 'http://127.0.0.1:${port}', start: 'nothing to start: the replay self-test serves the demo page', ready: { path: '/dash', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] } },
+  users: { default: 'alpha', list: [{ id: 'alpha' }] },
+  async login({ page, baseURL, user }) { await page.goto(baseURL + '/login?u=' + user); },
+  browser: { playwright: ${JSON.stringify(pw)} },
+};
+`);
+      const clip = (name, kind, body, extra = '') => {
+        const file = path.join(repros, `r3-${name}.mjs`);
+        writeFileSync(file, `export default { kind: '${kind}', title: 'Round 3 ${name}', expected: 'As the check says', actual: 'Not so', start: '/app.html', slowMo: 0, stepPause: 0, settle: 0, tickHold: 0, ${extra}
+  run: async ({ page, context, step, check, expect, loginAs }) => { ${body} } };\n`);
+        return file;
+      };
+      const replayOf = (file) => [RUNNER, file, '--replay'];
+      // A 401 in a signed-in clip: the sign-in did not hold, never the app's own answer.
+      await expectRun('a signed-in check on a page that answered 401 is NOT RUN', process.execPath, replayOf(clip('lost-session', 'bug', "await step('Open the orders', async () => { await page.goto('/orders?expired=1'); }); await check('Orders show', async () => { await expect(page.getByRole('heading', { name: 'Orders' })).toBeVisible({ timeout: 500 }); });")), { code: 3, has: ['RESULT: NOT RUN', 'a signed-in clip never judges a page that asks it to sign in'] });
+      // A signed-out clip has no account to open the ready page with: the health check says whether the app is up.
+      await expectRun('a signed-out clip asks the health check, and a 404 the app chose keeps its verdict', process.execPath, replayOf(clip('signed-out', 'pass', "await step('Open the removed task', async () => { await page.goto('/removed.html'); }); await check('The page says the task is gone', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); });", 'user: false,')), { has: ['RESULT: VERIFIED', "running the config's health checks", 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404'] });
+      // The ready page in a browser of its own, asked once: its cookie never reaches the clip.
+      dashHits = 0;
+      await expectRun('the ready page is opened once, in a browser of its own', process.execPath, replayOf(clip('probe-once', 'pass', "await step('Open the removed task', async () => { await page.goto('/removed.html'); }); await check('Gone, once', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); }); await step('Open it again', async () => { await page.goto('/removed.html?again'); }); await check('Gone, twice', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); }); await step('Open the seen page', async () => { await page.goto('/seen'); }); await check('The ready page left nothing behind', async () => { await expect(page.getByRole('heading', { name: 'Not seen yet' })).toBeVisible({ timeout: 500 }); });")), { has: ['RESULT: VERIFIED', '3 checks passed'] });
+      if (dashHits !== 1) fail('the ready page is opened once', `the ready page was opened ${dashHits} times`);
+      else ok('the ready page was opened once for two checks');
+      // The ready page is the page under test: the health check tells its own 500 from the app being down.
+      dashDown = true;
+      try {
+        await expectRun('a 500 on the ready page itself, with the app up, keeps a failed check\'s REPRODUCED', process.execPath, replayOf(clip('ready-is-tested', 'bug', "await check('The dashboard shows', async () => { await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 500 }); });", "start: '/dash',")), { has: ['RESULT: REPRODUCED', '/dash answered 500'] });
+      } finally { dashDown = false; }
+    }
   } finally {
     server.close();
   }

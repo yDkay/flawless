@@ -31,7 +31,8 @@
 // 1 a FAILED pass clip; 2 SCRIPT ERROR (fix the script); 3 NOT RUN (something outside the script is missing, or
 // the app failed: it was down when a page answered an error, a check passed on a page it failed on, or its
 // ready page never got ready).
-import { spawnSync } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -56,7 +57,7 @@ const HIDEABLE = ['address', 'user', 'errors'];
 // installed again (replay.mjs refresh). Raise it whenever a script could get another verdict than before.
 // 2: a locator that did not resolve, and a failing expect() a check caught, are a SCRIPT ERROR.
 // 3: a toPass is judged by its last finished try; an error check() raised stays the result when the script
-//    catches it; an expect() left running that fails, or a check() not awaited, is a SCRIPT ERROR; a check on
+//    catches it; an expect() left running that fails, or a runner call not awaited, is a SCRIPT ERROR; a check on
 //    a page that answered an error status is NOT RUN when the app's ready page fails too, or when it passed
 //    on a page the app failed on (5xx, the browser's error page); the ready page never getting ready is NOT RUN.
 const VERDICT_LOGIC = 3;
@@ -84,8 +85,14 @@ const LAST_TRY = Symbol('toPass last try');
 
 // An error an expect() raised, so a late one can be told from the script's own promises.
 const FROM_EXPECT = Symbol('from expect');
-// An error a check() not awaited threw after the run ended: the run already ended as a SCRIPT ERROR for it.
+// An error a runner call (step, check, chapter, loginAs) threw: one that reaches onLate was not awaited.
+const RUNNER_CALL = Symbol('runner call');
+// An error a runner call still running when the script returned threw after the run ended: the run already
+// ended as a SCRIPT ERROR for it.
 const AFTER_END = Symbol('after the run ended');
+const tag = (e, sym) => { if (e && typeof e === 'object') { try { Object.defineProperty(e, sym, { value: true, configurable: true }); } catch { /* a frozen error */ } } return e; };
+// Which runner calls a call runs inside of (a loginAs() inside a step(), say): those are not left running.
+const callChain = new AsyncLocalStorage();
 const tagExpect = (e) => { if (e && typeof e === 'object') { try { Object.defineProperty(e, FROM_EXPECT, { value: true, configurable: true }); } catch { /* a frozen error */ } } return e; };
 
 // A promise the script left running that rejected (an expect() or an action it did not await), or a throw
@@ -154,7 +161,7 @@ function countingExpect(base, tally) {
     let last = null;
     const call = async (...x) => {
       const saved = tally.scope;
-      const t = { scope: { started: 0, done: 0, failed: 0 }, error: undefined };
+      const t = { scope: { started: 0, done: 0, failed: 0, subjects: saved.subjects }, error: undefined };
       tally.scope = t.scope;
       try {
         const r = await a[0](...x);
@@ -258,6 +265,20 @@ const joinURL = (base, p) => {
 function loader(args) {
   const r = spawnSync(process.execPath, [LOADER, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
   return { code: r.status ?? 1, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+}
+
+// The loader, without blocking the browser's connection while it runs (the health checks, say).
+function loaderAsync(args, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [LOADER, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const t = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', (e) => { clearTimeout(t); resolve({ code: 1, out: '', err: e.message }); });
+    child.on('close', (code) => { clearTimeout(t); resolve({ code: code ?? 1, out: out.trim(), err: err.trim() }); });
+  });
 }
 
 function loaderJson(args) {
@@ -832,11 +853,28 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // catches) are not kept.
     let fault = null;
     const raise = (e) => { if (!fault) fault = e; return e; };
-    const guarded = (fn) => async (...a) => {
-      try { return await fn(...a); } catch (e) {
-        if (ended && e && typeof e === 'object') { try { Object.defineProperty(e, AFTER_END, { value: true }); } catch { /* a frozen error */ } }
+    // The runner calls the script gets. Each one must be awaited: one that starts while another is still
+    // running (outside it: a loginAs() inside a step() is fine) is a SCRIPT ERROR, and so is one still running
+    // when the script returns (after the run). An error a runner call throws is tagged, so one the script did
+    // not await is a SCRIPT ERROR whenever it comes.
+    const inFlight = new Map();
+    let callNo = 0;
+    const awaitAll = 'await every step(), check(), chapter() and loginAs()';
+    const guarded = (name, fn) => async (...a) => {
+      const chain = callChain.getStore() || [];
+      const open = [...inFlight.entries()].find(([id]) => !chain.includes(id));
+      if (open) throw tag(raise(new ScriptError(`${name}() started while a ${open[1]}() the script did not await was still running: ${awaitAll}`)), RUNNER_CALL);
+      const id = ++callNo;
+      inFlight.set(id, name);
+      try {
+        return await callChain.run([...chain, id], () => fn(...a));
+      } catch (e) {
+        tag(e, RUNNER_CALL);
+        if (ended) tag(e, AFTER_END);
         else if (e instanceof ScriptError || e instanceof NotRun) raise(e);
         throw e;
+      } finally {
+        inFlight.delete(id);
       }
     };
     const rawGoto = page.goto.bind(page);
@@ -867,7 +905,6 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // read for a page whose own answer was never seen.
     const docs = new WeakMap();
     const unclaimed = new Map();
-    const probePages = new WeakSet();
     const mainNav = (req) => {
       try { if (!req.isNavigationRequest()) return null; } catch { return null; }
       try { const f = req.frame(); return f === f.page().mainFrame() ? f.page() : null; } catch { return 'unclaimed'; }
@@ -880,43 +917,61 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
-    // The worst page open now, or null: the browser's own error page, then a 5xx, then a 4xx. A status the
-    // config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one the
-    // script's allowStatus lists is marked listed (the error page is the claim).
-    const pageProblem = () => {
+    // A page's place without its query, as smoke compares the ready path with where the page landed.
+    const placeOf = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.replace(/\/+$/, '') || '/'}`; } catch { return String(u); } };
+    const readyPlace = (user) => { const r = readyOf(user); return typeof r.path === 'string' ? placeOf(joinURL(baseURL, r.path)) : null; };
+    // The worst of the given pages, or null: the browser's own error page, then a 5xx, then a 4xx. A status
+    // the config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one
+    // the script's allowStatus lists is marked listed (the error page is the claim).
+    const pageProblem = (pages) => {
       let worst = null;
       const rank = (x) => (x.kind === 'browser' ? 3 : x.kind === '5xx' ? 2 : 1);
-      for (const p of context.pages()) {
-        if (probePages.has(p) || p.isClosed()) continue;
+      for (const p of pages) {
+        if (!p || p.isClosed()) continue;
         const d = docs.get(p) || unclaimed.get(p.url()) || {};
         let x = null;
         if (d.failed || p.url().startsWith('chrome-error:')) x = { kind: 'browser', path: pathOfURL(d.url || p.url()), why: d.failed || 'no answer', listed: false };
-        else if (d.status >= 400 && !configAllowed(currentUser, d.status)) x = { kind: d.status >= 500 ? '5xx' : '4xx', status: d.status, path: pathOfURL(d.url), listed: (spec.allowStatus || []).includes(d.status) };
+        else if (d.status >= 400 && !configAllowed(currentUser, d.status)) x = { kind: d.status >= 500 ? '5xx' : '4xx', status: d.status, path: pathOfURL(d.url), place: placeOf(d.url), listed: (spec.allowStatus || []).includes(d.status) };
         if (x && (!worst || rank(x) > rank(worst))) worst = x;
       }
       return worst;
     };
     const told = (x) => (x.kind === 'browser' ? `the app stopped answering at ${x.path} (${x.why}: the browser showed its own error page)` : `${x.path} answered ${x.status} (${whyOf(x.status)})`);
-    // Whether the app is up: the signed-in user's ready page, opened in a page of its own in the same browser
-    // state, as smoke opens it (its answer, then the ready signal within the config's timeoutMs). null when
-    // it is up, else what failed. Run when a page answered an error the config does not allow.
-    const probe = async () => {
+    // Whether the app is up, asked at most once per kind in a run:
+    // - on a page that is not the ready page: the user's ready page, in a browser context of its own loaded
+    //   with the same sign-in (the clip's pages see none of its writes), checked as smoke checks it: it stays
+    //   on the ready path (no move to a sign-in page, when the project signs in), its answer, then the ready
+    //   signal within the config's timeoutMs;
+    // - signed out by the clip (user: false, loginAs(false)), with no account to open the ready page, or on
+    //   the ready page itself (whose own error the ready page cannot tell from the app being down): the
+    //   config's health checks, as the loader's health runs them.
+    // null when it is up, else what failed.
+    const probed = new Map();
+    const probeReady = async () => {
       const r = readyOf(currentUser);
       const target = joinURL(baseURL, typeof r.path === 'string' ? r.path : '/');
       const where = `the ready page ${pathOfURL(target)}`;
       const timeout = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
-      log(`a page answered an error: opening ${where} to see whether the app is up`);
-      let p = null;
+      log(`a page answered an error: opening ${where} in a browser of its own to see whether the app is up`);
+      let ctx = null;
       try {
-        p = await context.newPage();
-        probePages.add(p);
+        ctx = await browser.newContext({ ...project.contextOptions, viewport: size, ...(demo ? {} : { baseURL }), storageState: await context.storageState() });
+        await keepLocal(ctx, baseURL);
+        if (spec.helpers !== false) for (const h of project.helpers) if (existsSync(h)) await ctx.addInitScript({ path: h });
+        const p = await ctx.newPage();
+        let last = null;
+        let failed = null;
+        p.on('response', (x) => { try { if (x.request().isNavigationRequest() && x.frame() === p.mainFrame()) last = x; } catch { /* a frame that is gone */ } });
+        p.on('requestfailed', (x) => { try { if (x.isNavigationRequest() && !/ERR_ABORTED/.test(x.failure()?.errorText || '')) failed = x.failure()?.errorText; } catch { /* a frame that is gone */ } });
         const t0 = Date.now();
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
         const bad = () => {
-          const d = docs.get(p) || {};
-          if (d.failed) return `${where} did not answer (${d.failed})`;
-          return d.status >= 400 && !configAllowed(currentUser, d.status) ? `${where} answered ${d.status} too` : null;
+          if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
+          const st = last ? last.status() : null;
+          if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
+          if (!demo && project.hasLogin && placeOf(p.url()) !== placeOf(target)) return `${where} moved to ${pathOfURL(p.url())} (the sign-in did not hold)`;
+          return null;
         };
         if (bad()) return bad();
         if (r.waitFor && !(await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() }).then(() => true, () => false))) return `${where} never showed "${r.waitFor}"`;
@@ -925,28 +980,49 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       } catch (e) {
         return `${where} could not be opened (${firstLine(e.message)})`;
       } finally {
-        if (p) await p.close().catch(() => {});
+        if (ctx) await ctx.close().catch(() => {});
       }
     };
-    // What the open pages mean for a check's outcome: 'passed', 'failed' (a real comparison failed) or
-    // 'broken' (no verdict). An error the script's allowStatus lists is the claim: judged as any page. Any
-    // other error: when the ready page fails too, the app or the account is down, NOT RUN. When the app is
-    // up, the page answered the error on its own: a failed check keeps its verdict, with the status in
-    // DETAIL (a page's own 500 can be the defect); a check that passed on a 4xx keeps its verdict with a NOTE
-    // (a refused or missing page is an answer the app chose); one that passed on a 5xx or the browser's error
-    // page is NOT RUN, since a failed page proves nothing a check could pass on. Returns DETAIL's addition.
-    const pageRule = async (label, outcome) => {
-      const x = pageProblem();
+    const probeHealth = async () => {
+      if (demo) return null;
+      log('a page answered an error: running the config\'s health checks to see whether the app is up');
+      const r = await loaderAsync(['health'], 120000);
+      if (r.code === 0) return null;
+      const fails = `${r.out}\n${r.err}`.split('\n').filter((l) => /^FAIL /.test(l)).map((l) => l.slice(5)).join('; ');
+      return `the app's health check failed (${fails || tail(r.err || r.out) || `exit ${r.code}`})`;
+    };
+    const probe = async (x) => {
+      const signedOut = currentUser === null;
+      const onReady = x.place && x.place === readyPlace(currentUser);
+      const kind = signedOut || onReady ? 'health' : `ready ${currentUser || ''}`;
+      if (!probed.has(kind)) probed.set(kind, kind === 'health' ? probeHealth() : probeReady());
+      return { down: await probed.get(kind), onReady, kind };
+    };
+    // What the pages a check read mean for its outcome: 'passed', 'failed' (a real comparison failed) or
+    // 'broken' (no verdict). An error the script's allowStatus lists is the claim: judged as any page.
+    // - The browser's own error page: nothing answered it, NOT RUN whatever the outcome.
+    // - A 401 in a signed-in clip: the sign-in did not hold, NOT RUN.
+    // - Any other error: when the app is down (probe), NOT RUN. When it is up, the page answered the error on
+    //   its own: a failed check keeps its verdict, with the status in DETAIL (a page's own 500 can be the
+    //   defect); a check that passed on a 4xx keeps its verdict with a NOTE (a refused or missing page is an
+    //   answer the app chose); one that passed on a 5xx is NOT RUN, since a failed page proves nothing a
+    //   check could pass on; a broken one on a 5xx is NOT RUN, on a 4xx the script's.
+    // Returns DETAIL's addition.
+    const pageRule = async (label, outcome, pages) => {
+      const x = pageProblem(pages);
       if (!x || x.listed) return '';
-      const down = await probe();
+      if (x.kind === 'browser') throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged. Start the app again if it stopped, and replay`);
+      if (x.status === 401 && project.hasLogin && currentUser !== null) throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged: a signed-in clip never judges a page that asks it to sign in. When that answer is the claim, list 401 in the script's allowStatus`);
+      const { down, onReady } = await probe(x);
+      const readyNote = onReady ? `${x.path} is the config's ready page, so the runner asked the health check whether the app is up` : '';
       if (down) throw new NotRun(`check "${label}": ${told(x)}, and ${down}: the app or this account is down, so nothing was judged. Start the app again, or check it with the loader's smoke, and replay`);
       if (outcome === 'failed') return ` | ${told(x)}`;
-      if (x.kind === '4xx') {
-        if (outcome === 'passed') console.log(`NOTE: check "${label}" passed on a page that ${told(x)}; the app's ready page works, so that answer is the app's own`);
+      if (x.kind === '4xx' && outcome === 'passed') {
+        console.log(`NOTE: check "${label}" passed on a page that ${told(x)}; the app is up, so that answer is the app's own: the verdict stands, judged on a page that answered ${x.status}`);
         return '';
       }
-      if (outcome === 'broken' && x.kind === 'browser') return '';
-      throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged: a page the app failed on proves nothing${outcome === 'passed' ? ' a check could pass on' : ''}${x.kind === '5xx' ? `. When that error page is the claim, list ${x.status} in the script's allowStatus` : ''}`);
+      if (x.kind === '4xx') return '';
+      throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged: a page the app failed on proves nothing${outcome === 'passed' ? ' a check could pass on' : ''}${readyNote ? ` (${readyNote}, and it passed)` : ''}. When that error page is the claim, list ${x.status} in the script's allowStatus`);
     };
 
     let status = passMode ? 'VERIFIED' : 'REPRODUCED';
@@ -983,10 +1059,11 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           // or the account was down: the app's failure, not the script's. A 4xx the app chose leaves the
           // step's error the script's.
           if (!(e instanceof ScriptError || e instanceof NotRun)) {
-            const x = pageProblem();
+            const x = pageProblem(context.pages());
             if (x && !x.listed) {
-              const down = await probe();
-              if (down || x.kind !== '4xx') throw new NotRun(`step "${label}" stopped: ${told(x)}${down ? `, and ${down}: the app or this account is down` : ''}, so nothing was judged`);
+              const down = x.kind === 'browser' ? null : (await probe(x)).down;
+              const signIn = x.status === 401 && project.hasLogin && currentUser !== null;
+              if (down || signIn || x.kind !== '4xx') throw new NotRun(`step "${label}" stopped: ${told(x)}${down ? `, and ${down}: the app or this account is down` : ''}, so nothing was judged`);
             } else if (!x && /net::ERR_(?!ABORTED)/.test(String(e?.message))) {
               throw new NotRun(`step "${label}" stopped: the app did not answer (${firstLine(e.message)}), so nothing was judged`);
             }
@@ -1108,7 +1185,11 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       };
       const { outcome, e } = await outcomeOf();
       live();
-      const extra = await pageRule(label, outcome);
+      // The pages the check read: those of its locators, its expect(page) and its `at`; the first page when
+      // it read none (a plain value), so a popup left open on an error does not judge another page's check.
+      const pageOfSubject = (x) => { try { return isLocator(x) ? x.page() : x && typeof x.mainFrame === 'function' ? x : null; } catch { return null; } };
+      const read = [...new Set([...own.subjects, place].map(pageOfSubject).filter(Boolean))];
+      const extra = await pageRule(label, outcome, read.length ? read : [page]);
       if (outcome === 'broken') throw e instanceof ScriptError || e instanceof NotRun ? e : notVerdict(e);
       live();
       if (!passMode) {
@@ -1188,7 +1269,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
 
     context.request = request;
     page.request = request;
-    const args = { page, context, request, baseURL, expect, step: guarded(step), check: guarded(check), chapter: guarded(chapter), loginAs: guarded(loginAs), pause, readout, stamp: localStamp() };
+    const args = { page, context, request, baseURL, expect, step: guarded('step', step), check: guarded('check', check), chapter: guarded('chapter', chapter), loginAs: guarded('loginAs', loginAs), pause, readout, stamp: localStamp() };
     let recording = false;
     try {
       if (spec.setup) { log('setup (not recorded)'); await spec.setup({ page, context, request, baseURL, expect, stamp: args.stamp }); }
@@ -1204,15 +1285,20 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       // not allow makes the runner look at the ready page: when that fails too, the app or the account is
       // down (NOT RUN); else the start page answered it on its own, and the checks are judged by pageRule.
       let startSeen = null;
+      // The start page answered an error of its own while the app is up: its ready signal may never show.
+      let startOwnError = false;
       const startAnswer = async () => {
-        const x = pageProblem();
+        const x = pageProblem([page]);
         if (!x || x.listed) return;
         const key = `${x.kind} ${x.status} ${x.path}`;
         if (key === startSeen) return;
         startSeen = key;
-        const down = await probe();
+        if (x.kind === 'browser') throw new NotRun(`the start page: ${told(x)}, so nothing was judged. Ask the user to start the app`);
+        if (x.status === 401 && project.hasLogin && currentUser !== null) throw new NotRun(`the start page: ${told(x)}, so nothing was judged: the sign-in did not hold (check it with the loader's smoke). When that answer is the claim, list 401 in the script's allowStatus`);
+        const { down, kind } = await probe(x);
         if (down) throw new NotRun(`the start page: ${told(x)}, and ${down}: the app or this account is down, so nothing was judged. Start the app again, or check it with the loader's smoke, and replay`);
-        log(`the start page ${told(x)}; the ready page works, so the checks judge it as the app's own answer`);
+        startOwnError = true;
+        log(`the start page ${told(x)}; the app is up (${kind === 'health' ? 'its health check passed' : 'its ready page works'}), so the checks judge it as the app's own answer`);
       };
       await startAnswer();
       // Wait for the app's ready signal from the config (a user's own one when the users list gives it), so
@@ -1232,7 +1318,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         if (!missed && ready.goneText) await page.waitForFunction(gone, ready.goneText, { timeout: left() }).catch(() => { missed = `"${ready.goneText}" was still on the page`; });
         // The page may have moved on by itself since: the answer of the page it is on now counts too.
         await startAnswer();
-        if (missed && onReadyPage) {
+        if (missed && onReadyPage && !startOwnError) {
           throw new NotRun(`the start page ${pathOfURL(page.url())} is the config's ready page and was not ready after ${Math.round(timeout / 1000)} s (${missed}), so nothing was judged: the app did not finish loading (check it with the loader's smoke). When the claim is this page never getting ready, set ready: false in the script`);
         }
         if (missed) console.log(`NOTE: the ready signal did not show on the start page (${missed}); ${replay ? 'replaying' : 'recording'} anyway`);
@@ -1266,6 +1352,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       try { await spec.run(args); } finally { ended = true; }
       // What the runner raised and the script caught ends the run, not the verdict the script went on to.
       if (fault) throw fault;
+      if (inFlight.size) throw new ScriptError(`a ${[...inFlight.values()][0]}() the script did not await was still running when the script returned: ${awaitAll}`);
       assertAllowed(page.url());
       if (judged < checkCount) throw new ScriptError(`${checkCount - judged} check() of ${checkCount} reached no verdict: a check() the script did not await, or one whose error it caught; await every check() and let it throw`);
 
@@ -1311,12 +1398,15 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // An expect() or an action the script did not await, which failed during the run or as the browser
     // closed, makes any verdict unsound: the script's to fix. A moment for such a failure to surface.
     await new Promise((r) => setTimeout(r, 50));
-    const fatal = lateErrors.find((l) => l.beforeVerdict || l.e?.[FROM_EXPECT]);
+    // Fatal: an expect() left running, a runner call not awaited, or anything before a verdict.
+    const fatal = lateErrors.find((l) => l.beforeVerdict || l.e?.[FROM_EXPECT] || l.e?.[RUNNER_CALL]);
     const msgOf = (e) => firstLine(e?.message ?? e) || 'no message';
     if (fatal && status !== 'NOT_RUN' && status !== 'SCRIPT_ERROR') {
       status = 'SCRIPT_ERROR';
       detail = fatal.e?.[FROM_EXPECT]
         ? `an expect() the script did not await failed: ${msgOf(fatal.e)}; await every expect()`
+        : fatal.e?.[RUNNER_CALL]
+        ? `a runner call the script did not await failed: ${msgOf(fatal.e)}; await every step(), check(), chapter() and loginAs()`
         : `an error the script left running came before any check reached a verdict: ${msgOf(fatal.e)}; await every action and wait`;
       log(`script error: ${detail}`);
     } else if (lateErrors.length && !fatal) {
@@ -1590,6 +1680,10 @@ async function selftestGuards({ replay }) {
       ['failed-then-own-promise', 'pass', "const popup = page.waitForEvent('popup', { timeout: 30000 }); await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 300 }); }); await popup;", 'FAILED', 'a failed check stays FAILED when a wait of the script it skipped fails as the browser closes', 'Received: "New task"'],
       ['timer-before-verdict', 'pass', `setTimeout(() => { throw new Error('timer boom'); }, 50); await page.waitForTimeout(300); await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'an error of the script that comes before any verdict is a script error', 'timer boom'],
       // The app stops answering mid-run (a refused connection): the browser's own error page is never judged.
+      // Round 3: every runner call awaited (one inside another is fine); the browser's own error page is never judged.
+      ['unawaited-step', 'bug', `step('Look at the list'); await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check() that starts while a step() the script did not await runs is a script error', 'started while a step()'],
+      ['check-inside-step', 'pass', `await step('Look at the form', async () => { await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); });`, 'VERIFIED', 'a check() inside a step() is not left running'],
+      ['failed-on-browser-error', 'bug', `await step('Open the report', async () => { try { await page.goto('http://127.0.0.1:${closedPort}/report'); } catch {} }); await check('Heading shows', async () => { await expect(${heading}).toBeVisible({ timeout: 500 }); });`, 'NOT_RUN', 'a check that fails on the browser\'s error page is NOT RUN, never REPRODUCED', 'the browser showed its own error page'],
       ['refused-midrun', 'bug', `await step('Open the report', async () => { await page.goto('http://127.0.0.1:${closedPort}/report'); }); await check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 500 }); });`, 'NOT_RUN', 'a step that lands on the browser\'s error page is NOT RUN, never a verdict', 'stopped'],
       ['ready-off', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'ready: false skips the ready signal', null, { path: '/app.html', waitFor: '#never', goneText: null, timeoutMs: 500 }, 'ready: false,'],
       ['ready-shows', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'a start page that shows the ready signal is judged', null, { path: '/app.html', waitFor: 'h2', goneText: 'Nothing like this', timeoutMs: 2000 }],
