@@ -79,10 +79,13 @@
 // the Screens heading of notes.md (--notes, else the loader's notes): one line per screen a role reached,
 // with its route, the roles that reach it, the nav link to it, and what ready looks like, from labels
 // and headings only (a heading with a digit, an email, or that differs by role is left out). A route is
-// mapped when it is the configured ready path (never where the app redirected it), or passes the route
-// and data checks and a person, the repo or two users' navs give it; a nav hint names only a page the map
-// keeps. Lines of the old heading for routes it did not map stay, except an old warm-up line that fails
-// those checks now; the old file is copied to notes.md.<stamp>.bak first. It
+// mapped when it is the configured ready path (the route the config gives, not where the app redirected
+// it) or a --route (an id in either stays), or when it passes the route and data checks and the repo or
+// two users' navs give it; a nav hint names only a page the map keeps. Lines of the old heading for
+// routes it did not map stay, except an old line in the warm-up's form with test data, a route shaped
+// like an id, or a route this run was redirected to; one whose hint or "sent to" names a page the map
+// leaves out loses that part. Both counts go on the last line. The old file is copied to
+// notes.md.<stamp>.bak first. A --route the safety rules refuse gets a `route left out:` line. It
 // never stops setup: a last `Warm-up:` line says what it did, or `Warm-up: not done: <why>`; exit 0, 2 on
 // a usage error. It works in a folder of its own (--work, else a temporary one it deletes), with the
 // sign-in states deleted at its end.
@@ -821,16 +824,21 @@ const NAV_ORDER = ['nav', 'side bar', 'tab list', 'menu', 'header'];
 export const normRoute = (r) => (`/${String(r).trim()}`.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/');
 
 // Whether a path may be opened as a screen: a plain path on this app, with no parameter, no id, no file
-// extension, and no segment that signs out, changes or deletes something, or names an API. The browser
-// script carries a copy of this function (Function.toString), so it uses nothing from outside it.
-export function routeOk(p, skip = SKIP_SEG) {
+// extension, and no segment that signs out, changes or deletes something, or names an API. ids false
+// skips the id rules only (a route a person gave with --route may hold one), never the safety ones. The
+// browser script carries a copy of this function (Function.toString), so it uses nothing from outside it.
+export function routeOk(p, skip = SKIP_SEG, ids = true) {
   if (typeof p !== 'string' || !p.startsWith('/') || p.startsWith('//') || p.length > 120) return false;
   if (/[?#:[\]{}*<>()$\s'"`\\,;=+!@%&|^~]/.test(p)) return false;
   const segs = p.split('/').filter(Boolean);
   if (segs.length > 4) return false;
-  return !segs.some((s) => /\.[a-z0-9]{1,5}$/i.test(s) || skip.test(s) || /^\d+$/.test(s)
-    || (/\d/.test(s) && /^[0-9a-f-]{8,}$/i.test(s)) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 12));
+  return !segs.some((s) => /\.[a-z0-9]{1,5}$/i.test(s) || skip.test(s) || (ids && (/^\d+$/.test(s)
+    || (/\d/.test(s) && /^[0-9a-f-]{8,}$/i.test(s)) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 12))));
 }
+
+// Whether a route has a segment shaped like an id or a record's key: the id rules of routeOk alone.
+const idShaped = (p) => String(p).split('/').filter(Boolean).some((s) => /^\d+$/.test(s)
+  || (/\d/.test(s) && /^[0-9a-f-]{8,}$/i.test(s)) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 12));
 
 const gitLines = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).split('\n').filter(Boolean);
 
@@ -1009,10 +1017,11 @@ async function warmupVisit(page, C, routeOk, look) {
   // configured marks the route as the config's own.
   const asked = norm(String(C.ready.path || '/').split(/[?#]/)[0]);
   out.visits.push({ ...first, route: asked, from: 'ready', configured: true, status });
-  const seen = new Set([first.path, asked]);
+  // Where the redirect landed is a route like any other: opened when a source gives it, mapped when one vouches.
+  const seen = new Set([asked]);
   const primary = [];
   const scan = [];
-  const push = (r, from) => { const n = norm(r); if (seen.has(n) || !routeOk(n)) return; seen.add(n); primary.push({ route: n, from }); };
+  const push = (r, from) => { const n = norm(r); if (seen.has(n) || !routeOk(n, from !== 'given')) return; seen.add(n); primary.push({ route: n, from }); };
   for (const r of C.given) push(r, 'given');
   if (C.follow) for (const l of first.links) if (!l.query) push(l.path, 'nav');
   for (const r of C.scan) if (!scan.some((s) => s.route === norm(r))) scan.push({ route: norm(r), from: 'repo' });
@@ -1051,7 +1060,7 @@ export function visitScript(cfg) {
     `const SKIP_SEG = new RegExp(${JSON.stringify(SKIP_SEG.source)}, 'i');`,
     `const routeOk = ${routeOk.toString()};`,
     `const look = ${warmupLook.toString()};`,
-    `return (${warmupVisit.toString()})(page, C, (p) => routeOk(p, SKIP_SEG), look);`,
+    `return (${warmupVisit.toString()})(page, C, (p, ids = true) => routeOk(p, SKIP_SEG, ids), look);`,
     '}',
     '',
   ].join('\n');
@@ -1174,10 +1183,11 @@ function titleCore(titles) {
 }
 
 // The routes the map may vouch for, from every role's visits: the configured ready page (the visit keeps
-// the route the config gives, wherever the app sent it, and marks it configured; it stays even with an id
-// in it, since the config holds it already), and a route that passes the route and data checks and that a person gave (--route),
-// the repo declares, or two different users' navs link to. A path the app redirected to is never one by
-// itself. refused: the other routes this run saw, opened, was sent to, or found a link to.
+// the route the config gives, wherever the app sent it, and marks it configured) and a route a person gave
+// (--route), both even with an id in them, since a person chose them; and a route that passes the route
+// and data checks and that the repo declares or two different users' navs link to. A path the app
+// redirected to is never one by itself: it is mapped only when one of these gives it. refused: the other
+// routes this run saw, opened, was sent to, or found a link to; redirected: the paths a visit landed on.
 function mapRoutes(roles) {
   const who = (r) => r.id || r.role;
   const order = [];
@@ -1192,24 +1202,27 @@ function mapRoutes(roles) {
   }
   const links = roles.flatMap((r) => (r.visits || []).filter((v) => !v.error && !v.skip).flatMap((v) => (v.links || []).filter((l) => !l.query).map((l) => ({ ...l, path: normRoute(l.path), kind: l.kind || 'nav', role: r.role, user: who(r), on: normRoute(v.route), onReady: v.from === 'ready' }))));
   const vouched = new Set(order.filter((route) => !dataIn(route) && (byRoute.get(route).some((s) => s.v.from === 'ready' && s.v.configured)
+    || (byRoute.get(route).some((s) => s.v.from === 'given') && routeOk(route, SKIP_SEG, false))
     || (routeOk(route) && (byRoute.get(route).some((s) => ['ready', 'given', 'repo'].includes(s.v.from))
       || new Set(links.filter((l) => l.path === route).map((l) => l.user)).size >= 2)))));
   const seen = new Set([...order, ...links.map((l) => l.path)]);
   for (const r of roles) for (const v of r.visits || []) if (v.path) seen.add(normRoute(v.path));
   const refused = new Set([...seen].filter((route) => !vouched.has(route)));
-  return { who, order, byRoute, links, vouched, refused };
+  const redirected = new Set();
+  for (const r of roles) for (const v of r.visits || []) if (!v.error && !v.skip && v.path && normRoute(v.path) !== normRoute(v.route)) redirected.add(normRoute(v.path));
+  return { who, order, byRoute, links, vouched, refused, redirected };
 }
 
-// The routes the map vouches for and those it refused this run, for mergeScreens.
+// For mergeScreens: the routes the map vouches for, those it saw this run and refused, and the pages a
+// visit was redirected to.
 export function screensRoutes(roles) {
-  const { vouched, refused } = mapRoutes(roles);
-  return { vouched, refused };
+  const { vouched, refused, redirected } = mapRoutes(roles);
+  return { vouched, refused, redirected };
 }
 
 // The Screens lines from every role's visits: one line per screen at least one role reached, whose route
-// the map can vouch for (mapRoutes): the configured ready page, or a route that passes the route and data
-// checks and that a person gave (--route), the repo declares, or at least two different users' navs link
-// to (a link only one user's nav shows can be their own page, such as /u/<their name>). A nav hint names
+// the map can vouch for (mapRoutes): the configured ready page or a --route, or a route that passes the
+// route and data checks and that the repo declares or at least two different users' navs link to (a link only one user's nav shows can be their own page, such as /u/<their name>). A nav hint names
 // only a ready page or a page the map vouches for. A heading, a title, a link's label or a nav's name is
 // written only when two different users saw the same one, it passes the text checks (no test data, no
 // greeting), and inCode says the repo's own source holds it (seed data two users share is not in the
@@ -1321,29 +1334,42 @@ const INTRO = /^Mapped by setup's warm-up\b/;
 // A line in the shape the warm-up writes (its route, its roles, `Nav: ...`, `Ready: ...`).
 const MAP_LINE = /^- `\/[^`]*`[^:]*: .*\bNav: .*\. Ready: .*\.$/;
 
-// Whether an old warm-up line must go: it holds test data, or it names a route (its own, the page a nav
-// hint is on, or where a role is sent) that the route check refuses and no placeholder (:id, [id], {id})
-// explains, unless the map vouches for it now, or one this run saw and the map refused (a user's own page).
-function staleMapLine(l, { vouched = new Set(), refused = new Set() } = {}) {
-  if (!MAP_LINE.test(l)) return false;
-  if (dataIn(l)) return true;
-  const named = [...l.matchAll(/`(\/[^`]*)`/g), ...l.matchAll(/is sent to (\/[^\s);]*)/g)].map((m) => normRoute(m[1]));
-  return named.some((r) => !vouched.has(r) && (refused.has(r) || (!routeOk(r) && !/[:[{]/.test(r))));
+// An old warm-up line checked again: null when it must go, else the line, with a part that names a page
+// the map leaves out made neutral. It goes only for what an older version could leak: test data in it (a
+// link's host aside), a route of its own shaped like an id, or a route of its own this run's visits were
+// redirected to (a user's own page, a record), each unless the map vouches for it now. A nav hint on a
+// page the map leaves out becomes `no link found`, and `is sent to` such a page `another page`. Nothing
+// here goes because a visit failed or was skipped this run, nor for the safety rules of routeOk.
+function recheckMapLine(l, { vouched = new Set(), refused = new Set(), redirected = new Set() } = {}) {
+  if (!MAP_LINE.test(l)) return l;
+  if (dataIn(l.replace(/\bhttps?:\/\//gi, ''))) return null;
+  const own = normRoute(/^- `([^`]+)`/.exec(l)[1]);
+  if (!vouched.has(own) && (idShaped(own) || redirected.has(own))) return null;
+  const out = (r) => { const n = normRoute(r); return !vouched.has(n) && (idShaped(n) || refused.has(n) || redirected.has(n)); };
+  return l
+    .replace(/ Nav: (.*?) on `(\/[^`]*)`((?: \(for [^)]*\))?)\. Ready: /, (m, nav, on, forWho) => (out(on) ? ' Nav: no link found; open it by its route. Ready: ' : m))
+    .replace(/is sent to (\/[^\s);]*)/g, (m, r) => (out(r) ? 'is sent to another page' : m));
 }
 
 // notes.md with its Screens heading written: the map's lines first, then the lines of the old section
 // whose route the map does not have (a person's own lines stay). An old line in the warm-up's own shape
-// is checked again (staleMapLine), so a line an older version let through goes; each one that goes is
-// pushed to dropped. The other headings are left as they are.
-export function mergeScreens(text, intro, entries, { vouched, refused, dropped = [] } = {}) {
+// is checked again (recheckMapLine), so a line an older version let through goes or loses the page it
+// named; each one that goes is pushed to dropped, each one changed to rewritten. The other headings are
+// left as they are.
+export function mergeScreens(text, intro, entries, { vouched, refused, redirected, dropped = [], rewritten = [] } = {}) {
   const lines = String(text || '').replace(/\s+$/, '').split('\n');
   const at = lines.findIndex((l) => /^## Screens\s*$/.test(l));
   let end = lines.length;
   if (at >= 0) { end = lines.findIndex((l, i) => i > at && /^## /.test(l)); if (end < 0) end = lines.length; }
   const routes = new Set(entries.map((e) => e.route));
   const old = at >= 0 ? lines.slice(at + 1, end).filter((l) => l.trim() && !INTRO.test(l) && !routes.has((/^- `([^`]+)`/.exec(l) || [])[1])) : [];
-  for (const l of old.filter((x) => staleMapLine(x, { vouched, refused }))) { dropped.push(l); old.splice(old.indexOf(l), 1); }
-  const block = ['## Screens', intro, ...entries.map((e) => e.line), ...old];
+  const kept = [];
+  for (const l of old) {
+    const n = recheckMapLine(l, { vouched, refused, redirected });
+    if (n === null) dropped.push(l);
+    else { if (n !== l) rewritten.push(n); kept.push(n); }
+  }
+  const block = ['## Screens', intro, ...entries.map((e) => e.line), ...kept];
   const next = at >= 0 ? [...lines.slice(0, at), ...block, ...(end < lines.length ? ['', ...lines.slice(end)] : [])] : [...(lines.length === 1 && !lines[0] ? [] : [...lines, '']), ...block];
   return `${next.join('\n')}\n`;
 }
@@ -1376,6 +1402,12 @@ function inRepo(file, root) {
   const mine = common(r);
   return mine !== null && common(from) === mine;
 }
+
+// What the merge did to old map lines, for the screens: and Warm-up: lines, or ''.
+const oldLines = (dropped, rewritten) => [
+  dropped.length && `${plural(dropped.length, 'old map line')} left out (an id, test data, or a page the app redirected to)`,
+  rewritten.length && `${plural(rewritten.length, 'old map line')} no longer naming a page the map leaves out`,
+].filter(Boolean).map((t) => `; ${t}`).join('');
 
 const stampNow = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
@@ -1421,7 +1453,10 @@ export function warmup(opts = {}) {
     if (!fs.existsSync(path.join(work, 'pw'))) makePw(work, opts.cwd);
 
     // 1. The screens, as one user of each role.
-    const given = (opts.routes || []).map(normRoute).filter((r) => routeOk(r));
+    // A --route keeps an id a person put in it, never a route the safety rules refuse (sign-out, API, a file).
+    const asked = (opts.routes || []).map(normRoute);
+    const given = asked.filter((r) => routeOk(r, SKIP_SEG, false));
+    for (const r of asked.filter((x) => !given.includes(x))) say(`route left out: ${r} (the warm-up never opens a route that signs out, changes or deletes something, names an API or a file, or has a parameter)`);
     const routes = { given, scan: scanRoutes(root) };
     const users = visitUsers(info);
     const states = new Map();
@@ -1512,6 +1547,8 @@ export function warmup(opts = {}) {
     // Texts the two-user rule keeps must also be in the repo's own source.
     const entries = mapWithCode(roles, root);
     let screensLine;
+    const dropped = [];
+    const rewritten = [];
     if (!notes) screensLine = 'screens: no notes.md, so the map was not written';
     else if (repoNotes) screensLine = notWritten;
     else if (!entries.length) screensLine = `screens: none reached, so ${notes} was left as it was`;
@@ -1519,16 +1556,15 @@ export function warmup(opts = {}) {
       const intro = `Mapped by setup's warm-up on ${today()}${sha ? ` at ${sha}` : ''}, signed in as one test user of each role (${[...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))].join(', ')}), opening each route read only. Routes, and only the labels two test users see alike.`;
       const existed = fs.existsSync(notes);
       const before = existed ? fs.readFileSync(notes, 'utf8') : '';
-      const dropped = [];
-      const after = mergeScreens(before, intro, entries, { ...screensRoutes(roles), dropped });
+      const after = mergeScreens(before, intro, entries, { ...screensRoutes(roles), dropped, rewritten });
       let bak = null;
       if (existed && after !== before) { bak = `${notes}.${stampNow()}.bak`; fs.copyFileSync(notes, bak); }
       if (after !== before) writeAtomic(notes, after);
-      screensLine = `screens: ${plural(entries.length, 'screen')} under ## Screens in ${notes}${dropped.length ? `; ${plural(dropped.length, 'old line')} left out, since ${dropped.length === 1 ? 'it names' : 'they name'} a route or a value the map no longer keeps` : ''}${bak ? ` (the old file copied to ${path.basename(bak)})` : ''}`;
+      screensLine = `screens: ${plural(entries.length, 'screen')} under ## Screens in ${notes}${oldLines(dropped, rewritten)}${bak ? ` (the old file copied to ${path.basename(bak)})` : ''}`;
     }
     say(screensLine);
     const roleNames = [...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))];
-    say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${repoNotes ? 'map not written (the notes are in the repository)' : `${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}`}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
+    say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${repoNotes ? 'map not written (the notes are in the repository)' : `${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}${oldLines(dropped, rewritten)}`}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
   } catch (e) {
     if (e instanceof Usage) throw e;
     say(`Warm-up: not done: ${oneLine(e.message, 240)}`);
@@ -2003,7 +2039,14 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect("map: a ready page sent on to the user's own page maps no screen", screensMap([{ id: 'a', role: 'member', visits: toOwn }]), []);
     const sentOn = await visitOn({ '/': { status: 200, final: '/u/casey-example' }, '/u/casey-example': { status: 200, look: {} }, '/admin': { status: 200, final: '/u/casey-example' } }, ['/admin']);
     expect("map: a role sent to the page its own ready page redirected to is sent to another page", screensMap([{ id: 'a', role: 'member', visits: sentOn }, seen('b', 'admin', '/admin', { heading: 'Admin' })]).find((e) => e.route === '/admin')?.line, /\(member is sent to another page\)/);
-    expect('map: a repo or given route the route check refuses is never mapped', ['repo', 'given'].map((from) => screensMap([seen('a', 'member', '/records/231231', { forms: 1 }, from)])), [[], []]);
+    expect('map: a repo route the route check refuses is never mapped', screensMap([seen('a', 'member', '/records/231231', { forms: 1 }, 'repo')]), []);
+    expect('map: a --route with an id stays, since a person gave it', screensMap([seen('a', 'member', '/records/231231', { forms: 1 }, 'given')]).map((e) => e.route), ['/records/231231']);
+    expect('map: a --route with an id is opened, one that signs out is not', (await visitOn({ '/': { status: 200 }, '/records/231231': { status: 200, look: { forms: 1 } }, '/logout': { status: 200 } }, ['/records/231231', '/logout'])).map((v) => v.route), ['/', '/records/231231']);
+    // S1: the page a ready redirect lands on is a route like any other: kept when a source gives it.
+    const toDash = await visitOn({ '/': { status: 200, final: '/dashboard' }, '/dashboard': { status: 200, look: { heading: 'Dashboard', tables: 1 } } }, ['/dashboard']);
+    expect('map: a ready page sent on to an ordinary route that --route gives keeps that route on the map', screensMap([{ id: 'a', role: 'member', visits: toDash }]).map((e) => e.route), ['/dashboard']);
+    const toOwnLinked = await visitOn({ '/': { status: 200, final: '/u/casey-example' }, '/u/casey-example': { status: 200, look: { forms: 1, links: [mainLink('/u/casey-example', 'My page')] } } });
+    expect("map: a ready page sent on to the user's own page, linked by that user's nav alone, maps nothing", screensMap([{ id: 'a', role: 'member', visits: toOwnLinked }]), []);
     expect('map: a configured ready path with an id stays, since the config holds it', screensMap([seen('a', 'member', '/orgs/42/inbox', { forms: 1, configured: true }, 'ready')]).map((e) => e.route), ['/orgs/42/inbox']);
     expect('map: a ready visit that does not say its route is the configured one passes the route check', screensMap([seen('a', 'member', '/records/231231', { forms: 1 }, 'ready')]), []);
     expect('map: the routes a redirect or one user\'s nav showed are refused', [...screensRoutes([{ id: 'a', role: 'member', visits: toRecord }]).refused].sort(), ['/records/231231', '/u/casey-example']);
@@ -2028,7 +2071,9 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('warm-up: its dry run says so too', warmup({ ...wopts, notes: repoNotes, dryRun: true })[1], /^screens: not written: /);
     expect('map: a label loses its count badge', [safeLabel('Inbox (3)'), safeLabel('Inbox3'), safeLabel('Review')], ['Inbox', 'Inbox', 'Review']);
     expect('map: a heading with a digit or an email is left out', [safeText('Team of 3'), safeText('Hello ada@example.test'), safeText('Review')], [null, null, 'Review']);
-    // R09: lines an older version leaked are checked again when the map is merged; a person's lines stay.
+    // R09: lines an older version leaked are checked again when the map is merged. A line goes only for an
+    // id of its own, test data, or a page this run was redirected to; a hint or a "sent to" naming a page the
+    // map leaves out is made neutral; a person's lines, the safety rules and a one-off refusal take nothing.
     const leaked = ['## Screens', "Mapped by setup's warm-up on an older day.",
       '- `/records/231231`: member. Start page after sign-in for member. Nav: no link found; open it by its route. Ready: a form.',
       '- `/home`: member. Nav: a link in the nav on `/u/casey-example`. Ready: a table.',
@@ -2036,12 +2081,24 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       '- `/u/casey-example`: member. Start page after sign-in for member. Nav: no link found; open it by its route. Ready: a form.',
       '- `/people`: member. Nav: a link in the nav. Ready: heading "ada@example.test".',
       '- `/orders/:id`: member. Nav: no link found; open it by its route. Ready: a form.',
-      '- `/team`: member. Nav: a link in the nav. Ready: a table.',
+      '- `/settings/password`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/billing`: member, admin. Nav: a link in the nav. Ready: a table.',
+      '- `/help`: member. Nav: a link in the nav. Ready: a link to https://docs.example.test.',
       '- `/u/casey-example` Casey: a line a person wrote.', ''].join('\n');
     const gone = [];
-    const merged = mergeScreens(leaked, 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/`: member. Nav: no link found; open it by its route. Ready: a form.' }], { ...screensRoutes([{ id: 'a', role: 'member', visits: toOwn }]), dropped: gone });
-    expect('map: a merge drops the old lines with an id, a refused page or test data, and keeps the rest', merged.split('\n').filter((l) => l.startsWith('- ')), ['- `/`: member. Nav: no link found; open it by its route. Ready: a form.', '- `/orders/:id`: member. Nav: no link found; open it by its route. Ready: a form.', '- `/team`: member. Nav: a link in the nav. Ready: a table.', '- `/u/casey-example` Casey: a line a person wrote.']);
-    expect('map: a merge says which old lines went', gone.length, 5);
+    const changed = [];
+    const ownRoutes = screensRoutes([{ id: 'a', role: 'member', visits: toOwn }]);
+    const merged = mergeScreens(leaked, 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/`: member. Nav: no link found; open it by its route. Ready: a form.' }], { ...ownRoutes, refused: new Set([...ownRoutes.refused, '/billing']), dropped: gone, rewritten: changed });
+    expect('map: a merge drops an old line with an id, test data or this run\'s redirect target, and makes a hint or a "sent to" on a left-out page neutral', merged.split('\n').filter((l) => l.startsWith('- ')), [
+      '- `/`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/home`: member. Nav: no link found; open it by its route. Ready: a table.',
+      '- `/admin`: admin (member is sent to another page). Nav: no link found; open it by its route. Ready: a form.',
+      '- `/orders/:id`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/settings/password`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/billing`: member, admin. Nav: a link in the nav. Ready: a table.',
+      '- `/help`: member. Nav: a link in the nav. Ready: a link to https://docs.example.test.',
+      '- `/u/casey-example` Casey: a line a person wrote.']);
+    expect('map: a merge counts the old lines it dropped and those it changed', [gone.length, changed.length], [3, 2]);
     expect('map: with no visits to go by, a merge still drops an old line with an id', mergeScreens(leaked, 'x', []).includes('/records/231231'), false);
     expect('map: a new notes file gets the heading alone', mergeScreens('', 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/` Home.' }]), "## Screens\nMapped by setup's warm-up on a day.\n- `/` Home.\n");
 
