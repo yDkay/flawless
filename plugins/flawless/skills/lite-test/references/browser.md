@@ -130,9 +130,10 @@ A reply of "browser is not open" (a crash, a long gap) is not a failure:
 `"<run folder>/signin.sh" <browser> '<user id>' --reuse` reopens it with
 the state saved earlier for that same user (a page that then lands on a
 sign-in page gets the full sign-in, without `--reuse`). It refuses,
-with exit 2, a state saved for another user and one from a run folder
-of an older version, which names no user: sign in without `--reuse`,
-once. Then the case's trace start line
+with exit 2, a state saved for another user, one from a run folder
+of an older version, which names no user, and any `--reuse` when the
+config lists no users and names no default (its login function picks
+the user): sign in without `--reuse`, once. Then the case's trace start line
 again and the case from its first action, since its trace died with the
 browser.
 
