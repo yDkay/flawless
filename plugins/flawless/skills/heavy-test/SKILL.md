@@ -397,9 +397,13 @@ puts them). Then, by `STATUS`:
   still waiting on it ⬜ with that reason (in step 3, keep their marks
   with `not re-checked: <the reason>`), record it under NOTES, and
   finish the step", and the reason is a line in `blocked.md`. That lead
-  writes its output as any lead does, so the work already done stays;
-  only when that last lead returns anything but `done` does
-  `incomplete`'s last try end the step.
+  writes its output as any lead does, so the work already done stays.
+  Only a `stack` return for that same reason while the ground check is
+  still green, or `incomplete`, from that last lead ends the step as
+  `incomplete`'s last try says. A `stack` return for another reason, or
+  one whose ground check now fails, goes as `stack` does (the ground
+  check, then `references/stack.md`'s HOLD with its evidence), and every
+  later `RESUME` of that step keeps the no-pause for the first reason.
 - `incomplete`, a return missing a field its status needs, a refusal
   notice, or a `done` whose output fails the check: send the lead again
   with `RESUME`, at most two more times. After a refusal, `RESUME` says

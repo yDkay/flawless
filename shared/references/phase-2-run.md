@@ -282,9 +282,12 @@ ready (the config's `app.ready` signal) with no error banner, and
 answer no error status (400 or more) except one the user's allowed
 statuses list, as the loader's smoke requires. The allowed statuses are
 the user's `ready.allowStatus`, else `app.ready.allowStatus` (a 404
-fallback page): a dispatch gives them after the user's ready path, as
-`<ready path> (allow: 404)`, and a session that signs in itself reads
-them with `<loader> get users` and `<loader> get app.ready`. A page
+fallback page): a dispatch gives them on a line of their own,
+`ALLOWED STATUSES: <user> <statuses>; ...` (`ALLOWED STATUSES: owner
+404`), or `ALLOWED STATUSES: none`, never inside the ready path, which
+the sign-in line pastes into `goto` as it is; a session that signs in
+itself reads them with `<loader> get users` and `<loader> get
+app.ready`. A page
 that shows the ready signal can still answer 401, 403 or 500, so read
 its status once it is ready:
 `<pw> -s=$B --raw eval "performance.getEntriesByType('navigation')[0]?.responseStatus || 0"`
@@ -809,8 +812,10 @@ this session's own:
   group's item numbers;
 - `SKILL DIR: <skill dir>` (absolute), the repo root, `NOTES:` the
   `<notes>` path (or `none`), `<baseURL>`, and each of the group's
-  users' `<ready path>`, with `(allow: <statuses>)` after it when that
-  user's `ready.allowStatus` (else `app.ready.allowStatus`) lists any;
+  users' `<ready path>`, each a bare path;
+- `ALLOWED STATUSES:` each of those users whose `ready.allowStatus`
+  (else `app.ready.allowStatus`) lists any, with them
+  (`ALLOWED STATUSES: owner 404`), or `none`;
 - the branch, the HEAD sha this run records (the served-code check and
   every code read compare against it), whether the working tree was
   clean or dirty when the run started (your dispatch's

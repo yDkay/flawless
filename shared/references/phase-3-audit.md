@@ -447,8 +447,8 @@ Once, as phase 2's dispatch gives them:
 - `SKILL DIR:`;
 - the repo root;
 - `NOTES:`;
-- `<baseURL>` and the group's users' ready paths, each with its
-  `(allow: <statuses>)` as phase 2's dispatch gives it;
+- `<baseURL>` and the group's users' ready paths, each a bare path;
+- `ALLOWED STATUSES:`, as phase 2's dispatch gives it;
 - the branch, `<sha>`, clean or dirty, and `<base sha>`;
 - the served-code marker pair phase 2 used, or one picked once before
   your first dispatch as `references/local-qa.md` says, or `none`;
@@ -491,8 +491,8 @@ is `not re-checked`, never flaky:
 | A run ❌ whose audit re-run ran and did not show it, after its one investigation | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (passed); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
 | A run ❌ whose audit re-run never ran (it ended ⬜, or in an error or a code after its retries) | `not re-checked: <the code, error or ⬜ reason>; failed in the run (<the run's got, from the verdict list>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
 | A ⬜, thin ✅, or disputed ✅ that showed once of two (its second run ran) | `flaky: failed in one of the audit's two runs from reset (<what it saw>)` | at least "with notes" | a ruling |
-| A ⬜ the audit failed once whose second run could not run | `not re-checked: second run <the error>; failed in the audit's first run (<what it saw>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
-| A thin or disputed ✅ the audit failed once whose second run could not run | `flaky: passed in the run, failed in the audit's first run (<what it saw>); second run not run (<the error>)` | at least "with notes" | a ruling |
+| A ⬜, or a disputed ✅ (step 6's code check and the audit's run both say it fails), that the audit failed once and whose second run could not run | `not re-checked: second run <the error>; failed in the audit's first run (<what it saw>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
+| A thin ✅ the audit failed once whose second run could not run | `flaky: passed in the run, failed in the audit's first run (<what it saw>); second run not run (<the error>)` | at least "with notes" | a ruling |
 | A sweep case that showed once of two | `flaky (sweep): <what it saw>` | unchanged | the record only |
 | A pre-existing entry the audit did not reproduce | `flaky: <as the first row>` | unchanged | its line in the section, no ticket draft or task suggestion |
 
@@ -1126,7 +1126,12 @@ it may flip: step 3's dispatch and on-return rules, with
 block `## audit <n> pass`, step log `agents/audit-steplog-<n>-pass.md`,
 and the data prefix `AUDIT-PASS-` (`AUDIT-G<k>-PASS-` for a parallel
 group). A code-only doubt never flips an item's mark or enters a
-write-up, and one that cannot be re-run becomes a question. A ✅ that
+write-up. A disputed ✅ whose re-run cannot run (it ended ⬜, or in an
+error after its retries, a refused ready page included) keeps its ✅
+with `not re-checked: <the reason>`, a pass not confirmed, and its
+dispute becomes a question. A disputed ✅ that the audit failed once and
+whose second run could not run takes step 3's table row for it:
+`not re-checked`, untested. A ✅ that
 flips to ❌ here (twice) is a new fail: steps 4, 5, and 5b, its `-pass`
 files in place of step 3's.
 

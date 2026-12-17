@@ -216,8 +216,9 @@ On a miss (another branch or sha, or `served` exit 1), return
 and every one after it. Before the first item, also confirm the stack:
 `<loader> health` all `ok` (a `FAIL` line: Limits), then the user's
 ready page loads with no error banner and answers no error status
-(400 or more) except one its `(allow: ...)` lists (the browser section,
-after the sign-in line: its `responseStatus`).
+(400 or more) except one your dispatch's `ALLOWED STATUSES:` line
+lists for that user (the browser section, after the sign-in line: its
+`responseStatus`).
 
 ## Reading code
 
@@ -309,8 +310,9 @@ Your dispatch gives:
   (the whole digest, numbered: read it in full first), and your group's
   item numbers;
 - `SKILL DIR`, the repo root, `NOTES`, `<baseURL>`, and each user's
-  `<ready path>`, with `(allow: <statuses>)` after it when that user's
-  ready page may answer those error statuses (a 404 fallback);
+  `<ready path>`, a bare path;
+- `ALLOWED STATUSES:` the error statuses a user's ready page may answer
+  (a 404 fallback), per user, or `none`;
 - the branch, the recorded HEAD sha, whether the run started clean or
   dirty, the base sha, the served-code marker pair or `none`, and the
   ticket id;

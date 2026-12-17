@@ -529,7 +529,11 @@ You stop only by returning, and you return in exactly four cases:
   matches what your step saw, or a `session` row of
   `references/local-qa.md` (a missing column or table) does, or the
   default user's ready page answers a 401 or 403 the ready page rule
-  does not take (`phase-2-run.md`, the codes). Never for another user's
+  does not take (`phase-2-run.md`, the codes). When your `RESUME` says
+  no pause for a reason, that reason overrides these cases: the items
+  waiting on it are ⬜ (in step 3 they keep their marks with
+  `not re-checked: <the reason>`), and you finish the step without
+  returning `stack` for it again; a new reason is still `stack`. Never for another user's
   account, even when every remaining item needs that user: that user's
   items are ⬜ with the re-seed step in step 2, keep their marks with
   `not re-checked` in step 3 (`phase-3-audit.md`, On return), and the
