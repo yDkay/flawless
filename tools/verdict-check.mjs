@@ -160,13 +160,14 @@ function classify({ run, rerun, investigation = 'none', cond = 'none', second = 
   if (second === 'not-shows') return 'flaky';
   return ranPass ? 'flaky' : 'unchecked'; // a second run that could not run: flaky only when the run passed
 }
-// lite-test's step 5: every ❌ gets one re-run. ✅ there: "Failed once, passed on re-run"; ⬜: "stays ⬜".
+// lite-test's step 5: every ❌ gets one re-run. ✅ there: "Failed once, passed on re-run"; ⬜: "stays ⬜",
+// which output.md 1 counts as untested and as a failure seen but not confirmed: 'unchecked', as heavy.
 function classifyLite({ run, rerun }) {
   if (run === 'pass') return 'pass';
   if (run === 'blocked') return 'untested';
   if (rerun === 'reproduced') return 'fail';
   if (rerun === 'passed') return 'flaky';
-  return 'untested';
+  return 'unchecked';
 }
 const EVENTS = {
   run: ['pass', 'thin', 'fail', 'blocked'],
@@ -197,6 +198,8 @@ const EVENT_SCENARIOS = [
   { name: 'heavy: two stated ✅, a ❌ confirmed Minor', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'reproduced' }], defects: ['minor'], row: 4 },
   { name: 'lite: one stated ❌, its re-run ⬜', items: [{ lite: true, stated: true, run: 'fail', rerun: 'blocked' }], row: 2 },
   { name: 'lite: one stated ❌, its re-run ✅', items: [{ lite: true, stated: true, run: 'fail', rerun: 'passed' }], row: 4 },
+  { name: 'lite: two stated ✅ and an added ❌ whose re-run was ⬜', items: [{ lite: true, stated: true, run: 'pass' }, { lite: true, stated: true, run: 'pass' }, { lite: true, stated: false, run: 'fail', rerun: 'blocked' }], row: 4 },
+  { name: 'heavy: two stated ✅ and an added ❌ whose re-run was ⬜', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: false, run: 'fail', rerun: 'blocked' }], row: 4 },
 ];
 // The sub-line each category of classify() takes in step 3's table, by its first word.
 const SUBLINE = { flaky: '`flaky', unchecked: '`not re-checked' };
@@ -311,6 +314,8 @@ for (const e of combos) {
 for (const e of combos.filter((x) => x.investigation === 'none' && x.cond === 'none' && x.second === 'none')) {
   const c = classifyLite(e);
   if (PASSED.includes(c) && !passSeen(e)) problems.push(`classifyLite(${JSON.stringify(e)}) gives '${c}', counted as passed, with no pass among its events`);
+  // A lite ❌ and a heavy run ❌ with the same re-run are the same category (lite has no investigation).
+  if (e.run === 'fail' && e.rerun !== 'passed' && c !== classify(e)) problems.push(`classifyLite(${JSON.stringify(e)}) gives '${c}', heavy's classify() '${classify(e)}', for the same events`);
 }
 for (const s of EVENT_SCENARIOS) {
   const its = s.items.map((i) => ({ stated: i.stated, result: i.lite ? classifyLite(i) : classify(i) }));
@@ -332,7 +337,31 @@ for (const s of EVENT_SCENARIOS) {
     if (sub.startsWith('`flaky') && /never ran|could not run/.test(kind) && !/✅/.test(kind)) problems.push(`${HEAVY} step 3: a \`flaky\` row for a failure whose re-check never ran, with no run that passed: "${kind}"`);
     if (sub.startsWith('`not re-checked') && !/untested|pass not confirmed/.test(verdict)) problems.push(`${HEAVY} step 3: a \`not re-checked\` row is not counted untested: "${kind}"`);
   }
-  if (becomes && /instead flaky|is flaky by the table's first row, with `investigation: not run \(<the code or error>\)` or, for the re-run, the/.test(flat(becomes))) problems.push(`${HEAVY} step 3: On return makes a re-check that never ran flaky`);
+  // The clauses that say what a re-check that never ran becomes, read by meaning: each must say
+  // `not re-checked`, and none may make it flaky ("never flaky" aside), wherever it is worded.
+  const clauses = (t) => flat(t || '').split(/(?<=\.) (?=[A-Z])|; /);
+  const flakyWord = (c) => /(?<!never )\bflaky\b/.test(c.replace(/`flaky[^`]*`/g, '').replace(/never flaky/g, ''));
+  const mustSay = (where, t, trigger, what) => {
+    const hits = clauses(t).filter((c) => trigger.test(c));
+    if (t && !hits.length) problems.push(`${where}: no longer says what ${what} becomes`);
+    for (const c of hits) if (!/`not re-checked/.test(c) || flakyWord(c)) problems.push(`${where}: ${what} is not \`not re-checked\` (or is flaky): "${c}"`);
+  };
+  const onReturn = becomes && becomes.slice(becomes.indexOf('**On return**'));
+  mustSay(`${HEAVY} step 3, On return`, onReturn, /for the blind re-run of a run ❌/, 'a run ❌ whose blind re-run ended in ⬜');
+  if (becomes && /instead flaky/.test(flat(becomes))) problems.push(`${HEAVY} step 3: On return makes a re-check that never ran flaky`);
+  const weigh = place(CLASSIFY_PLACES[1], text[HEAVY]) || '';
+  const bulletOf = (start) => { const at = weigh.indexOf(start); if (at < 0) return null; const rest = weigh.slice(at + 2); const end = rest.search(/\n- \*\*/); return end < 0 ? weigh.slice(at) : weigh.slice(at, at + 2 + end); };
+  const everyFail = bulletOf('- **Every ❌:**');
+  const everyBlocked = bulletOf('- **Every ⬜:**');
+  const everyThin = bulletOf('- **Every thin ✅:**');
+  for (const [n, b] of [['Every ❌', everyFail], ['Every ⬜', everyBlocked], ['Every thin ✅', everyThin]]) if (b === null) problems.push(`${HEAVY} step 3: the ${n} bullet is gone`);
+  mustSay(`${HEAVY} step 3, Every ❌`, everyFail, /re-run never ran|re-check never ran|re-run could not run/, 'a run ❌ whose re-run never ran');
+  mustSay(`${HEAVY} step 3, Every ⬜`, everyBlocked, /second run that could not run|second run could not run/, 'a ⬜ the audit failed once with a second run that could not run');
+  mustSay(`${HEAVY} step 3, Every thin ✅`, everyThin, /re-run never ran|re-run could not run/, 'a thin ✅ whose re-run never ran');
+  for (const [where, t] of [[`${HEAVY} step 3, Two reproductions`, becomes], [`${RUN_BRIEF} REPEAT ON FAIL`, place(CLASSIFY_PLACES[2], text[RUN_BRIEF])]]) {
+    if (t && !/`- Second run: not run \(<the error>\)`/.test(flat(t))) problems.push(`${where}: no longer gives \`- Second run: not run (<the error>)\` for a second run that could not run`);
+    if (t && !/\(once, second run not run\)/.test(flat(t))) problems.push(`${where}: no longer gives the \`(once, second run not run)\` clause`);
+  }
   const step7 = flat(scope[HEAVY] || '');
   const bullet = (term) => (step7.match(new RegExp(`- \\*\\*${term}\\.\\*\\*(.*?)(?= - \\*\\*|$)`)) || [])[1] || '';
   const untestedB = bullet('Untested');

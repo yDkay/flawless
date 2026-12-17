@@ -8,7 +8,8 @@
 // words it ends before, read with its spaces collapsed), the words that must be there and the words that
 // must not. It reads sources only (the sync check proves the copies equal them). A rule fails when its text
 // is gone, a must is missing or a must-not is back: then read the texts it names, and when the change was
-// made on purpose and the situation still has one route, change the rule with it.
+// made on purpose and the situation still has one route, change the rule with it. A must-not may be a
+// pattern: EVERY_REMAINING, below, catches a user's account turned back into a pause or a stack return.
 // What it cannot catch: the same situation routed again in a text no rule reads, or words that stay while
 // their meaning changes.
 import { readFileSync } from 'node:fs';
@@ -29,6 +30,14 @@ const HEAVY = `${PLUGIN}/skills/heavy-test/SKILL.md`;
 const DISPATCH = `${PLUGIN}/skills/heavy-test/references/lead-dispatch.md`;
 const LITE = `${PLUGIN}/skills/lite-test/SKILL.md`;
 const LITE_ST = `${PLUGIN}/skills/lite-test/references/stack.md`;
+const LITE_OUT = `${PLUGIN}/skills/lite-test/references/output.md`;
+const CF = 'shared/references/comment-formats.md';
+const REPORT = `${PLUGIN}/skills/heavy-test/references/phase-4-report.md`;
+const PREMISE = 'shared/references/premise-check.md';
+const GATE = `${PLUGIN}/skills/heavy-test/references/question-gate.md`;
+// The likeliest way back to a loop: a user's account made a pause or a stack return "when every remaining
+// item needs that user". A clause that says so without "never" fails every rule that carries it.
+const EVERY_REMAINING = /every remaining (?:item|case)s? (?:needs?|waits? on) that user(?:(?!never)[^.])*(?:STATUS: stack|Everything else|pause|HOLD)/;
 
 const RULES = [
   // R04: another user's account (a 401 or 403 the ready page rule does not take) blocks only that user's items.
@@ -36,7 +45,7 @@ const RULES = [
     name: "heavy phase 2: another user's account is ⬜ for that user's items, never `STATUS: stack`",
     file: P2, start: "- `ERROR`, or a ⬜, whose reason is a user's ready page failing", end: '- `ERROR <symptom> (Known failures',
     must: ["is that user's account", 'never a HOLD and never a pause', 're-seed <user> or fix its users.list entry', '`BLOCKED: ready page: <status> for <user>: account:', 'Only when that user is the default user'],
-    not: ['A 401 or 403 the bullet does not take: return `STATUS: stack`'],
+    not: ['A 401 or 403 the bullet does not take: return `STATUS: stack`', EVERY_REMAINING],
   },
   {
     name: 'heavy phase 2: a `: account` entry of `STACK:` sends none of that user\'s items',
@@ -46,18 +55,26 @@ const RULES = [
   {
     name: "lead brief: `stack` covers the default user's ready page, never another user's account",
     file: LB, start: '## When you stop', end: '- `incomplete`:',
-    must: ["the default user's ready page answers a 401 or 403", "Never for another user's account"],
+    must: ["the default user's ready page answers a 401 or 403", "Never for another user's account", "keep their marks with `not re-checked` in step 3"],
+    not: [EVERY_REMAINING],
+  },
+  {
+    name: "lead brief: the duty table sends another user's account to ⬜ in step 2 and `not re-checked` in step 3",
+    file: LB, start: '| Check or repair the stack', end: '| `alerts.log` |',
+    must: ['in step 3 they keep their marks with `not re-checked`'],
+    not: [EVERY_REMAINING],
   },
   {
     name: "stack.md: another user's account is no HOLD and no question",
     file: ST, start: '- **A ready page that answers an error.**', end: '- **Everything else**',
-    must: ["for another user (a lead's `BLOCKED: ready page: <status> for <user>: account` line), no HOLD and no question"],
-    not: ['otherwise it is Everything else (at step 0, a question naming a re-seed'],
+    must: ["for another user (a lead's `BLOCKED: ready page: <status> for <user>: account` line), no HOLD and no question", 'A seeded user to fix', 'When the bullet takes the status'],
+    not: ['otherwise it is Everything else (at step 0, a question naming a re-seed', EVERY_REMAINING],
   },
   {
     name: 'heavy SKILL.md: a `stack` return for the same reason is not sent a third time',
     file: HEAVY, start: '- `stack`: run the ground check', end: '- `incomplete`, a return',
-    must: ['a second time for the same reason', 'is not sent a third time'],
+    must: ['a second time for the same reason', 'is sent a third and last time', 'mark the items still waiting on it ⬜ with that reason', 'That lead writes its output as any lead does'],
+    not: ['is not sent a third time', "as `incomplete`'s last try says (flip it DONE"],
   },
   {
     name: 'heavy: the `: account` form is carried to every later lead',
@@ -65,20 +82,27 @@ const RULES = [
     must: [': migration <name> not applied | : account]'],
   },
   {
-    name: "heavy audit: a user's ready page failing keeps that user's items `not re-checked`, never flaky",
+    name: "heavy audit: a user's ready page failing keeps that user's items `not re-checked`, flaky only after a blind re-run that passed",
     file: P3, start: "An `ERROR`, or a ⬜, whose reason is a user's ready page failing", end: 'Any other `ERROR <what>`',
-    must: ['`not re-checked: ready page <status> for <user>`', 'never flaky'],
+    must: ['`not re-checked: ready page <status> for <user>`', "is `STATUS: stack` with the smoke's line, as there", 'whose blind re-run is the one that could not run', 'after a blind re-run that passed ends in ⬜ for the investigation, below: the item is flaky'],
+    not: [/never flaky/, EVERY_REMAINING],
   },
   {
     name: "lite: an untaken 401 or 403 is that user's cases ⬜, no pause and no other re-dispatch",
     file: LITE, start: "| `ERROR`, or a ⬜, whose reason is a user's ready page failing", end: '| `ERROR <what>` with no row |',
-    must: ["(that user's account): that user's cases are ⬜ at once", 'no pause and no other re-dispatch'],
+    must: ["(that user's account), for a user other than the default one: that user's cases are ⬜ at once", 'no pause and no other re-dispatch, even when every remaining case needs that user', 'A seeded user to fix', 'For the default user (`<cfg> get users.default`), whose page every case opens: pause once with that step', 'the run goes on to step 6 with no second pause'],
+    not: [EVERY_REMAINING],
+  },
+  {
+    name: 'lite: a `STACK DOWN` whose smoke shows an `answered <status>` line takes the ready page row',
+    file: LITE, start: '| `STACK DOWN` |', end: '| `ERROR ... (Known failures',
+    must: ["the row of a user's ready page failing"],
   },
   {
     name: "lite stack.md: a user's account is never a pause",
     file: LITE_ST, start: '### A ready page that answers an error', end: '## Served code',
-    must: ["is that user's account", 'never a pause'],
-    not: ["otherwise it is the user's, with a re-seed"],
+    must: ["is that user's account", 'For another user it is never a pause, even when every remaining case needs that user', 'A seeded user to fix', "4's codes pause once for it"],
+    not: ["otherwise it is the user's, with a re-seed", EVERY_REMAINING],
   },
   {
     name: 'lite: a pause re-checks each user the code named',
@@ -107,12 +131,56 @@ const RULES = [
   {
     name: "heavy sign-in: the ready page's status is read, not only its ready signal",
     file: P2, start: '## The browser: the Playwright CLI', end: '## 1. Locate the checklist',
-    must: ["performance.getEntriesByType('navigation')[0].responseStatus", 'answers 400 or more is a stack problem'],
+    must: ["performance.getEntriesByType('navigation')[0]?.responseStatus || 0", '`0` means the browser cannot tell', "except one the user's allowed statuses list", '`<ready path> (allow: 404)`', 'an error status its allowed statuses do not list is a stack problem'],
+    not: ['answers 400 or more is a stack problem', /\[0\]\.responseStatus/],
+  },
+  // A ready page whose 404 is allowed (ready.allowStatus) still works: each dispatch carries the list.
+  {
+    name: 'run brief: the stack check before the first item honours the allowed statuses',
+    file: RB, start: 'Before the first item, also confirm the stack:', end: '## Reading code',
+    must: ['except one its `(allow: ...)` lists'],
+    not: ['answers below 400'],
   },
   {
-    name: "run brief: the stack check before the first item reads the ready page's status",
-    file: RB, start: 'Before the first item, also confirm the stack:', end: '## Reading code',
-    must: ['answers below 400'],
+    name: "run brief: the dispatch gives each user's allowed statuses",
+    file: RB, start: 'Your dispatch gives:', end: '- the branch, the recorded HEAD sha',
+    must: ['`(allow: <statuses>)`'],
+  },
+  {
+    name: "heavy phase 2: the run dispatch gives each user's allowed statuses",
+    file: P2, start: '## 3. Dispatch the run subagents', end: '## 4. Fight every white box',
+    must: ["users' `<ready path>`, with `(allow: <statuses>)` after it"],
+  },
+  {
+    name: "heavy audit: the re-run dispatch gives each user's allowed statuses",
+    file: P3, start: '- `<baseURL>` and the group', end: '- the branch, `<sha>`',
+    must: ['`(allow: <statuses>)`'],
+  },
+  // R04 and R03: the final message and the question checks know the new outcomes.
+  {
+    name: 'the final message has a To do line for a seeded user to fix',
+    file: CF, start: '### 10.3 To do', end: '### 10.4',
+    must: ['**A seeded user to fix**'],
+  },
+  {
+    name: "heavy's final message writes the seeded-user To do line",
+    file: REPORT, start: '- **To do** (10.3), from the report', end: '- **The comments** (10.2)',
+    must: ['(item 14)'],
+  },
+  {
+    name: "lite's final message writes the seeded-user To do line",
+    file: LITE_OUT, start: '- **To do** (10.3), each kind only when it applies', end: '- **The comments** (10.2)',
+    must: ['(item 14)'],
+  },
+  {
+    name: 'premise check: a question dropped for a defect left `not re-checked` is checked again',
+    file: PREMISE, start: '- A question dropped as a repeat of a defect', end: 'The check runs alongside',
+    must: ['`not re-checked`'],
+  },
+  {
+    name: 'question gate: a question dropped for a defect left `not re-checked` is gated again',
+    file: GATE, start: '- A question that failed only as a repeat of a defect', end: 'The gate runs alongside',
+    must: ['`not re-checked`'],
   },
 ];
 
@@ -125,7 +193,10 @@ for (const r of RULES) {
   if (at < 0 || end < 0) { problems.push(`${r.file}: the text of "${r.name}" is gone (it starts "${r.start}" and ends before "${r.end}")`); continue; }
   const part = text.slice(at, end);
   for (const m of r.must || []) if (!part.includes(flat(m))) problems.push(`${r.file} (${r.name}): no longer says "${m}"`);
-  for (const m of r.not || []) if (part.includes(flat(m))) problems.push(`${r.file} (${r.name}): says again "${m}"`);
+  for (const m of r.not || []) {
+    const hit = m instanceof RegExp ? (part.match(m) || [])[0] : part.includes(flat(m)) && m;
+    if (hit) problems.push(`${r.file} (${r.name}): says again "${hit}"`);
+  }
   if (r.order) {
     const idx = r.order.map((m) => part.indexOf(flat(m)));
     if (idx.some((i) => i < 0)) problems.push(`${r.file} (${r.name}): no longer says ${r.order.filter((_, i) => idx[i] < 0).map((m) => `"${m}"`).join(' and ')}`);
