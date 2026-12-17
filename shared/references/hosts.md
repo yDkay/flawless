@@ -235,8 +235,9 @@ replaces it only once it has passed every check, so a fetch that stops
 (an `ask`, an error, a wrong type, Ctrl-C) leaves an earlier copy as it
 was. A file is named after the link's last path part (a leading `.`
 becomes `-`); `media/.sources.json` records which link each name came
-from, so a fetch of the same link replaces its file and another link of
-that name gets `-2`, `-3` ..., in a later call too. Each line it prints is `saved <file> ...`,
+from, so a fetch of the same link (signed again or not) replaces its
+file and another link of that name gets `-2`, `-3` ..., in a later call
+too, and in a call that runs at the same time. Each line it prints is `saved <file> ...`,
 `ask <host>: <link>`, `refused (<why>): <link>` or
 `not read (<why>): <link>`: a refused or not-read link is named as not
 read, with its link (a file the image check deleted goes under `NOTES`
