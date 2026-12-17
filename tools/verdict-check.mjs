@@ -393,7 +393,7 @@ for (const s of EVENT_SCENARIOS) {
   if (!/disputed ✅ that the audit failed once/.test(untestedB)) problems.push(`${HEAVY} step 7: Untested no longer names the disputed ✅ that took the audit's ❌`);
   if (!/❌ that keeps `not re-checked` \(step 0[^)]*step 3/.test(untestedB)) problems.push(`${HEAVY} step 7: Untested no longer names a ❌ that keeps \`not re-checked\` by step 0 and step 3`);
   if (!/`flaky`/.test(passedB)) problems.push(`${HEAVY} step 7: Passed no longer names a \`flaky\` item`);
-  for (const sentence of passedB.split(/(?<=\.) /)) if (/❌[^.]*not re-checked/.test(sentence) && !/never/.test(sentence)) problems.push(`${HEAVY} step 7: Passed counts a ❌ that keeps \`not re-checked\`: "${sentence}"`);
+  for (const sentence of passedB.split(/(?<=\.) /)) if (/❌[^.]*not re-checked|disputed ✅|audit's ❌/.test(sentence) && !/\bnever\b|\bnot counted\b/.test(sentence)) problems.push(`${HEAVY} step 7: Passed counts a ❌ that keeps \`not re-checked\`, or the disputed ✅ that took the audit's ❌: "${sentence}"`);
   const liteBlocked = place(CLASSIFY_PLACES[4], text[LITE_SKILL]);
   if (liteBlocked && !/the case stays ⬜/.test(liteBlocked)) problems.push(`${LITE_SKILL} step 5: a re-run ⬜ no longer leaves the case ⬜ (classifyLite() says untested)`);
   const litePassed = place(CLASSIFY_PLACES[3], text[LITE_SKILL]);

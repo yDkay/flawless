@@ -532,10 +532,11 @@ no repair); `BRANCH CHANGED` to `HOLD (branch changed)`, `CLI MISSING` to
 gives. An `ERROR <symptom> (Known failures: <the row's symptom words>)`
 gets that row's fix once every subagent in flight has returned (a
 driver row of `references/local-qa.md` in the re-dispatch; a row of
-`<notes>` through the orchestrator, as a stack repair, unless your
-`RESUME` says no pause for it: then its items keep their marks with
-`not re-checked: <the row>`, `lead-brief.md`, When you stop), then one
-re-dispatch; still failing, its items are ⬜ with the symptom. An
+`<notes>` through the orchestrator, as a stack repair), then one
+re-dispatch; still failing, its items are ⬜ with the symptom. When your
+`RESUME` says no pause for that row, there is no repair and no
+re-dispatch: its items keep their marks with `not re-checked: <the
+row>` at once (`lead-brief.md`, When you stop). An
 `ERROR`, or a ⬜, whose reason is a user's ready page failing while
 `<loader> health` passes, with no Known failures row: run `<loader>
 smoke <user>` yourself, once per user, and read its line as
@@ -1436,7 +1437,12 @@ the option tags in parentheses from their headings.
 
 With `preexisting=rerun` the parentheses also name "its pre-existing
 entries". `<c> still untestable` counts every ❌ and ⬜ that keeps
-`not re-checked` (step 0 or step 3) with the ⬜ that survived.
+`not re-checked` (step 0 or step 3) with the ⬜ that survived. The four
+counts are exclusive, each item in one: an item that takes the audit's
+❌ (a ⬜, thin ✅ or disputed ✅ that failed once of two, or once with a
+second run that could not run) counts as flaky or still untestable by
+its sub-line, never as flipped, and writes no flip line; `<b> flipped`
+counts only a mark the audit changed with two runs that agree.
 `<Reviewer.>`: "Reviewer: <r> sheets reviewed: <h> held, <s>
 sent a ruling<, <x> not run><, in code only mode: the smoke check
 failed>." or "Reviewer: no Serious or Blocker sheet." `<Questions.>`: with `questions=premise`, how many went through the

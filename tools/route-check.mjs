@@ -93,12 +93,12 @@ const RULES = [
   {
     name: "heavy phase 2: a Known failures row the RESUME says no pause for is ⬜, not `stack` again",
     file: P2, start: '- `ERROR <symptom> (Known failures', end: '- Any other `ERROR <what>`',
-    must: ['unless your `RESUME` says no pause for it: then those items are ⬜ with the row'],
+    must: ['When your `RESUME` says no pause for that row, there is no `stack` return and no re-dispatch: those items are ⬜ with the row at once'],
   },
   {
     name: "heavy audit: a Known failures row the RESUME says no pause for keeps the items `not re-checked`",
     file: P3, start: 'An `ERROR <symptom> (Known failures', end: "An `ERROR`, or a ⬜, whose reason is a user's ready page failing",
-    must: ['unless your `RESUME` says no pause for it: then its items keep their marks with `not re-checked: <the row>`'],
+    must: ['When your `RESUME` says no pause for that row, there is no repair and no re-dispatch: its items keep their marks with `not re-checked: <the row>` at once'],
   },
   {
     name: 'heavy: the `: account` form is carried to every later lead',
