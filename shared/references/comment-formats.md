@@ -998,7 +998,8 @@ One set per writing, in the ticket folder, with no index:
   knowing whether the command exists; then `groups.json`; then the
   bugfix prompts, each after the writing check (8).
 - **No replay command.** When the copy step prints `RESULT: NOT RUN`,
-  the ticket folder has no `repros/replay`. The writer names the copy step and
+  no new replay command was installed (an earlier one, if any, is left as
+  it was, and may judge by older rules). The writer names the copy step and
   its `DETAIL` line under Blocked, and writes the bugfix prompts as if no defect
   had a replay: every Replay line reads `NO REPLAY: the replay command
   could not be installed`, and steps 1 and 3 run no replay (6.5).
@@ -1513,8 +1514,12 @@ a fixed one.
 - **The replays, first.** Once the stack is proven to serve the head,
   and before any browser re-check, refresh the ticket folder's replay
   command, `node "<this skill's folder>/scripts/replay.mjs" refresh "<ticket folder>"`
-  (it installs the skill's runner again only when the folder's judges by
-  older rules, and never touches a script or `groups.json`), then run from the repo root
+  (it installs the skill's copy again when the folder's is incomplete,
+  judges by older rules or records no sha256 of its files, and never touches
+  a script or `groups.json`). When refresh exits 3 (`RESULT: NOT RUN`, the
+  copy could not be installed) or 64 (a link, or not a ticket folder), run
+  no replay, and the final message says so in one line with its `DETAIL`
+  or usage line. Otherwise run from the repo root
   `"<ticket folder>/repros/replay" group <N>` for each group of `groups.json`
   that holds an open defect, in group order, one at a time, each in one
   foreground Bash call,
