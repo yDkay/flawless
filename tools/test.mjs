@@ -44,6 +44,8 @@ const SELF_TESTS = [
   { file: 'shared/scripts/kept-helpers.mjs', flag: '--self-test' },
   { file: 'shared/scripts/page-script.mjs', flag: '--self-test' },
   { file: 'shared/scripts/qa-config.mjs', flag: '--selftest' },
+  // The replay command's copy step and refresh on broken copies, no browser (the browser group runs the rest).
+  { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest', 'kit'] },
   { file: 'shared/scripts/returns.sh', flag: '--self-test' },
   { file: 'shared/scripts/stage-ledger.sh', flag: '--self-test' },
   { file: 'shared/scripts/tree-id.mjs', flag: '--self-test' },
