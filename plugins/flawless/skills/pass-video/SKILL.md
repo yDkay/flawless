@@ -541,8 +541,9 @@ happy path's length follows its flow. An app that dies mid-run is a
 problem to report, not to fix.
 
 - **VERIFIED** (exit 0): continue.
-- **NOT RUN** (exit 3): something outside the script is missing. Give
-  the user the `DETAIL` line. For a failed sign-in, run
+- **NOT RUN** (exit 3): something outside the script is missing, or the
+  app answered a page with an error status or never got ready (section
+  7). Give the user the `DETAIL` line. For a failed sign-in, run
   `<cfg> smoke <user>` to show which part is down, with the Bash
   timeout at `app.ready.timeoutMs` (or that user's own
   `ready.timeoutMs`) plus 250000, at most 600000 (the loader stops a
@@ -651,6 +652,8 @@ word.
 | `NOT RUN`: no project config | Run from inside the checkout; else the user runs `/flawless:setup` |
 | `NOT RUN`: the project config is not valid (a non-local `app.baseURL`, a removed key, or another problem) | `<cfg> check` lists each problem; the user fixes it with `/flawless:setup` (a repo config is the team's) |
 | `NOT RUN`: sign-in failed | The app is down or the user id is wrong: `<cfg> health`, then `<cfg> smoke <user>` (with the Bash timeout section 4 gives) |
+| `NOT RUN`: a page answered an error status (`the start page <path> answered 500`, or a check's or a step's page) | The app failed there (5xx), the sign-in did not hold or the user may not open it (401, 403), or there is no page there (other 4xx): tell the user, with the `DETAIL` line. Only when that error page is the claim itself, list its status in the script's `allowStatus` |
+| `NOT RUN`: the start page was not ready | It is the config's ready page and the ready signal never showed, or the loading text stayed: the app did not finish loading; `<cfg> smoke <user>` shows why. Do not set `ready: false` to get past it |
 | `NOT RUN`: no Playwright that can record clips | The repo's Playwright is too old; the user sets `browser.playwright` or lets `/flawless:setup` install one into `~/qa/.runtime` |
 | `NOT RUN`: Chromium is not installed | The user runs the install command the line prints |
 | `NOT RUN`: ffmpeg not found | The user installs ffmpeg (macOS: `brew install ffmpeg`) |
