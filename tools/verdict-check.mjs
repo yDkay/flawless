@@ -134,8 +134,8 @@ const SCENARIOS = [
 ];
 
 // The classification, heavy-test's audit (phase-3-audit.md step 0 and step 3). An item's events:
-// run: its mark in the run: 'pass' (a ✅ the audit leaves as it is), 'thin' (a thin or disputed ✅, re-run
-//   with REPEAT ON FAIL), 'fail' (❌), 'blocked' (⬜).
+// run: its mark in the run: 'pass' (a ✅ the audit leaves as it is), 'thin' (a thin ✅, re-run with REPEAT
+//   ON FAIL), 'disputed' (a ✅ step 6's code check disputes, re-run the same way), 'fail' (❌), 'blocked' (⬜).
 // rerun: the audit's blind re-run: 'reproduced' (❌), 'passed' (✅), 'blocked' (a ⬜ that survives),
 //   'not-run' (an error or a code after its retries: it ended ⬜), 'stack-down' (`STACK: down`, CLI missing,
 //   a `ready page:` entry: never sent).
@@ -153,12 +153,14 @@ function classify({ run, rerun, investigation = 'none', cond = 'none', second = 
     if (investigation === 'condition' && cond === 'reproduced') return 'fail';
     return 'flaky'; // the re-run ran and passed: with any investigation result, run or not
   }
-  const ranPass = run === 'thin';
+  const ranPass = run === 'thin' || run === 'disputed';
   if (rerun === 'passed') return 'pass';
   if (rerun !== 'reproduced') return ranPass ? 'thin' : 'untested';
   if (second === 'shows') return 'fail';
   if (second === 'not-shows') return 'flaky';
-  return ranPass ? 'flaky' : 'unchecked'; // a second run that could not run: flaky only when the run passed
+  // A second run that could not run: flaky only for a thin ✅, whose run's pass nothing contradicts; a
+  // disputed ✅ has the code check and the audit's run against it, so it is `not re-checked`, as a ⬜.
+  return run === 'thin' ? 'flaky' : 'unchecked';
 }
 // lite-test's step 5: every ❌ gets one re-run. ✅ there: "Failed once, passed on re-run"; ⬜: "stays ⬜",
 // which output.md 1 counts as untested and as a failure seen but not confirmed: 'unchecked', as heavy.
@@ -170,14 +172,14 @@ function classifyLite({ run, rerun }) {
   return 'unchecked';
 }
 const EVENTS = {
-  run: ['pass', 'thin', 'fail', 'blocked'],
+  run: ['pass', 'thin', 'disputed', 'fail', 'blocked'],
   rerun: ['reproduced', 'passed', 'blocked', 'not-run', 'stack-down'],
   investigation: ['condition', 'other', 'not-run', 'none'],
   cond: ['reproduced', 'not-shows', 'not-run', 'none'],
   second: ['shows', 'not-shows', 'not-run', 'none'],
 };
 const PASSED = ['pass', 'flaky', 'thin'];
-const passSeen = (e) => ['pass', 'thin'].includes(e.run) || e.rerun === 'passed' || e.second === 'not-shows';
+const passSeen = (e) => ['pass', 'thin', 'disputed'].includes(e.run) || e.rerun === 'passed' || e.second === 'not-shows';
 const failSeen = (e) => e.run === 'fail' || e.rerun === 'reproduced';
 // From events to words: each item is { stated, ...events }; heavy items go through classify(), lite's
 // (lite: true) through classifyLite(). Defects are given as in SCENARIOS (a `fail` item's sheet).
@@ -193,6 +195,8 @@ const EVENT_SCENARIOS = [
   { name: 'heavy: a stated ⬜, the audit ❌ once of two', items: [{ stated: true, run: 'blocked', rerun: 'reproduced', second: 'not-shows' }], row: 4 },
   { name: 'heavy: a stated thin ✅, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'thin', rerun: 'reproduced', second: 'not-run' }], row: 4 },
   { name: 'heavy: a stated thin ✅, its re-run errored', items: [{ stated: true, run: 'thin', rerun: 'not-run' }], row: 4 },
+  { name: 'heavy: a stated disputed ✅, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'disputed', rerun: 'reproduced', second: 'not-run' }], row: 2 },
+  { name: 'heavy: a stated disputed ✅, its re-run met a refused ready page', items: [{ stated: true, run: 'disputed', rerun: 'stack-down' }], row: 4 },
   { name: 'heavy: three stated, a ✅ and two ❌ whose re-runs errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 3 },
   { name: 'heavy: two stated ✅ and a ❌ whose re-run errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 4 },
   { name: 'heavy: two stated ✅, a ❌ confirmed Minor', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'reproduced' }], defects: ['minor'], row: 4 },
@@ -334,17 +338,25 @@ for (const s of EVENT_SCENARIOS) {
   for (const r of rows) {
     const [kind = '', sub = '', verdict = ''] = r;
     if (sub.startsWith('`flaky') && /not tested|never ran|not re-run/.test(sub)) problems.push(`${HEAVY} step 3: a \`flaky\` row admits a re-run that was not tested: "${kind}"`);
-    if (sub.startsWith('`flaky') && /never ran|could not run/.test(kind) && !/✅/.test(kind)) problems.push(`${HEAVY} step 3: a \`flaky\` row for a failure whose re-check never ran, with no run that passed: "${kind}"`);
+    if (sub.startsWith('`flaky') && /never ran|could not run/.test(kind) && (!/✅/.test(kind) || /disputed|⬜/.test(kind))) problems.push(`${HEAVY} step 3: a \`flaky\` row for a failure whose re-check never ran, with no run whose pass nothing contradicts: "${kind}"`);
     if (sub.startsWith('`not re-checked') && !/untested|pass not confirmed/.test(verdict)) problems.push(`${HEAVY} step 3: a \`not re-checked\` row is not counted untested: "${kind}"`);
   }
   // The clauses that say what a re-check that never ran becomes, read by meaning: each must say
   // `not re-checked`, and none may make it flaky ("never flaky" aside), wherever it is worded.
   const clauses = (t) => flat(t || '').split(/(?<=\.) (?=[A-Z])|; /);
-  const flakyWord = (c) => /(?<!never )\bflaky\b/.test(c.replace(/`flaky[^`]*`/g, '').replace(/never flaky/g, ''));
+  // "flaky" said as a refusal ("never flaky", "not flaky", "rather than flaky", "instead of flaky") is not
+  // the item made flaky. A trigger clause is read with the clause or sentence after it, so a rule split in
+  // two ("... was never re-checked. It keeps its ❌ as `not re-checked`") reads as one.
+  const flakyWord = (c) => /\bflaky\b/.test(c.replace(/`flaky[^`]*`/g, '').replace(/\b(?:never|not|rather than|instead of|nor)\s+(?:be\s+|as\s+)?flaky\b/g, ''));
   const mustSay = (where, t, trigger, what) => {
-    const hits = clauses(t).filter((c) => trigger.test(c));
-    if (t && !hits.length) problems.push(`${where}: no longer says what ${what} becomes`);
-    for (const c of hits) if (!/`not re-checked/.test(c) || flakyWord(c)) problems.push(`${where}: ${what} is not \`not re-checked\` (or is flaky): "${c}"`);
+    const cs = clauses(t);
+    const at = cs.map((c, i) => (trigger.test(c) ? i : -1)).filter((i) => i >= 0);
+    if (t && !at.length) problems.push(`${where}: no longer says what ${what} becomes`);
+    for (const i of at) {
+      const c = cs[i];
+      const read = /`not re-checked/.test(c) ? [c] : [c, cs[i + 1] || ''];
+      if (!read.some((x) => /`not re-checked/.test(x)) || read.some(flakyWord)) problems.push(`${where}: ${what} is not \`not re-checked\` (or is flaky): "${read.join(' ').trim()}"`);
+    }
   };
   const onReturn = becomes && becomes.slice(becomes.indexOf('**On return**'));
   mustSay(`${HEAVY} step 3, On return`, onReturn, /for the blind re-run of a run ❌/, 'a run ❌ whose blind re-run ended in ⬜');

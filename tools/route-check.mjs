@@ -9,7 +9,8 @@
 // must not. It reads sources only (the sync check proves the copies equal them). A rule fails when its text
 // is gone, a must is missing or a must-not is back: then read the texts it names, and when the change was
 // made on purpose and the situation still has one route, change the rule with it. A must-not may be a
-// pattern: EVERY_REMAINING, below, catches a user's account turned back into a pause or a stack return.
+// pattern or a probe: EVERY_REMAINING, below, catches a user's account turned back into a pause or a stack
+// return.
 // What it cannot catch: the same situation routed again in a text no rule reads, or words that stay while
 // their meaning changes.
 import { readFileSync } from 'node:fs';
@@ -36,8 +37,21 @@ const REPORT = `${PLUGIN}/skills/heavy-test/references/phase-4-report.md`;
 const PREMISE = 'shared/references/premise-check.md';
 const GATE = `${PLUGIN}/skills/heavy-test/references/question-gate.md`;
 // The likeliest way back to a loop: a user's account made a pause or a stack return "when every remaining
-// item needs that user". A clause that says so without "never" fails every rule that carries it.
-const EVERY_REMAINING = /every remaining (?:item|case)s? (?:needs?|waits? on) that user(?:(?!never)[^.])*(?:STATUS: stack|Everything else|pause|HOLD)/;
+// item needs that user". In any sentence that says so (in either word order, or as "most of the step"), a
+// pause, a HOLD, Everything else or a stack return not refused by no, not, never or without (within the
+// three words before it) fails every rule that carries this probe.
+const REMAINING = /every remaining (?:item|case)s?(?: of the (?:step|run))? (?:needs?|waits? on|depends? on|is for) (?:that|this|the|one) user|(?:its|that user's|the user's) (?:items|cases) (?:are|make up) (?:most|all|every one) of the (?:step|run|remaining)/i;
+const LOOP_WORD = /`?(?:STATUS: )?stack`?(?! (?:watch|check|is up|repair))|Everything else|\bpause\b|\bHOLD\b/g;
+function EVERY_REMAINING(part) {
+  for (const sentence of part.split(/(?<=\.) (?=[A-Z(`])/)) {
+    if (!REMAINING.test(sentence)) continue;
+    for (const m of sentence.matchAll(LOOP_WORD)) {
+      const before = sentence.slice(0, m.index).trim().split(/\s+/).slice(-3).join(' ');
+      if (!/\b(?:no|not|never|without|nor)\b/i.test(before)) return sentence.trim();
+    }
+  }
+  return null;
+}
 
 const RULES = [
   // R04: another user's account (a 401 or 403 the ready page rule does not take) blocks only that user's items.
@@ -55,7 +69,7 @@ const RULES = [
   {
     name: "lead brief: `stack` covers the default user's ready page, never another user's account",
     file: LB, start: '## When you stop', end: '- `incomplete`:',
-    must: ["the default user's ready page answers a 401 or 403", "Never for another user's account", "keep their marks with `not re-checked` in step 3"],
+    must: ["the default user's ready page answers a 401 or 403", "Never for another user's account", "keep their marks with `not re-checked` in step 3", 'When your `RESUME` says no pause for a reason, that reason overrides these cases', 'a new reason is still `stack`'],
     not: [EVERY_REMAINING],
   },
   {
@@ -71,9 +85,9 @@ const RULES = [
     not: ['otherwise it is Everything else (at step 0, a question naming a re-seed', EVERY_REMAINING],
   },
   {
-    name: 'heavy SKILL.md: a `stack` return for the same reason is not sent a third time',
+    name: 'heavy SKILL.md: a `stack` return for the same reason gets a third and last lead that finishes the step',
     file: HEAVY, start: '- `stack`: run the ground check', end: '- `incomplete`, a return',
-    must: ['a second time for the same reason', 'is sent a third and last time', 'mark the items still waiting on it ⬜ with that reason', 'That lead writes its output as any lead does'],
+    must: ['a second time for the same reason', 'is sent a third and last time', 'mark the items still waiting on it ⬜ with that reason', 'That lead writes its output as any lead does', 'Only a `stack` return for that same reason while the ground check is still green, or `incomplete`, from that last lead ends the step', 'A `stack` return for another reason, or one whose ground check now fails, goes as `stack` does'],
     not: ['is not sent a third time', "as `incomplete`'s last try says (flip it DONE"],
   },
   {
@@ -90,7 +104,7 @@ const RULES = [
   {
     name: "lite: an untaken 401 or 403 is that user's cases ⬜, no pause and no other re-dispatch",
     file: LITE, start: "| `ERROR`, or a ⬜, whose reason is a user's ready page failing", end: '| `ERROR <what>` with no row |',
-    must: ["(that user's account), for a user other than the default one: that user's cases are ⬜ at once", 'no pause and no other re-dispatch, even when every remaining case needs that user', 'A seeded user to fix', 'For the default user (`<cfg> get users.default`), whose page every case opens: pause once with that step', 'the run goes on to step 6 with no second pause'],
+    must: ["(that user's account), for a user other than the default one: that user's cases are ⬜ at once", 'no pause and no other re-dispatch, even when every remaining case needs that user', 'A seeded user to fix', 'For the default user (`<cfg> get users.default`), whose page every case opens: pause once with that step', 'that user\'s cases are ⬜ with the re-seed step and no re-dispatch', 'the other cases go on as usual, and there is no second pause'],
     not: [EVERY_REMAINING],
   },
   {
@@ -131,30 +145,33 @@ const RULES = [
   {
     name: "heavy sign-in: the ready page's status is read, not only its ready signal",
     file: P2, start: '## The browser: the Playwright CLI', end: '## 1. Locate the checklist',
-    must: ["performance.getEntriesByType('navigation')[0]?.responseStatus || 0", '`0` means the browser cannot tell', "except one the user's allowed statuses list", '`<ready path> (allow: 404)`', 'an error status its allowed statuses do not list is a stack problem'],
+    must: ["performance.getEntriesByType('navigation')[0]?.responseStatus || 0", '`0` means the browser cannot tell', "except one the user's allowed statuses list", '`ALLOWED STATUSES: <user> <statuses>; ...`', 'never inside the ready path', 'an error status its allowed statuses do not list is a stack problem'],
     not: ['answers 400 or more is a stack problem', /\[0\]\.responseStatus/],
   },
   // A ready page whose 404 is allowed (ready.allowStatus) still works: each dispatch carries the list.
   {
     name: 'run brief: the stack check before the first item honours the allowed statuses',
     file: RB, start: 'Before the first item, also confirm the stack:', end: '## Reading code',
-    must: ['except one its `(allow: ...)` lists'],
+    must: ["except one your dispatch's `ALLOWED STATUSES:` line lists for that user"],
     not: ['answers below 400'],
   },
   {
     name: "run brief: the dispatch gives each user's allowed statuses",
     file: RB, start: 'Your dispatch gives:', end: '- the branch, the recorded HEAD sha',
-    must: ['`(allow: <statuses>)`'],
+    must: ['`<ready path>`, a bare path', '- `ALLOWED STATUSES:`'],
+    not: ['(allow:'],
   },
   {
     name: "heavy phase 2: the run dispatch gives each user's allowed statuses",
     file: P2, start: '## 3. Dispatch the run subagents', end: '## 4. Fight every white box',
-    must: ["users' `<ready path>`, with `(allow: <statuses>)` after it"],
+    must: ["users' `<ready path>`, each a bare path", '- `ALLOWED STATUSES:` each of those users'],
+    not: ['(allow:'],
   },
   {
     name: "heavy audit: the re-run dispatch gives each user's allowed statuses",
     file: P3, start: '- `<baseURL>` and the group', end: '- the branch, `<sha>`',
-    must: ['`(allow: <statuses>)`'],
+    must: ['ready paths, each a bare path', '- `ALLOWED STATUSES:`, as phase 2\'s dispatch gives it'],
+    not: ['(allow:'],
   },
   // R04 and R03: the final message and the question checks know the new outcomes.
   {
@@ -194,7 +211,7 @@ for (const r of RULES) {
   const part = text.slice(at, end);
   for (const m of r.must || []) if (!part.includes(flat(m))) problems.push(`${r.file} (${r.name}): no longer says "${m}"`);
   for (const m of r.not || []) {
-    const hit = m instanceof RegExp ? (part.match(m) || [])[0] : part.includes(flat(m)) && m;
+    const hit = typeof m === 'function' ? m(part) : m instanceof RegExp ? (part.match(m) || [])[0] : part.includes(flat(m)) && m;
     if (hit) problems.push(`${r.file} (${r.name}): says again "${hit}"`);
   }
   if (r.order) {
