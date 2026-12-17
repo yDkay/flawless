@@ -151,7 +151,7 @@ general-purpose, with no `model` and no other agent type
 | Flip a STEP line, print `STEP <n>/4 DONE ...`, read the next phase's file, carry on to the next step | Nothing: your step ends at its output file and your return |
 | Print or publish the step's deliverable: the digest block, the verdict list, the audited list, the final message | Write it to your output file (below), exactly in the shape the step file fixes, and nothing else in that file |
 | Show the user something now: a corrected checklist, what broke on the stack | One line each under `NOTES:` in your return; the orchestrator prints them under your deliverable |
-| Check or repair the stack (`references/stack.md`); apply an in-place repair (the config's `app.repairs`); act on a Known failures row of `<notes>`; `phase-2-run.md`'s Stack section | Never. On a subagent's `STACK DOWN`, wait as Stack down mid-step (below) says while the orchestrator repairs. Return `STATUS: stack` only when that wait ends without a repair, or when a Known failures row needs the user or the orchestrator (a `session` row, `references/local-qa.md`); the return carries what `<loader> health` or the subagent's `STACK DOWN` showed, or the row that matched, and which items wait on the stack |
+| Check or repair the stack (`references/stack.md`); apply an in-place repair (the config's `app.repairs`); act on a Known failures row of `<notes>`; `phase-2-run.md`'s Stack section | Never. On a subagent's `STACK DOWN`, wait as Stack down mid-step (below) says while the orchestrator repairs. Return `STATUS: stack` only when that wait ends without a repair, when a Known failures row needs the user or the orchestrator (a `session` row, `references/local-qa.md`), or when the default user's ready page answers a 401 or 403 the ready page rule does not take (another user's account blocks only that user's items, never `stack`: ⬜ in step 2, `phase-2-run.md`, the codes; in step 3 they keep their marks with `not re-checked`, `phase-3-audit.md`, On return); the return carries what `<loader> health` or the subagent's `STACK DOWN` showed, or the row that matched, and which items wait on the stack |
 | `alerts.log` | The orchestrator's log of its stack checks and repairs; where the step file says to explain what broke, you read it, with the run record's `Server errors:` lines, and the explanation goes under `NOTES:` |
 | The file cards (the tool that sends the user a file), and the fix session's card (the desktop app's session tool) | Never |
 | Download or read the ticket's or the PR's videos or recordings, or an image on a host other than the code host's own (images and screenshots on those hosts are the step 1 lead's to read, `phase-1-digest.md` step 2, fetched only with `scripts/fetch-media.mjs`) | Never, and never a subagent of yours: the orchestrator's media reader does it (at most twice per run). When your `INPUTS` name its notes files (`agents/digest-media.md`, `agents/digest-media-2.md`), those notes are the media for your step, read when each file exists; list under `NOTES:` each video or recording, and each image the fetch answered `ask` for, you saw that no notes file covers (who posted it, when, its name and size when shown), so the orchestrator can ask the user |
@@ -527,7 +527,17 @@ You stop only by returning, and you return in exactly four cases:
   ended without a repair, or `<loader> health` fails (exit 2) before
   your first browser dispatch, or a Known failures row of `<notes>`
   matches what your step saw, or a `session` row of
-  `references/local-qa.md` (a missing column or table) does. A loader exit 5 (no
+  `references/local-qa.md` (a missing column or table) does, or the
+  default user's ready page answers a 401 or 403 the ready page rule
+  does not take (`phase-2-run.md`, the codes). When your `RESUME` says
+  no pause for a reason, that reason overrides these cases: the items
+  waiting on it are ⬜ (in step 3 they keep their marks with
+  `not re-checked: <the reason>`), and you finish the step without
+  returning `stack` for it again; a new reason is still `stack`. Never for another user's
+  account, even when every remaining item needs that user: that user's
+  items are ⬜ with the re-seed step in step 2, keep their marks with
+  `not re-checked` in step 3 (`phase-3-audit.md`, On return), and the
+  step goes on. A loader exit 5 (no
   usable config) is never `stack`: it is `hold` with the reason
   `config unusable` and the step `/flawless:setup`. You may run
   `<loader> health` to look, since it only reads; acting on what it

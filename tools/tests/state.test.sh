@@ -210,6 +210,11 @@ paused"
   [ "$RC" -eq 4 ]; is "$P the placeholder line is refused even beside a fresh failed check"
   full; printf '2026-11-18T07:00:00.000Z health exit 0\n2026-11-18T07:01:00.000Z smoke exit 0\n' > "$D/ground-check.log"; st "$F" hold 2 'stack: the api does not answer'
   [ "$RC" -eq 4 ]; is "$P a log of passing checks is refused"
+  # Recheck R04: the log names no user, so another user's failed smoke under the default user's newer
+  # passing one is refused. That is why another user's account (a 401 or 403 the ready page rule does not
+  # take) is never a stack: HOLD: phase-2-run.md's codes make that user's items ⬜ and go on.
+  full; printf '2026-11-18T07:00:00.000Z health exit 0\n2026-11-18T07:01:00.000Z smoke exit 2\n2026-11-18T07:02:00.000Z smoke exit 0\n' > "$D/ground-check.log"; st "$F" hold 2 'stack: smoke bob answered 403'
+  [ "$RC" -eq 4 ] && [ "$(line 2)" = "STEP 2 run    : PENDING" ]; is "$P another user's failed smoke under a newer passing default smoke is refused"
   full; printf '2026-11-18T07:00:00.000Z health exit 1 (then a note)\n' > "$D/ground-check.log"; st "$F" hold 2 'stack: x'
   [ "$RC" -eq 4 ]; is "$P a line that does not end with the exit code is not read"
   full; printf '2026-11-18T07:00:00.000Z health exit 1\n' > "$D/ground-check.log"; touch -t "$(ago 25)" "$D/ground-check.log"; st "$F" hold 2 'stack: x'

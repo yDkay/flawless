@@ -107,8 +107,12 @@ changing one.
   `flaky` for the user (when the blind re-run saw what its own
   expectation says and the run held the item to another, no
   investigation: it is an ambiguous specification, a question); an
-  investigation that cannot run makes it flaky too, never untestable.
-  Never a second investigation.
+  investigation that cannot run, after a blind re-run that passed, makes
+  it flaky too. `flaky` needs a pass and a fail, both seen: a failure
+  whose re-check never ran (the stack down for the audit, or a re-run
+  that ended in errors) keeps its ❌ as `not re-checked`, untested and
+  in front of the user as a ruling, never set aside and never counted as
+  a pass. Never a second investigation.
 - **Blame reads the merge base, mechanically first.** Every attribution
   compares against the merge base of `<remote>/<base>` and HEAD, and
   for a merged PR against the base it had when it merged, both from

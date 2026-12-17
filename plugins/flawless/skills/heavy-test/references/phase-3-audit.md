@@ -208,9 +208,11 @@ this paragraph.
 When your dispatch's `STACK:` says `ready page: <status> for <user>`
 (one entry per user), every item that needs that user keeps the run's
 mark with `not re-checked: ready page <status> for <user>` (or `not
-re-checked: migration <name> not applied`), as `STACK: down` below
-does: none is re-run into a page that cannot open. An entry
-that names no migration and has no `(seen by the ground check)` X line
+re-checked: migration <name> not applied`, or, for an entry that ends
+`: account`, `not re-checked: ready page <status> for <user>
+(account)`), as `STACK: down` below does: none is re-run into a page
+that cannot open. An entry that names no migration, is not an account,
+and has no `(seen by the ground check)` X line
 on the list (the page broke after step 2 had started) gets one now,
 added as an audit-born X line in that form, its `Expected` and `Log:`
 lines from the lines `alerts.log` holds for it; it takes its re-run
@@ -223,9 +225,9 @@ When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
 line `not re-checked: <that reason>`, enters no write-up, counts as
-still untestable in the Audit line, is named under Blocked, and keeps
-the verdict off the plain pass word, so no run-seen result reads as a
-confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
+still untestable in the Audit line, is named under Blocked (a ❌ is
+a ruling too, step 7), and keeps the verdict off the plain pass word,
+so no run-seen result reads as a confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
 untested and such a ✅ is tested, a pass not confirmed. The rest of the
 audit goes on. When the stack is up but the run
 folder has no `pw` wrapper, write it with
@@ -446,7 +448,8 @@ Once, as phase 2's dispatch gives them:
 - `SKILL DIR:`;
 - the repo root;
 - `NOTES:`;
-- `<baseURL>` and the group's users' ready paths;
+- `<baseURL>` and the group's users' ready paths, each a bare path;
+- `ALLOWED STATUSES:`, as phase 2's dispatch gives it;
 - the branch, `<sha>`, clean or dirty, and `<base sha>`;
 - the served-code marker pair phase 2 used, or one picked once before
   your first dispatch as `references/local-qa.md` says, or `none`;
@@ -474,16 +477,24 @@ or never ran (a sweep case), the audit's re-run is the only one, so its
 dispatch says `REPEAT ON FAIL`: an item it marks ❌ it runs once more
 from a fresh sign-in on fresh data (prefix `<its prefix>2-`, the trace
 named after its script with `-again`, `traces/<script>-again.zip`), its
-block carries `- Second run: shows or does not show (<one clause>)`,
-and its return clause ends `(twice)` or `(once of two)`.
+block carries `- Second run: shows or does not show (<one clause>)`, or
+`- Second run: not run (<the error>)` when it could not run, and its
+return clause ends `(twice)`, `(once of two)` or `(once, second run not
+run)`. "Once of two" always means two runs.
 
 What a failure that did not show twice becomes, by kind (each keeps its
-❌ and enters no write-up):
+❌, or, for an item the run did not fail, takes the audit's ❌ as its
+mark, and enters no write-up). `flaky` means a run of the item failed and
+another run of it passed, both seen; a failure whose re-check never ran
+is `not re-checked`, never flaky:
 
 | Kind | Sub-line | The verdict | Where the user sees it |
 |---|---|---|---|
-| A run ❌ the audit did not reproduce, after its one investigation | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (<passed, or not tested: its reason>); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
-| A ⬜, thin ✅, or disputed ✅ that showed once of two | `flaky: failed in one of the audit's two runs from reset (<what it saw>)` | at least "with notes" | a ruling |
+| A run ❌ whose audit re-run ran and did not show it, after its one investigation | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (passed); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
+| A run ❌ whose audit re-run never ran (it ended ⬜, or in an error or a code after its retries) | `not re-checked: <the code, error or ⬜ reason>; failed in the run (<the run's got, from the verdict list>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
+| A ⬜, thin ✅, or disputed ✅ that showed once of two (its second run ran) | `flaky: failed in one of the audit's two runs from reset (<what it saw>)` | at least "with notes" | a ruling |
+| A ⬜, or a disputed ✅ (step 6's code check and the audit's run both say it fails), that the audit failed once and whose second run could not run | `not re-checked: second run <the error>; failed in the audit's first run (<what it saw>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
+| A thin ✅ the audit failed once whose second run could not run | `flaky: passed in the run, failed in the audit's first run (<what it saw>); second run not run (<the error>)` | at least "with notes" | a ruling |
 | A sweep case that showed once of two | `flaky (sweep): <what it saw>` | unchanged | the record only |
 | A pre-existing entry the audit did not reproduce | `flaky: <as the first row>` | unchanged | its line in the section, no ticket draft or task suggestion |
 
@@ -522,15 +533,44 @@ gives. An `ERROR <symptom> (Known failures: <the row's symptom words>)`
 gets that row's fix once every subagent in flight has returned (a
 driver row of `references/local-qa.md` in the re-dispatch; a row of
 `<notes>` through the orchestrator, as a stack repair), then one
-re-dispatch; still failing, its items are ⬜ with the symptom. Any other
-`ERROR <what>` gets one re-dispatch, then ⬜. An investigation and its
+re-dispatch; still failing, its items are ⬜ with the symptom. When your
+`RESUME` says no pause for that row, there is no repair and no
+re-dispatch: its items keep their marks with `not re-checked: <the
+row>` at once (`lead-brief.md`, When you stop). An
+`ERROR`, or a ⬜, whose reason is a user's ready page failing while
+`<loader> health` passes, with no Known failures row: run `<loader>
+smoke <user>` yourself, once per user, and read its line as
+`phase-2-run.md`'s codes do. The default user's 401 or 403 that the
+ready page bullet does not take is `STATUS: stack` with the smoke's
+line, as there, and nothing more: the ground check fails too, and the
+HOLD follows. Any other user's account, and a status the bullet takes
+for any user: send the rest of the `NOT RUN` line again without that
+user, carry the `BLOCKED: ready page: ...` line in your return (with
+its `: migration <name> not applied` or `: account`), and the items of
+that user whose blind re-run is the one that could not run keep their
+marks with `not re-checked: ready page <status> for <user>` (and its
+`(account)` or migration), as step 0 says for such an entry: none is
+re-run into that page, and an X line is filed only where step 0 files
+one. An investigation, or a re-run with a missed condition, that meets
+that page after a blind re-run that passed ends in ⬜ for the
+investigation, below: the item is flaky. Any other `ERROR <what>` gets one re-dispatch, then
+⬜. An investigation and its
 re-run with a missed condition follow the same rules. A re-dispatch of
 either (after a stack repair, an error, a missing field) is the same
-dispatch again, never a second investigation. Where those rules would
-end in ⬜, the item is instead flaky by the table's first row, with
-`investigation: not run (<the code or error>)` or, for the re-run, the
-investigation's reason: a failure the run saw is never set aside as
-untestable.
+dispatch again, never a second investigation. Where those rules end in
+⬜ for the blind re-run of a run ❌, its failure was never re-checked:
+it keeps its ❌ with the table's `not re-checked` row, never flaky and
+never ⬜, and gets no investigation (there is no second record to
+compare). The failure the run saw stays in front of the user, as a
+ruling and under Blocked, and never counts as a pass nobody saw. Where
+they end in ⬜ for the investigation, or for its re-run with a missed
+condition, after a blind re-run that ran and did not show the failure,
+the item is flaky by the table's first row, with `investigation: not
+run (<the code or error>)` or, for the re-run with the condition, the
+investigation's reason. Where they end in ⬜ for the second run of a
+`REPEAT ON FAIL` item (its block's `- Second run: not run (<the
+error>)`), the item takes the table's row for a second run that could
+not run.
 
 **Branch changed.** The subagents log each served-code check in
 `run-record.md` as `## served <ISO time>: ok` or `missing`. When the
@@ -547,7 +587,12 @@ Then weigh each item's line:
 
 - **Every ❌:** the re-run must reproduce it, compared with the blind
   expectation. One that reproduces has its two reproductions and goes
-  to step 4. One that does not is never silently flipped:
+  to step 4. One whose re-run never ran (it ended ⬜, or in an error
+  or a code after its retries) keeps its ❌ as `not re-checked` (On
+  return, above), once a re-run ⬜ whose reason a skeptic would not
+  accept has gone, once, to a fresh audit re-run told to fight it, as
+  Every ⬜ says. One whose re-run ran and did not reproduce it is never
+  silently flipped:
   - When the blind expectation differs from the expected result the run
     held it to (the item's own, or the X line's `Expected` side), and
     the re-run saw what the blind expectation says: the two checks read
@@ -576,8 +621,9 @@ Then weigh each item's line:
     block `## audit <n>. <first words> (cond)`, step log
     `agents/audit-steplog-<n>-cond.md`. A ❌ there is the second
     reproduction (with the run's fail) and goes to step 4. Any other
-    answer, or a re-run with the condition that does not reproduce
-    either, makes the item **flaky** by the table's first row, the
+    answer (the blind re-run ran and passed), or a re-run with the
+    condition that does not reproduce either, makes the item **flaky**
+    by the table's first row, the
     investigation's reason and evidence added to its flaky line. There
     is never a second investigation. A run ❌, a run-born X line, and a
     pre-existing entry get one; an item only the audit failed does not,
@@ -600,13 +646,19 @@ Then weigh each item's line:
   gets that row's fix first; one whose reason is
   `needs <user>, not in my dispatch` is re-dispatched once with that
   user's browser named. A ⬜ the re-run turns into ❌ twice is a confirmed
-  fail and goes to step 4; once of two is flaky (the table).
+  fail and goes to step 4; once of two is flaky (the table); once, with
+  a second run that could not run, is `not re-checked` (the table).
 - **Every thin ✅:** run as a ❌ is run, with `REPEAT ON FAIL`. One that
-  fails twice is a new ❌ and goes to step 4; once of two is flaky (the
-  table); one that passes keeps its ✅.
+  fails twice is a new ❌ and goes to step 4; once of two, or once with
+  a second run that could not run, is flaky (the table: its run passed);
+  one that passes keeps its ✅; one whose re-run never ran (it ended ⬜,
+  or in an error after its retries) keeps its ✅ with
+  `not re-checked: <the error>`, a pass not confirmed.
 - **Every pre-existing entry** (`preexisting=rerun`): run as a ❌ is run.
   One that reproduces goes to step 4; one that does not keeps its line
-  in the section as the table's last row says.
+  in the section as the table's last row says; one whose re-run never
+  ran keeps its line with `not re-checked: <the reason>`, unchanged
+  otherwise.
 - An **audit-born sighting** is an `OUTSIDE` line a re-run returns
   (steps 3, 6, and 6b), or an `ALSO SEEN` line the reviewer returns,
   that matches nothing already held: no X line on the list, no ❌ the
@@ -1081,7 +1133,13 @@ it may flip: step 3's dispatch and on-return rules, with
 block `## audit <n> pass`, step log `agents/audit-steplog-<n>-pass.md`,
 and the data prefix `AUDIT-PASS-` (`AUDIT-G<k>-PASS-` for a parallel
 group). A code-only doubt never flips an item's mark or enters a
-write-up, and one that cannot be re-run becomes a question. A ✅ that
+write-up. A disputed ✅ whose re-run cannot run (it ended ⬜, or in an
+error after its retries, a refused ready page included) keeps its ✅
+with `not re-checked: <the reason>`, a pass not confirmed, and its
+dispute becomes a question. A disputed ✅ that the audit failed once and
+whose second run could not run takes step 3's table row for it: it
+takes the audit's ❌ as its mark with `not re-checked`, a failure seen
+and not confirmed, untested and never passed. A ✅ that
 flips to ❌ here (twice) is a new fail: steps 4, 5, and 5b, its `-pass`
 files in place of step 3's.
 
@@ -1138,7 +1196,10 @@ added to reach it.
    `(ticket draft)` or `(task suggestion)`, by `baseBugs`. On the
    branch, it is an
    audit-born sighting on the changed path (step 3): the bar, a sheet.
-   One that showed once of two is `flaky (sweep)`, in the record only.
+   One that showed once of two is `flaky (sweep)`, in the record only;
+   one that failed once and whose second run could not run is
+   `not re-checked (sweep): <what it saw>; second run <the error>`, in
+   the record only.
 5. Every case a critic returned runs, and nothing stops a case
    partway; the Audit line's sweep part says how many ran.
 
@@ -1158,10 +1219,15 @@ what that table's terms are in a full run:
   counts by its mark). X lines, sweep cases and audit-born sightings
   are not items.
 - **Untested.** An item that ends ⬜, and a ❌ that keeps
-  `not re-checked` (step 0, for a stack that is down). A ✅ that keeps
-  `not re-checked`, and a `flaky` item, count as tested.
+  `not re-checked` (step 0, for a stack that is down; step 3, for a
+  re-check that never ran, a ⬜ or a disputed ✅ that the audit failed
+  once and whose second run could not run included, which take the
+  audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
+  count as tested.
 - **Passed.** An item that ends ✅, with `not re-checked` or without,
-  and a `flaky` item.
+  and a `flaky` item (one a run saw pass). A ❌ that keeps
+  `not re-checked` never counts as passed, a disputed ✅ that took the
+  audit's ❌ included.
 - **Stated.** An item whose `Source:` is the ticket, the PR, or a
   commit or doc, or that carries a plan tag.
 - **A defect.** A confirmed claim sheet, at the sheet's severity, never
@@ -1172,7 +1238,7 @@ what that table's terms are in a full run:
   many were held back ("3 minors held back by the page"). A sheet that
   ends `mark`, or reads `disagrees`, counts like any other.
 - **A failure seen but not confirmed.** A ❌ that keeps
-  `not re-checked`, or a `flaky` item other than a sweep case's or a
+  `not re-checked` (step 0 or step 3), or a `flaky` item other than a sweep case's or a
   pre-existing entry's. Where a rule of this file makes the verdict at
   least "with notes", it means row 4 of that table or a row above it.
 - **A pass not confirmed.** A ✅ that keeps `not re-checked`.
@@ -1188,13 +1254,13 @@ while the option still reads `review-gate`, use the `greenlight` words
 anyway.
 
 **The rulings.** Every finding a rule leaves for the user to decide is
-a ruling: a reviewer's `yes`; a flaky failure (not a sweep case's or a pre-existing entry's, which the table keeps out); an undecided attribution;
+a ruling: a reviewer's `yes`; a flaky failure (not a sweep case's or a pre-existing entry's, which the table keeps out); a ❌ kept `not re-checked` (step 0 or step 3); an undecided attribution;
 a `reach: no screen` finding of Blocker or Serious grade; a `needs judgment`
 attribution the subagent decided; a Mechanism phase 4 finds
 contradicted (phase 4 adds those). Rank them: first the ones whose
 answer would change the verdict words (a `yes` on a Serious or Blocker
-sheet's severity or verdict, a flaky or `no screen` failure that would
-be Serious or Blocker), then the ones that would move a severity or an
+sheet's severity or verdict, a flaky, `not re-checked` or `no screen`
+failure that would be Serious or Blocker), then the ones that would move a severity or an
 attribution, then the rest, each group in item order. The first three
 go under **For you to rule on**, the rest under **Other rulings**, which
 phase 4 keeps in the record only. With three or fewer rulings, every one
@@ -1271,6 +1337,7 @@ orchestrator, and carried by phase 4 into the record's appendix
   - <Only when the verdict flipped: was ✅/❌/⬜, why the original was
     wrong, evidence.>
   - <Only when it applies, one line each: `flaky: <as step 3>`;
+    `not re-checked: <as step 0 or step 3>`;
     `question, not a defect: <why the expectation is ungrounded>`;
     `ambiguous specification: <reading A>, or <reading B>`;
     `attribution undecided: <why>`; `exposed: <the base fault, and the
@@ -1371,7 +1438,14 @@ the option tags in parentheses from their headings.
 `**Audit:** <N> re-run (the run's ❌ and ⬜, what it found outside the checklist, and its thin ✅): <a> confirmed twice, <f> flaky, <b> flipped, <c> still untestable. Attribution: <k> by the helper alone, <j> judged (exposed or pre-existing), <u> undecided. <Reviewer.> Pass-claim check: <v> of <T> ✅ checked against the code<, widened after a wrong pass>: <w> wrong; the other <P> ✅ stand as the run marked them. <Questions.> <Sightings.> <Sweep, when on.>`
 
 With `preexisting=rerun` the parentheses also name "its pre-existing
-entries". `<Reviewer.>`: "Reviewer: <r> sheets reviewed: <h> held, <s>
+entries". `<c> still untestable` counts every ❌ and ⬜ that keeps
+`not re-checked` (step 0 or step 3) with the ⬜ that survived. The four
+counts are exclusive, each item in one: an item that takes the audit's
+❌ (a ⬜, thin ✅ or disputed ✅ that failed once of two, or once with a
+second run that could not run) counts as flaky or still untestable by
+its sub-line, never as flipped, and writes no flip line; `<b> flipped`
+counts only a mark the audit changed with two runs that agree.
+`<Reviewer.>`: "Reviewer: <r> sheets reviewed: <h> held, <s>
 sent a ruling<, <x> not run><, in code only mode: the smoke check
 failed>." or "Reviewer: no Serious or Blocker sheet." `<Questions.>`: with `questions=premise`, how many went through the
 premise check, how many confirmed, how many answered on record, how

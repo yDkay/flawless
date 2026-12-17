@@ -132,9 +132,19 @@ it, Whose step). Then:
   of the app runs, the log `<notes>` names shows no error at boot (the
   crash at boot, below, wins), and no Known failures row matches, whatever
   its step. A 401 or 403 also needs the diff or a dirty file to touch
-  that route, its guards, roles, permissions or the sign-in; otherwise it
-  is Everything else (at step 0, a question naming a re-seed or the
-  user's entry in `users.list`). When it applies: no repair, no restart,
+  that route, its guards, roles, permissions or the sign-in. A 401 or
+  403 it does not take is that user's account, a step for the user's
+  hands (a re-seed, or the user's entry in `users.list`): for the
+  default user, whose page the ground check opens, Everything else (at
+  step 0, a question naming that step); for another user (a lead's
+  `BLOCKED: ready page: <status> for <user>: account` line), no HOLD and
+  no question, since only that user's items wait on it: append the line
+  to `blocked.md` and add `<status> for <user>: account` to the `ready
+  page:` part of every later lead's `STACK:`; the final message's To do
+  carries it (`comment-formats.md` 10.3, A seeded user to fix). That
+  holds even when every remaining item needs that user: a user's
+  account is never a stack HOLD. When the bullet takes the status (the
+  diff touches it, or it is a 5xx): no repair, no restart,
   no HOLD, and who caused it is step 3's to find. Append the smoke's
   line and the log lines `<notes>` names for that moment to `alerts.log`
   and `blocked.md`, and send every later lead with `STACK: up (checked
@@ -146,7 +156,8 @@ it, Whose step). Then:
   later ground check whose smoke passes drops the default user from
   `ready page:`. A re-test: `retest.md`, its ground check. The default
   user is the ground check's; another user's comes from a lead's
-  `BLOCKED` line (`phase-2-run.md`, the codes).
+  `BLOCKED` line (`phase-2-run.md`, the codes), with its `: account`
+  when it is that user's account.
 - **Everything else**, a step only the user's hands can take (start or
   restart a piece, install something). When nothing of the app runs
   (Starting the app, below, says what counts) and the config sets

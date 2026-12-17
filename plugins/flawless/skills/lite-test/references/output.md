@@ -486,7 +486,10 @@ section 10, read in full now, filled from the report and nothing else:
   from the On your behalf line, a migration that breaks other branches
   on a shared database (item 10) and the app the run started with its
   stop command (item 11); under a `none` verdict, the Blocked pointer
-  (item 12); with `baseBugs=task`, the task line (item 13).
+  (item 12); with `baseBugs=task`, the task line (item 13); each user
+  whose ready page answered a 401 or 403 that was that user's account
+  (`stack.md`, A ready page that answers an error), the re-seed line
+  (item 14).
 - **The comments** (10.2), each in its folded block, byte for byte as
   checked: with `dev`, one block, `fold="Comment for <TICKET>"`; with
   `qa`, the pass block, `fold="Pass comment for <TICKET>"`, then, when a

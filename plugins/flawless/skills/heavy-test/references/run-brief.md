@@ -215,7 +215,10 @@ On a miss (another branch or sha, or `served` exit 1), return
 `NOT RUN: <items>: BRANCH CHANGED` for the item you were about to run
 and every one after it. Before the first item, also confirm the stack:
 `<loader> health` all `ok` (a `FAIL` line: Limits), then the user's
-ready page loads with no error banner.
+ready page loads with no error banner and answers no error status
+(400 or more) except one your dispatch's `ALLOWED STATUSES:` line
+lists for that user (the browser section, after the sign-in line: its
+`responseStatus`).
 
 ## Reading code
 
@@ -307,7 +310,9 @@ Your dispatch gives:
   (the whole digest, numbered: read it in full first), and your group's
   item numbers;
 - `SKILL DIR`, the repo root, `NOTES`, `<baseURL>`, and each user's
-  `<ready path>`;
+  `<ready path>`, a bare path;
+- `ALLOWED STATUSES:` the error statuses a user's ready page may answer
+  (a 404 fallback), per user, or `none`;
 - the branch, the recorded HEAD sha, whether the run started clean or
   dirty, the base sha, the served-code marker pair or `none`, and the
   ticket id;
@@ -517,8 +522,11 @@ say in your block how.
   `traces/audit-item-<n>-r2-again.zip`). Add the line
   `- Second run: shows or does not show (<one clause>)` to the item's
   block, and end its return clause with `(twice)` or `(once of two)`.
-  Its mark stays ❌ either way; the session that sent you labels
-  `once of two`.
+  When the second run cannot run (an error after its retries, a ⬜),
+  the line is `- Second run: not run (<the error>)` and the clause ends
+  `(once, second run not run)`: "once of two" always means two runs.
+  Its mark stays ❌ either way; the session that sent you labels each
+  of the three outcomes.
 - **A ⬜:** the full toolkit of mode `run`, its techniques and its fight.
 - **The investigation.** A run ❌ that a re-run did not reproduce may
   get one investigation dispatch, the one audit dispatch that is not

@@ -278,10 +278,26 @@ exit 2 means the app does not answer or the sign-in failed: run
 `ERROR sign-in failed for <user>` (local-qa.md's Known failures has the
 row). Its exit 1 is `CHROMIUM MISSING`; its exit 5 (no usable config) is
 `ERROR no usable config`. Before the first item the page must load
-ready (the config's `app.ready` signal) with no error banner; one that
-does not is a stack problem, never an item's ❌. `<loader> health` with
+ready (the config's `app.ready` signal) with no error banner, and
+answer no error status (400 or more) except one the user's allowed
+statuses list, as the loader's smoke requires. The allowed statuses are
+the user's `ready.allowStatus`, else `app.ready.allowStatus` (a 404
+fallback page): a dispatch gives them on a line of their own,
+`ALLOWED STATUSES: <user> <statuses>; ...` (`ALLOWED STATUSES: owner
+404`), or `ALLOWED STATUSES: none`, never inside the ready path, which
+the sign-in line pastes into `goto` as it is; a session that signs in
+itself reads them with `<loader> get users` and `<loader> get
+app.ready`. A page
+that shows the ready signal can still answer 401, 403 or 500, so read
+its status once it is ready:
+`<pw> -s=$B --raw eval "performance.getEntriesByType('navigation')[0]?.responseStatus || 0"`
+(the answer of the page the browser is on, after any redirect). `0`
+means the browser cannot tell (no navigation entry, or a browser that
+does not report it): then the ready signal decides. A page that is not
+ready, shows an error banner, or answers an error status its allowed
+statuses do not list is a stack problem, never an item's ❌. `<loader> health` with
 a `FAIL` line is `STACK DOWN`; every check `ok` with the page failing
-is `ERROR <the banner or the failure, quoted>`. The ground check's X
+is `ERROR <the banner, the status, or the failure, quoted>`. The ground check's X
 line (Before step 2) is the one item whose subject is the ready page:
 its action is `<loader> smoke <user>`, whose line is its evidence. An `open` that fails
 because the app does not answer has still started the browser: close
@@ -619,7 +635,10 @@ sign-in cannot reach a ready page (`references/stack.md`, When it
 fails): send no item that needs that user, so no subagent opens it and
 no `ERROR` re-dispatch follows. An entry that ends `: migration <name>
 not applied` makes each such item ⬜ with `migration <name> not
-applied`, and nothing more. Any other makes each ⬜ with `the ready page
+applied`, and nothing more. An entry that ends `: account` (a 401 or
+403 that is that user's account, the codes below) makes each such item
+⬜ with `the ready page answers <status> for <user>: re-seed <user> or
+fix its users.list entry`, and nothing more. Any other makes each ⬜ with `the ready page
 answers <status> for <user>`, and gives that user one X line under
 "Found outside the checklist", in step 6's form: `X<k>. Signed in as
 <user>, open the ready page <ready path>, then check the status it
@@ -793,7 +812,10 @@ this session's own:
   group's item numbers;
 - `SKILL DIR: <skill dir>` (absolute), the repo root, `NOTES:` the
   `<notes>` path (or `none`), `<baseURL>`, and each of the group's
-  users' `<ready path>`;
+  users' `<ready path>`, each a bare path;
+- `ALLOWED STATUSES:` each of those users whose `ready.allowStatus`
+  (else `app.ready.allowStatus`) lists any, with them
+  (`ALLOWED STATUSES: owner 404`), or `none`;
 - the branch, the HEAD sha this run records (the served-code check and
   every code read compare against it), whether the working tree was
   clean or dirty when the run started (your dispatch's
@@ -917,9 +939,18 @@ mapped by its code (below); a second stop on the same items makes them
   <name> not applied`. Otherwise they are ⬜ with `the ready page answers
   <status> for <user>` and get the X line as Before step 2 says, its
   `Log:` line from those log lines. A 401 or 403 the bullet does not
-  take: return `STATUS: stack` with the smoke's line, and the
-  orchestrator asks for a re-seed or that user's `users.list` entry
-  (stack.md, Everything else). Any other result: the code it is, as
+  take is that user's account: a step for the user's hands (a re-seed,
+  or that user's entry in `users.list`) that blocks only that user's
+  items, never a HOLD and never a pause. Send the rest of the `NOT RUN`
+  line again, without that user; that user's items are ⬜ with `the
+  ready page answers <status> for <user>: re-seed <user> or fix its
+  users.list entry`, no X line is filed, and your return carries
+  `BLOCKED: ready page: <status> for <user>: account: <the smoke's
+  line>`, which adds that user to every later lead's `STACK:`. Only
+  when that user is the default user (`<loader> get users.default`),
+  whose page every ground check opens, return `STATUS: stack` with the
+  smoke's line: the ground check fails then too, and `stack.md`'s
+  Everything else holds on it. Any other result: the code it is, as
   below.
 - `ERROR <symptom> (Known failures: <the row's symptom words>)`, or a ⬜
   whose reason quotes such a row: once every subagent in flight has
@@ -928,7 +959,10 @@ mapped by its code (below); a second stop on the same items makes them
   `app.repairs` entry matches) goes back to the orchestrator as
   `STATUS: stack` with the row, and the orchestrator applies the repair
   in place or asks the user, then sends you again. Then one re-dispatch
-  of those items; still failing, ⬜ with the symptom.
+  of those items; still failing, ⬜ with the symptom. When your
+  `RESUME` says no pause for that row, there is no `stack` return and
+  no re-dispatch: those items are ⬜ with the row at once
+  (`lead-brief.md`, When you stop).
 - Any other `ERROR <what>`: one re-dispatch of the missing items, then ⬜
   with that reason.
 
