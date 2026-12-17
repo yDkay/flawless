@@ -1400,7 +1400,7 @@ function dropLock(lock, token) {
 // the lock. --dry-run and a read-only config only read the list, without the lock.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
 // not tell or did not finish, or pending printed a list the loader cannot read (a line that is not one name,
-// or more than it keeps): the environment or the config, never the branch's. 3: no app.migrate. 4: some are
+// a name twice, or more than it keeps): the environment or the config, never the branch's. 3: no app.migrate. 4: some are
 // pending but data.belowUiWrites is read-only. 5: the config is unusable. 128 + the signal: stopped.
 async function cmdMigrate(cfg, loc, base, dryRun) {
   const m = cfg.app.migrate;
@@ -1412,7 +1412,8 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   // for pending again under it, 300 s to apply (540 s).
   // The list comes from stdout only, so a warning on stderr never reads as a migration. A list that may be
   // cut, or a line that is not one name (a status table, a header, a separator, a colour code), is UNKNOWN,
-  // never a guess: a name holds no whitespace or control character, starts with no -, ends with no :.
+  // never a guess: a name holds no whitespace or control character, starts with no -, ends with no :, and
+  // comes once.
   const readPending = async (onChild) => {
     const p = await runShell(m.pending, { cwd: root, timeoutMs: 90000, env, onChild });
     if (p.code !== 0) return { code: 2, line: `UNKNOWN the pending command ${p.timedOut ? 'timed out' : `exited ${p.code}`}: ${oneLine(p.out)}` };
@@ -1420,6 +1421,9 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
     const lines = p.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
     const odd = lines.find((s) => /[\s\p{Cc}]|^-|:$/u.test(s));
     if (odd) return { code: 2, line: `UNKNOWN the pending command printed a line that is not one migration name: ${JSON.stringify(oneLine(odd, 120))}; it must print only the names, one per line; nothing applied` };
+    // A name printed twice would reach apply twice: a pending that joins two lists, never a guess at which.
+    const twice = lines.find((s, i) => lines.indexOf(s) !== i);
+    if (twice) return { code: 2, line: `UNKNOWN the pending command printed ${JSON.stringify(oneLine(twice, 120))} more than once; it must print each name once; nothing applied` };
     return { names: lines };
   };
   if (dryRun || cfg.data.belowUiWrites !== 'sandbox') {
@@ -2295,7 +2299,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
   put(pendingSh, `for f in ${sh(path.join(migDb, 'files'))}/*; do [ -e "$f" ] || continue; n=$(basename "$f"); [ -e ${appliedDir}/"$n" ] && continue
   if [ "$QA_SELFTEST_MIG" = tty ] && [ -z "$NO_COLOR" ]; then printf '\\033[32m%s\\033[0m\\n' "$n"; else echo "$n"; fi; done
 case "$QA_SELFTEST_MIG" in spaced) echo '002 with space.sql';; header) echo 'Pending:';; separator) echo '--------';;
-  ansi) printf '\\033[32m002_c.sql\\033[0m\\n';; long) awk 'BEGIN{for(i=0;i<600;i++)printf "20261201%06d_add_column_number_to_t.sql\\n", i}';; esac
+  ansi) printf '\\033[32m002_c.sql\\033[0m\\n';; twice) echo '001_a.sql';; long) awk 'BEGIN{for(i=0;i<600;i++)printf "20261201%06d_add_column_number_to_t.sql\\n", i}';; esac
 `);
   put(applySh, `echo $$ > ${sh(applyPid)}
 for n in "$@"; do echo "$n" >> ${sh(applyLog)}; sleep "\${QA_SELFTEST_MIG_SLEEP:-0}"
@@ -2345,6 +2349,10 @@ done; exit 0
     run(`a pending ${shape} line is unknown`, ['migrate', migBase], { ...migAs(shape), code: 2, has: [`not one migration name: ${JSON.stringify(line)}`] });
     noneApplied(`a pending ${shape} line`);
   }
+  migReset('001_a.sql');
+  run('a pending list that names a migration twice is unknown', ['migrate', migBase], { ...migAs('twice'), code: 2, has: ['UNKNOWN the pending command printed "001_a.sql" more than once; it must print each name once; nothing applied'] });
+  noneApplied('a pending list that names a migration twice');
+  run('a dry run refuses a name printed twice too', ['migrate', migBase, '--dry-run'], { ...migAs('twice'), code: 2, has: ['more than once'] });
   migReset('001_a.sql');
   run('pending and apply run with colours off', ['migrate', migBase], { ...migAs('tty'), has: ['APPLIED 001_a.sql'] });
   migReset('001_a.sql');

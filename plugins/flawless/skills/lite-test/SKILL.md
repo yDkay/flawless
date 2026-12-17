@@ -644,9 +644,11 @@ know what it changes for a user. Confirm a behavior in the code rather
 than assume it. With a focus, only the files it reaches; the rest of the
 diff is named under Not covered.
 
-**Migrations and seeds.** The branch's added files
-(`git diff --no-renames --name-only --diff-filter=A <base sha> HEAD`) show the
-migrations and seeds it adds. A case that needs a migration the stack
+**Migrations and seeds.** The files the working tree adds since the
+merge base, committed or not (`git diff --no-renames --name-only --diff-filter=A <base sha>`
+plus `git ls-files --others --exclude-standard`, the scope
+`references/config.md` gives the migrations a branch adds under
+`app.migrate`), show the migrations and seeds the branch adds. A case that needs a migration the stack
 does not apply on its own and step 0 item 8 did not apply is ⬜ as
 `stack.md` (Migrations) says. A seed is never run: the cases that need
 it are ⬜ with `seed <name> not applied`.

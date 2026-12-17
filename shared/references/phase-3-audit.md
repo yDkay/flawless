@@ -803,9 +803,12 @@ names a `failed:` migration, that is a finding of its own, outside the
 four legs: no screen, no blind re-run, no helper. It is reproduced by
 the loader's `FAILED` line (the apply stops there, so a deploy would
 too) and attributed when the file is one the branch adds since the
-merge base (`git diff --no-renames --name-only --diff-filter=A <base sha> HEAD`);
-read the file and name the line that throws and why. Grounded as code
-intent (a migration exists to apply). It is a defect on its own claim
+merge base, committed or not, as `references/config.md` defines it under
+`app.migrate` (`git diff --no-renames --name-only --diff-filter=A <base sha>`
+plus `git ls-files --others --exclude-standard`; one not committed is
+read from the working tree, as the code-read rule allows on a dirty
+run); read the file and name the line that throws and why. Grounded as
+code intent (a migration exists to apply). It is a defect on its own claim
 sheet, Blocker when it would stop the deploy, with `reach: deploy` and
 the evidence those two lines give. The failures of items that need its
 schema are linked to it, never counted as defects of their own. An
