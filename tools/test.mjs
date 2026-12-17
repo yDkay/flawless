@@ -104,6 +104,7 @@ const CHECKS = [
   { name: 'state-test', group: 'quick', nodeEnv: true, file: 'tools/tests/state.test.sh', lazy: () => scriptCommand('tools/tests/state.test.sh', []) },
   { name: 'refs', group: 'quick', ...node('tools/check-refs.mjs') },
   { name: 'verdicts', group: 'quick', ...node('tools/verdict-check.mjs') },
+  { name: 'routes', group: 'quick', ...node('tools/route-check.mjs') },
   { name: 'runtime-install', group: 'quick', show: "the Playwright install command in setup's SKILL.md and docs/TROUBLESHOOTING.md, its manifest seed run offline", fn: runtimeInstall },
   { name: 'validate', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '--profile', 'directory', PLUGIN], show: `claude plugin validate --strict --profile directory ${PLUGIN}` },
   { name: 'validate-marketplace', group: 'quick', claude: true, cmd: 'claude', args: ['plugin', 'validate', '--strict', '.claude-plugin/marketplace.json'], show: 'claude plugin validate --strict .claude-plugin/marketplace.json' },
