@@ -238,7 +238,10 @@ was. A file is named after the link's last path part (a leading `.`
 becomes `-`); `media/.sources.json` records which link each name came
 from, so a fetch of the same link (signed again or not) replaces its
 file and another link of that name gets `-2`, `-3` ..., in a later call
-too, and in a call that runs at the same time. Each line it prints is `saved <file> ...`,
+too, and in a call that runs at the same time (calls into one folder take
+turns under `media/.fetch-media.lock`; one held for more than 45 s by a
+run that is still alive leaves that link `not read (could not save it:
+another run holds .fetch-media.lock ...)`, and a stale one is taken over). Each line it prints is `saved <file> ...`,
 `ask <host>: <link>`, `refused (<why>): <link>` or
 `not read (<why>): <link>`: a refused or not-read link is named as not
 read, with its link (a file the image check deleted goes under `NOTES`

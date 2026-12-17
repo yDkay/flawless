@@ -269,6 +269,8 @@ function runCheck(check, ctx) {
   if (check.nodeEnv) env.NODE = process.execPath; // the state tests run Node with this same Node
   delete env.QA_CONFIG;
   delete env.QA_GROUND_LOG;
+  delete env.QA_REPLAY_FAULT; // the replay copy step's self-test faults: never from the caller's shell
+  delete env.QA_REPLAY_FAULT_TOKEN;
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
   if (check.claude) { delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; }
   const log = path.join(ctx.logs, `${check.name.replace(/[^\w.-]/g, '_')}.log`);

@@ -105,7 +105,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import dns from 'node:dns';
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -445,7 +445,24 @@ export function sourceKey(link) {
 }
 const lexists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
 
+// A record that is not a plain readable file (a folder, a link, no read access) would stop every fetch, since
+// a name is claimed in it: it is moved aside to .sources.json.moved-<pid>-<random>, said on stderr, and a new
+// one begun. When it cannot be moved, the run goes on with no record: every name is then a new one.
+let noRecord = false;
+function recordUsable(dir) {
+  const f = path.join(dir, SOURCES);
+  let st;
+  try { st = lstatSync(f); } catch { return; }
+  if (st.isFile()) { try { readFileSync(f); return; } catch { /* unreadable: moved aside below */ } }
+  const aside = `${f}.moved-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try { renameSync(f, aside); console.error(`note: ${f} was not a readable file; moved aside to ${aside}`); } catch (e) {
+    noRecord = true;
+    console.error(`note: ${f} is not a readable file and could not be moved (${e.code || e.message}); this run keeps no record`);
+  }
+}
+
 function readSources(dir) {
+  if (noRecord) return {};
   try {
     const j = JSON.parse(readFileSync(path.join(dir, SOURCES), 'utf8'));
     if (j && typeof j === 'object' && !Array.isArray(j)) return Object.fromEntries(Object.entries(j).filter(([, v]) => typeof v === 'string'));
@@ -459,6 +476,7 @@ export function freeFor(dir, sources, key) {
 
 // Written whole to a temp file, then renamed, so a stop never leaves half a record.
 function writeSources(dir, sources) {
+  if (noRecord) return;
   const tmp = path.join(dir, `${SOURCES}.part-${process.pid}-${randomBytes(4).toString('hex')}`);
   try {
     writeFileSync(tmp, `${JSON.stringify(sources, null, 2)}\n`);
@@ -469,22 +487,25 @@ function writeSources(dir, sources) {
 // Runs that share a media folder (the lead's and the media reader's, approved links sent one call each, in
 // parallel) take turns for the short steps that read or write what the folder holds: picking a name, the
 // rename into place, and .sources.json. .fetch-media.lock, created with O_EXCL, holds the owner's pid, host
-// and start; one whose pid is gone on this host, or older than 2 minutes, is stale and taken over. A run
-// waits up to 60 s for it. The download itself runs outside it, into its own temp file.
+// and start; one whose pid is gone on this host, one that is empty or unreadable and more than 5 s old (a
+// kill between the open and the write), or one more than 2 minutes from now either way (by the file's time:
+// a clock ahead on another machine of a synced folder) is stale and taken over. A run waits up to 45 s for
+// it, then that link is not read (could not save it: another run holds .fetch-media.lock ...). The download
+// itself runs outside it, into its own temp file.
 const MEDIA_LOCK = '.fetch-media.lock';
 let lockHeld = null;
 const pidAlive = (pid) => { if (pid === process.pid) return true; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 async function withMediaLock(dir, fn) {
   const file = path.join(dir, MEDIA_LOCK);
   const me = `${process.pid} ${os.hostname()} ${Date.now()}`;
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 45000;
   for (;;) {
     try { writeFileSync(file, me, { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
     let owner = '';
     let age = 0;
-    try { owner = readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs; } catch { continue; }
-    const [pid, host] = owner.split(' ');
-    if ((host === os.hostname() && pid && !pidAlive(Number(pid))) || age > 120000) {
+    try { owner = readFileSync(file, 'utf8'); age = Math.abs(Date.now() - statSync(file).mtimeMs); } catch { continue; }
+    const m = /^(\d+) (\S+) \d+$/.exec(owner.trim());
+    if (m ? (m[2] === os.hostname() && !pidAlive(Number(m[1]))) || age > 120000 : age > 5000) {
       try { if (readFileSync(file, 'utf8') === owner) rmSync(file, { force: true }); } catch { /* taken meanwhile */ }
       continue;
     }
@@ -596,7 +617,7 @@ async function fetchOne(given, url, host, opts, taken, hosts, named = shown(give
   } catch (e) {
     return `not read (could not save it: ${e.code || e.message}): ${named}`;
   }
-  const file = path.join(opts.to, name);
+  let file = path.join(opts.to, name);
   const part = path.join(opts.to, `.${name}.part-${process.pid}-${randomBytes(4).toString('hex')}`);
   partInFlight = part;
   let type;
@@ -606,9 +627,16 @@ async function fetchOne(given, url, host, opts, taken, hosts, named = shown(give
     if (typeof got === 'string') return got;
     type = got.type;
     await withMediaLock(opts.to, () => {
+      // The name may have gone to another link meanwhile (a run of this link that stopped gave it back, and
+      // another link claimed it): then the next free one.
+      const sources = readSources(opts.to);
+      if (!freeFor(opts.to, sources, key)(name)) {
+        claimed = false;
+        name = fileName(url, taken, freeFor(opts.to, sources, key));
+        file = path.join(opts.to, name);
+      }
       renameSync(part, file);
       saved = true;
-      const sources = readSources(opts.to);
       if (sources[name] !== key) { sources[name] = key; writeSources(opts.to, sources); }
     });
   } catch (e) {
@@ -728,6 +756,7 @@ async function main(argv) {
     process.on(sig, () => { if (partInFlight) rmSync(partInFlight, { force: true }); dropLock(); process.exit(code); });
   }
   dropStaleParts(o.to);
+  recordUsable(o.to);
   const taken = new Set();
   const named = lines(links);
   for (const link of links) {
@@ -737,8 +766,9 @@ async function main(argv) {
     else console.log(await fetchOne(link, c.url, c.host, o, taken, hosts, named.get(link)));
     if (stoppedBy && SIGNAL_EXIT[stoppedBy]) process.exit(SIGNAL_EXIT[stoppedBy]);
     // A signal sent to this process alone while curl ran waits for the event loop: let it run its handler
-    // here, before the next link, rather than end the run as if it had finished.
-    await new Promise((done) => setImmediate(done));
+    // here, before the next link, rather than end the run as if it had finished. A short timer, not an
+    // immediate: Node 20 and 22 run an immediate before the signal's callback.
+    await new Promise((done) => setTimeout(done, 20));
   }
 }
 
@@ -1261,6 +1291,42 @@ dns.promises.lookup = async (h) => {
       const rec = readSources(keep);
       ok(names.join() === [path.join(keep, 'both-2.png'), path.join(keep, 'both.png')].join() && rec['both.png'] && rec['both-2.png'] && rec['both.png'] !== rec['both-2.png'] && !existsSync(path.join(keep, '.fetch-media.lock')),
         'keep: two runs at once, two links of one name: both files kept and both recorded', both.join(' | '));
+    }
+    // A name that went to another link while this one downloaded (a stopped run of this link gave it back,
+    // another link claimed it): this download takes the next free name, and the other's claim stays.
+    {
+      const f = path.join(t, 'race.txt');
+      writeFileSync(f, 'https://github.com/team/app/race/race.png\n');
+      const c = spawn(process.execPath, ['--require', stub, me, '--links', f, '--to', keep, '--code-host', 'github', '--repo', repo], { env: { ...quiet, STANDIN: 'wait1', PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      c.stdout.on('data', (d) => { out += d; });
+      const done = new Promise((res) => c.on('close', res));
+      const t0 = Date.now();
+      while (!readSources(keep)['race.png'] && Date.now() - t0 < 5000) await new Promise((res) => setTimeout(res, 20));
+      writeFileSync(path.join(keep, '.sources.json'), JSON.stringify({ ...readSources(keep), 'race.png': 'another-link-key' }));
+      await done;
+      ok(savedAs(out.trim()) === path.join(keep, 'race-2.png') && readSources(keep)['race.png'] === 'another-link-key' && !existsSync(path.join(keep, 'race.png')), 'keep: a name another link claimed meanwhile is left to it; the download takes the next one', out.trim());
+    }
+    // Locks a stopped run left: an empty one 10 s old, and one from another machine dated an hour ahead, are
+    // taken over at once.
+    for (const [name, body, shift] of [['an empty lock 10 s old', '', -10], ['a lock from another host dated an hour ahead', '123 other-host.example 0', 3600]]) {
+      const lock = path.join(keep, '.fetch-media.lock');
+      writeFileSync(lock, body);
+      const at = Date.now() / 1000 + shift;
+      utimesSync(lock, at, at);
+      const t0 = Date.now();
+      const got = keepIn(`https://github.com/team/app/lock${shift}/l.png`);
+      ok(/^saved /.test(got) && Date.now() - t0 < 10000 && !existsSync(lock), `keep: ${name} is stale and taken over at once`, got);
+    }
+    // A .sources.json that is a folder is moved aside, said on stderr, and the fetch goes on.
+    {
+      const odd = path.join(t, 'odd');
+      mkdirSync(path.join(odd, '.sources.json'), { recursive: true });
+      const f = path.join(t, 'odd.txt');
+      writeFileSync(f, 'https://github.com/team/app/odd/o.png\n');
+      const got = runIn(f, [], {}, 'github', repo, odd);
+      const aside = readdirSync(odd).filter((n) => n.startsWith('.sources.json.moved-'));
+      ok(/^saved .*\/o\.png/.test(got.stdout.trim()) && aside.length === 1 && got.stderr.includes('moved aside') && readSources(odd)['o.png'], 'keep: a .sources.json that is a folder is moved aside, and the fetch goes on', `${got.stdout}${got.stderr}`);
     }
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', 'media', '--code-host', 'github'], { encoding: 'utf8' }).status === 2, 'a relative --to is a usage error');
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', media, '--code-host', 'svn'], { encoding: 'utf8' }).status === 2, 'an unknown --code-host is a usage error');
