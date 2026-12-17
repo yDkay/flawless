@@ -367,20 +367,31 @@ export function stringSpansLines(text, o) {
 // backslash (<< EOF, <<-'EOF', <<\EOF, <<~EOT); never a here-string (<<<).
 const SHELL_HEREDOC = /(?<!<)<<(?!<)[-~]?\s*\\?(['"]?)[A-Za-z_]\w*\1/;
 const RUBY_HEREDOC = /<<[-~]?(['"`]?)[A-Za-z_]\w*\1/;
-// Whether a string an opener starts (a C++ raw string, a Lua long string, a Ruby %q or Perl q quote) runs past
-// its line: from the opener to its close, or to the end when it has none.
+// Whether a string an opener starts (a C++ raw string, a Lua long string) runs past its line: from the opener to its close, or to the end when it has none.
 const opensPast = (t, opener, closeOf) => [...t.matchAll(opener)].some((m) => {
   const e = t.indexOf(closeOf(m), m.index + m[0].length);
   return t.slice(m.index, e < 0 ? t.length : e).includes('\n');
 });
-// The close of a Ruby %q(…) or a Perl q{…} quote: the bracket's pair, or the same character.
+// Whether a Ruby %q(…) or a Perl q{…} quote runs past its line. It closes at the bracket's pair, counting
+// nested pairs (%q(count(*))), or at the next same character; a backslash escapes the next one.
 const PAIRS = { '(': ')', '[': ']', '{': '}', '<': '>' };
-const quoteClose = (m) => PAIRS[m[1]] || m[1];
+const quoteSpans = (t, opener) => [...t.matchAll(opener)].some((m) => {
+  const open = m[1], close = PAIRS[open] || open;
+  let depth = 1;
+  for (let j = m.index + m[0].length; j < t.length; j++) {
+    const c = t[j];
+    if (c === '\\') { if (t[j + 1] === '\n') return true; j++; continue; }
+    if (c === '\n') return true;
+    if (c === close) { if (--depth === 0) return false; }
+    else if (c === open) depth++;
+  }
+  return false;
+});
 const UNREAD_STRING = [
   [/\.php$/i, (t) => /<<</.test(t) || stringSpansLines(t, { line: ['//', '#'], block: true, quotes: `'"` })],
-  [/\.(rb|rake|gemspec|ru)$|(^|\/)(Rakefile|Gemfile)$/i, (t) => RUBY_HEREDOC.test(t) || opensPast(t, /%[qQwWiIrsx]?([([{<|!\/])/g, quoteClose) || stringSpansLines(t, { line: ['#'], quotes: `'"` })],
+  [/\.(rb|rake|gemspec|ru)$|(^|\/)(Rakefile|Gemfile)$/i, (t) => RUBY_HEREDOC.test(t) || quoteSpans(t, /%[qQwWiIrsx]?([([{<|!\/])/g) || stringSpansLines(t, { line: ['#'], quotes: `'"` })],
   [/\.(sh|bash|zsh|ksh)$/i, (t) => SHELL_HEREDOC.test(t) || stringSpansLines(t, { hashWord: true, quotes: `'"`, rawSingle: true })],
-  [/\.(pl|pm)$/i, (t) => SHELL_HEREDOC.test(t) || opensPast(t, /\bq[qwrx]?\s*([([{<|!\/#])/g, quoteClose) || stringSpansLines(t, { hashWord: true, quotes: `'"` })],
+  [/\.(pl|pm)$/i, (t) => SHELL_HEREDOC.test(t) || quoteSpans(t, /\bq[qwrx]?\s*([([{<|!\/#])/g) || stringSpansLines(t, { hashWord: true, quotes: `'"` })],
   [/(^|\/)Dockerfile$|\.dockerfile$/i, (t) => SHELL_HEREDOC.test(t)],
   [/\.(cc|cpp|cxx|hpp|hh|h)$/i, (t) => opensPast(t, /\bR"([^(\s]*)\(/g, (m) => `)${m[1]}"`)],
   [/\.lua$/i, (t) => opensPast(t, /\[(=*)\[/g, (m) => `]${m[1]}]`)],
@@ -388,12 +399,51 @@ const UNREAD_STRING = [
   [/\.rs$/i, (t) => stringSpansLines(t, { line: ['//'], block: true, quotes: '"', char: true, rustRaw: true })],
 ];
 const unreadString = (f, text) => text != null && UNREAD_STRING.some(([ext, test]) => ext.test(f) && test(text));
-// JSX in a .js file: text between tags is shown as written, so spacing in it is not formatting.
+// JSX in a .js file (a tag or a fragment outside comments and quoted text, jsCode): text between tags is
+// shown as written, so spacing in it is not formatting.
 const JS_FILE = /\.(m?js|cjs)$/i;
 const PY_STRINGS = /\.(py|pyi)$/i;
 const TAG = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*)?\/?>/;
 // A JSX tag in code (its comments and quoted text left out): never right after a name, as a type's <T> is.
-const JSX_TAG = new RegExp(`(?<![\\w$])${TAG.source}`);
+const JSX_TAG = new RegExp(`(?<![\\w$])(?:${TAG.source}|<\\/?>)`);
+// The code of a JS file with its comments and the bodies of its strings, templates and pattern literals
+// blanked, in one pass from the left, so a /* inside a pattern (/\/*$/), a string or a // comment starts no
+// comment. A / starts a pattern where an expression starts (PATTERN_START's rule), else it is a division.
+// Quoted text ends at its line's end at the latest (JSX text may hold a lone apostrophe).
+export function jsCode(text) {
+  const t = text || '';
+  let out = '', i = 0, prev = '';
+  const blank = (s) => s.replace(/[^\n]/g, ' ');
+  while (i < t.length) {
+    const c = t[i];
+    if (c === '/' && t[i + 1] === '/') { const e = t.indexOf('\n', i); const end = e < 0 ? t.length : e; out += blank(t.slice(i, end)); i = end; continue; }
+    if (c === '/' && t[i + 1] === '*') { const e = t.indexOf('*/', i + 2); const end = e < 0 ? t.length : e + 2; out += blank(t.slice(i, end)); i = end; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      for (; j < t.length; j++) {
+        if (t[j] === '\\') { j++; continue; }
+        if (t[j] === c || (c !== '`' && t[j] === '\n')) break;
+      }
+      const closed = j < t.length && t[j] === c;
+      out += c + blank(t.slice(i + 1, Math.min(j, t.length))) + (closed ? c : '');
+      i = closed ? j + 1 : j; prev = 'x'; continue;
+    }
+    // Never after a <: that is a closing tag (</p>).
+    if (c === '/' && (prev === '' || /[=(,:[!&|?{};+\-*%>~^]$/.test(prev) || /\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(prev))) {
+      let j = i + 1, cls = false;
+      for (; j < t.length && t[j] !== '\n'; j++) {
+        if (t[j] === '\\') { j++; continue; }
+        if (t[j] === '[') cls = true; else if (t[j] === ']') cls = false;
+        else if (t[j] === '/' && !cls) break;
+      }
+      if (t[j] === '/') { out += '/' + blank(t.slice(i + 1, j)) + '/'; i = j + 1; prev = 'x'; continue; }
+    }
+    out += c;
+    if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? (/[\w$]$/.test(prev) ? prev + c : c) : c;
+    i++;
+  }
+  return out;
+}
 // A slash where an expression starts reads as a pattern literal (/a b/), not a division.
 const PATTERN_START = /(?:^|[=(,:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await))\s*\/(?![/*])/;
 // Whether a whitespace edit sits between two slashes of the code (quoted text blanked, a trailing // comment
@@ -695,7 +745,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     // text (JSX in a .js file), and a multi-line string this helper does not read, on either side.
     let strs = null;
     const fileStrings = () => (strs ??= {
-      jsx: JS_FILE.test(f) && JSX_TAG.test(code(text).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/.*$/gm, '$1')),
+      jsx: JS_FILE.test(f) && JSX_TAG.test(jsCode(text)),
       unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
     });
     const added = [];
@@ -901,6 +951,11 @@ function selfTest() {
     w('t.pl', ['print <<~EOT;', '  root:', '    child: 1', '  EOT', ''].join('\n'));
     w('q.pl', ['my $s = q{root:', '  child: 1};', ''].join('\n'));
     w('lib/pq.rb', ['S = %q(root:', '  child: 1)', ''].join('\n'));
+    w('lib/nest.rb', ['S = %q(SELECT count(*)', '  FROM t)', ''].join('\n'));
+    w('nest.pl', ['my $s = q{a {b} c', '  d};', ''].join('\n'));
+    // JSX in a .js file read past a pattern that holds /* and a later doc comment, and JSX made of fragments only.
+    w('src/a7.js', ["const trim = (s) => s.replace(/\\/*$/, '');", 'export const A = ({ name }) => (', '  <p>', '    Hello {name}', '  </p>', ');', '/** a doc */', 'export const t = trim;', ''].join('\n'));
+    w('src/frag.js', ['export const F = ({ name }) => (', '  <>', '    Hello {name}', '  </>', ');', ''].join('\n'));
     // A .js file whose only angle brackets are a JSDoc type: no JSX.
     w('src/doc.js', ['/** @returns {Promise<void>} */', "export const steps = ['registered','changeLocation'];", ''].join('\n'));
     // Files of those types with no multi-line string: re-indenting a line is formatting.
@@ -1007,6 +1062,10 @@ function selfTest() {
     w('t.pl', ['print <<~EOT;', '  root:', '  child: 1', '  EOT', ''].join('\n'));
     w('q.pl', ['my $s = q{root:', 'child: 1};', ''].join('\n'));
     w('lib/pq.rb', ['S = %q(root:', 'child: 1)', ''].join('\n'));
+    w('lib/nest.rb', ['S = %q(SELECT count(*)', 'FROM t)', ''].join('\n'));
+    w('nest.pl', ['my $s = q{a {b} c', 'd};', ''].join('\n'));
+    w('src/a7.js', ["const trim = (s) => s.replace(/\\/*$/, '');", 'export const A = ({ name }) => (', '  <p>', '    Hello{name}', '  </p>', ');', '/** a doc */', 'export const t = trim;', ''].join('\n'));
+    w('src/frag.js', ['export const F = ({ name }) => (', '  <>', '    Hello{name}', '  </>', ');', ''].join('\n'));
     w('src/doc.js', ['/** @returns {Promise<void>} */', "export const steps = ['registered', 'changeLocation'];", ''].join('\n'));
     w('src/User.php', ['<?php', '/** Show the user\'s profile. */', 'function show() {', '    return 1;', '}', ''].join('\n'));
     w('src/Repo.cs', ['class Repo {', '    const string Q = @"SELECT 1";', '}', ''].join('\n'));
@@ -1148,6 +1207,10 @@ function selfTest() {
     expect('de-indent inside a Perl q{} quote that runs past its line needs judgment', one('q.pl:2').result, wsJudge);
     expect('de-indent inside a Ruby %q() quote that runs past its line needs judgment', one('lib/pq.rb:2').result, wsJudge);
     expect('a .js file whose only angle brackets are a JSDoc type: spacing between tokens is formatting', one('src/doc.js:2').result, 'unchanged since base');
+    expect('de-indent inside a Ruby %q() quote with nested parentheses needs judgment', one('lib/nest.rb:2').result, wsJudge);
+    expect('de-indent inside a Perl q{} quote with nested braces needs judgment', one('nest.pl:2').result, wsJudge);
+    expect('JSX text after a pattern holding /* and before a doc comment needs judgment', one('src/a7.js:4').result, wsJudge);
+    expect('JSX text inside fragments only needs judgment', one('src/frag.js:3').result, wsJudge);
     expect('re-indenting a line of a PHP file with an apostrophe in a comment is formatting', one('src/User.php:4').result, 'unchanged since base');
     expect('re-indenting a line of a C# file with a one-line verbatim string is formatting', one('src/Repo.cs:2').result, 'unchanged since base');
     expect('re-indenting a line of a Rust file with a quote char literal is formatting', one('src/lib.rs:3').result, 'unchanged since base');
@@ -1229,6 +1292,8 @@ function selfTest() {
       ['* Unmerged path src/u.js', 'diff --git a/src/m.js b/src/m.js', '@@ -1 +1 @@', '-a', '+b', ''].join('\n')].join('\0'));
     const um = parseDiff(unmerged.patch, unmerged.names);
     expect('an unmerged path with no section is skipped', `${[...um.keys()]}|${um.unreadable}`, 'src/m.js|undefined');
+    expect('the JS code reader blanks comments, strings and patterns in one pass', jsCode("a = /\\/*$/; // x /* y\nb = '/*'; <p/> /* z */ c / d / e"),
+      `a = /    /;${' '.repeat(10)}\nb = '  '; <p/>         c / d / e`);
     expect('a header quotes a path as git does', headerPath('a/x\u0001"\\\t\u007fé y.js'), '"a/x\\001\\"\\\\\\t\\177é y.js"');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
