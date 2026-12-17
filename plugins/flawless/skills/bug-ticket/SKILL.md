@@ -117,6 +117,7 @@ For each bug, before a word of a draft:
    - The fault is there the same way: the bug is on the base. It gets its ticket.
    - The fault is in lines this branch added or changed, or only this branch reaches it: the branch caused it or exposed it. No ticket: one hand-over line says so and names `/flawless:bug-report`, which writes the branch's bug comment.
    - A run's finding keeps the run's own placing; read the base again only to cite it.
+   - With the base uncertain (base-sha's exit 3 in section 2, item 3), the merge base is a guess: it may be older than the true base, or, with a criss-cross, one of two bases picked by date. So a fault missing there may still be base work the branch merged in, and a fault found there may be work of either side. Before placing it, `git blame -L <line>,<line> <merge base>..<sha> -- <path>` names the commit that wrote the line (`<sha>`, the commit the bug was seen on), and a commit a merge of the base brought in is the base's (`git log --merges --format='%h %s' <merge base>..<sha>` lists the merges, and `git log --oneline <merge>^1..<merge>^2` what each brought in). The hand-over line says `base uncertain`.
 
    With the cause not found, or no base to compare against, the bug gets its ticket and Where it was seen says the base was not checked.
 4. **Group by cause.** Bugs whose proven causes are one mechanism at one `file:line`, or one code path, are one ticket with several symptoms. Every other bug is a ticket of its own (`bug-ticket.md` 1).
