@@ -38,6 +38,7 @@ const SELF_TESTS = [
   { file: 'shared/scripts/base-ref.sh', flag: '--self-test' },
   { file: 'shared/scripts/base-sha.mjs', flag: '--self-test' },
   { file: 'shared/scripts/bug-ticket.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/change-history.sh', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
   { file: 'shared/scripts/fetch-media.mjs', flag: '--self-test' },
   { file: 'shared/scripts/prune-traces.sh', flag: '--self-test' },

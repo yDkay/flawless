@@ -447,13 +447,14 @@ function usesOf(run, label) {
 }
 
 // The files this branch changes: the three-dot diff from the base, the uncommitted files and the
-// untracked ones. null when git cannot say.
+// untracked ones, each name exactly as it is (NUL-delimited, never quoted or trimmed). null when git
+// cannot say.
 export function changedFiles(base, sha, cwd) {
-  const git = (args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+  const git = (args) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
   try {
     const set = new Set();
-    for (const out of [git(['diff', '--name-only', `${base}...${sha || 'HEAD'}`]), git(['diff', '--name-only', 'HEAD']), git(['ls-files', '--others', '--exclude-standard'])]) {
-      for (const f of out.split('\n')) if (f.trim()) set.add(f.trim());
+    for (const out of [git(['diff', '-z', '--name-only', `${base}...${sha || 'HEAD'}`]), git(['diff', '-z', '--name-only', 'HEAD']), git(['ls-files', '-z', '--others', '--exclude-standard'])]) {
+      for (const f of out.split('\0')) if (f) set.add(f);
     }
     return [...set];
   } catch {
@@ -1563,6 +1564,17 @@ async function selfTest() {
     write(path.join(repo, 'notes.txt'), 'untracked\n');
     expect('the changed files are the diff and the untracked ones', changedFiles(base, sha, repo).sort(), ['notes.txt', 'src/team.js']);
     expect('git that cannot say gives null', changedFiles('nope', sha, repo), null);
+    // Names git quotes or pads: each exactly as it is.
+    const odd = path.join(tmp, 'odd');
+    const ODD = ['src/Área b/y.js', 'src/q"t".js', ' lead.js', 'src/tab\there.js'];
+    for (const f of ODD) write(path.join(odd, f), 'one\n');
+    sh(tmp, 'init', '-q', '-b', 'main', odd);
+    sh(odd, 'add', '.'); sh(odd, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base');
+    const oddBase = sh(odd, 'rev-parse', 'HEAD');
+    write(path.join(odd, ODD[0]), 'two\n'); sh(odd, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-am', 'change');
+    write(path.join(odd, ODD[1]), 'two\n'); write(path.join(odd, ODD[2]), 'two\n'); write(path.join(odd, 'src/páginas/x.js'), 'new\n');
+    write(path.join(odd, ODD[3]), 'two\n');
+    expect('changed files with quotes, accents, tabs and spaces are named as they are', changedFiles(oddBase, null, odd).sort(), [...ODD, 'src/páginas/x.js'].sort());
 
     const library = path.join(tmp, 'home', 'helpers', 'page');
     const kept = (name, decl, check, touches = 'any page') => write(path.join(library, `${name}.js`), [
