@@ -72,7 +72,7 @@ const KNOWN = {
   '': ['project', 'match', 'audience', 'options', 'app', 'users', 'login', 'browser', 'git', 'tracker', 'codeHost', 'models', 'data'], // models only to name it as removed (validate)
   match: ['remote', 'path'],
   app: ['baseURL', 'start', 'healthChecks', 'ready', 'probe', 'servesWorkingTree', 'servedMarker', 'repairs', 'migrate', 'restart'],
-  'app.ready': ['path', 'waitFor', 'goneText', 'timeoutMs'],
+  'app.ready': ['path', 'waitFor', 'goneText', 'timeoutMs', 'allowStatus'],
   'app.migrate': ['pending', 'apply', 'timeoutMs'],
   'app.restart': ['command', 'timeoutMs', 'starts', 'needs'],
   users: ['default', 'list'],
@@ -638,7 +638,7 @@ function checkReady(r, where, err) {
   if (!(r.waitFor === null || (typeof r.waitFor === 'string' && r.waitFor))) err(`${where}.waitFor: a selector, or null`);
   if (!(r.goneText === null || (typeof r.goneText === 'string' && r.goneText))) err(`${where}.goneText: a text, or null`);
   if (!(Number.isFinite(r.timeoutMs) && r.timeoutMs > 0)) err(`${where}.timeoutMs: a positive number of milliseconds`);
-  if (!(Array.isArray(r.allowStatus) && r.allowStatus.every((n) => Number.isInteger(n) && n >= 400 && n <= 499 && n !== 401 && n !== 403))) err(`${where}.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []`);
+  if (!(Array.isArray(r.allowStatus) && r.allowStatus.every((n) => Number.isInteger(n) && n >= 400 && n <= 499 && n !== 401 && n !== 403))) err(`${where}.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []; a clip whose claim is an error page lists that status in the allowStatus of its clip script`);
 }
 
 function hasFunction(v) {
@@ -2051,12 +2051,14 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     const ready = (r) => { const errs = []; checkReady({ path: '/', waitFor: null, goneText: null, timeoutMs: 1000, allowStatus: [], ...r }, 'app.ready', (m) => errs.push(m)); return errs.join('; '); };
     const said = (name, got, want) => { if (got === want) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${JSON.stringify(got)}`); } };
     said('check: ready.allowStatus [404] is valid', ready({ allowStatus: [404] }), '');
-    said('check: ready.allowStatus refuses a status below 400', ready({ allowStatus: [200] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
-    said('check: ready.allowStatus refuses a word', ready({ allowStatus: ['404'] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
+    said('check: ready.allowStatus refuses a status below 400', ready({ allowStatus: [200] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []; a clip whose claim is an error page lists that status in the allowStatus of its clip script');
+    said('check: ready.allowStatus refuses a word', ready({ allowStatus: ['404'] }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []; a clip whose claim is an error page lists that status in the allowStatus of its clip script');
     said('check: ready.allowStatus refuses 401 and 403, a sign-in that did not hold', [ready({ allowStatus: [401] }), ready({ allowStatus: [403] })].every((m) => m.startsWith('app.ready.allowStatus:')), true);
     said('check: ready.allowStatus refuses a 5xx, the app failing', ready({ allowStatus: [500] }).startsWith('app.ready.allowStatus:'), true);
     said('check: ready.allowStatus takes 410', ready({ allowStatus: [410] }), '');
-    said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []');
+    // The clip runner reads ready.allowStatus too, so the loader never calls the key unknown (ignored).
+    said('check: ready.allowStatus is a known key of app.ready', KNOWN['app.ready'].includes('allowStatus'), true);
+    said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []; a clip whose claim is an error page lists that status in the allowStatus of its clip script');
   }
   run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
   run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });

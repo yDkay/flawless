@@ -364,6 +364,24 @@ const DEFECT_4 = DEFECT_2.replace('Replay self-test: a defect that does not happ
   .replace('Defect 2: a task without a comma is dropped', 'Defect 4: the heading is missing')
   .replace("await expect(page.getByRole('listitem').filter({ hasText: 'Buy bread' })).toBeVisible({ timeout: 2000 });", "await expect(page.getByRole('heading')).toBeVisible({ timeout: 2000 });");
 
+// Recheck R02 (verdict logic 3): a page the app answered with an error status. A defect "the Saved tasks
+// heading shows when it should not", replayed on a start page that answered 500: the heading is missing
+// because the app failed, so the replay says NOT RUN, never NOT REPRODUCED (fixed).
+const DEFECT_5 = DEFECT_2.replace('Replay self-test: a defect that does not happen on the demo page, so its replay says NOT REPRODUCED.', 'Replay self-test: a start page that answered 500, so its replay says NOT RUN.')
+  .replace('Defect 2: a task without a comma is dropped', 'Defect 5: the saved list shows too early')
+  .replace("start: '/app.html',", "start: '/error.html',")
+  .replace(/  run: async[\s\S]*\n  },\n/, "  run: async ({ page, check, expect }) => {\n    await check('The Saved tasks heading is not shown', async () => {\n      await expect(page.getByRole('heading', { name: 'Saved tasks' })).toBeHidden({ timeout: 1000 });\n    });\n  },\n");
+// The same 500 page, when the error page is the defect: the script lists 500 in allowStatus and is judged.
+const DEFECT_6 = DEFECT_2.replace('Replay self-test: a defect that does not happen on the demo page, so its replay says NOT REPRODUCED.', 'Replay self-test: an error page that is the defect, listed in allowStatus, so its replay says REPRODUCED.')
+  .replace('Defect 2: a task without a comma is dropped', 'Defect 6: the page answers 500')
+  .replace("start: '/app.html',", "start: '/error.html',\n  allowStatus: [500],")
+  .replace(/  run: async[\s\S]*\n  },\n/, "  run: async ({ page, check, expect }) => {\n    await check('The New task form shows', async () => {\n      await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 1000 });\n    });\n  },\n");
+// A step that opens a page the app fails on, mid-run: the check is not judged on it.
+const DEFECT_7 = DEFECT_5.replace('a start page that answered 500', 'a page that answered 500 mid-run')
+  .replace('Defect 5:', 'Defect 7:')
+  .replace("start: '/error.html',", "start: '/app.html',")
+  .replace("run: async ({ page, check, expect }) => {\n", "run: async ({ page, step, check, expect }) => {\n    await step('Open the report', async () => { await page.goto('/error.html'); });\n");
+
 function selftestPlaywright() {
   const flag = flagValue('playwright');
   if (flag) return expandHome(flag);
@@ -397,6 +415,8 @@ async function selftest() {
   const page = readFileSync(path.join(demo, 'app.html'));
   const server = http.createServer((req, res) => {
     if (req.url.split('?')[0] === '/app.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
+    // An app that failed (recheck R02): a generic error page, with no heading of the demo page on it.
+    if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
     res.writeHead(404); res.end('not found');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -454,6 +474,17 @@ async function selftest() {
     await expectRun('replay group 2 lists its defect without running it', command, ['group', '2'], { has: ['DEFECT 3: NO REPLAY', 'GROUP 2: 1 NO REPLAY'] });
     await expectRun('replay group 3: a locator that matches two elements is a script error', command, ['group', '3'], { code: 2, has: ['strict mode violation', 'DEFECT 4: SCRIPT ERROR', 'GROUP 3: 1 SCRIPT ERROR'] });
     await expectRun('replay with no argument lists the scripts and groups', command, [], { has: ['defect scripts in', ': 1, 2, 4', 'group 1: defects 1, 2'] });
+    // Recheck R02: a page the app answered with an error status is NOT RUN unless the script's allowStatus lists it.
+    {
+      writeFileSync(path.join(repros, 'defect-5.mjs'), DEFECT_5);
+      writeFileSync(path.join(repros, 'defect-6.mjs'), DEFECT_6);
+      writeFileSync(path.join(repros, 'defect-7.mjs'), DEFECT_7);
+      const groups = JSON.parse(readFileSync(path.join(repros, 'groups.json'), 'utf8'));
+      groups.groups.push({ group: 4, defects: [5, 7] }, { group: 5, defects: [6] });
+      writeFileSync(path.join(repros, 'groups.json'), `${JSON.stringify(groups, null, 2)}\n`);
+      await expectRun('replay group 4: a page the app answered 500 on is NOT RUN, never NOT REPRODUCED', command, ['group', '4'], { code: 3, has: ['answered 500', 'DEFECT 5: NOT RUN', 'DEFECT 7: NOT RUN', 'GROUP 4: 2 NOT RUN'] });
+      await expectRun('replay 6: an error page listed in the script\'s allowStatus is judged', command, ['6'], { has: ['RESULT: REPRODUCED', 'DEFECT 6: REPRODUCED'] });
+    }
     // refresh: a current copy is left alone; an older runner is replaced, and nothing else in repros/ changes.
     const replayJs = path.join(HERE, 'replay.mjs');
     await expectRun('refresh leaves a current copy', process.execPath, [replayJs, 'refresh', ticket], { cwd: tmp, has: ['CURRENT:'] });
