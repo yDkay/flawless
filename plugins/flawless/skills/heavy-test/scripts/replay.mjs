@@ -32,7 +32,7 @@
 // puts the old one back before it decides. It writes into no file that is already there, refuses a repros/,
 // a command, a .replay/ or a file in it that is a link, and runs one at a time per ticket folder
 // (repros/.replay.lock, waited for at most 45 s). A file of the user's in the old .replay/ is never deleted:
-// the old copy moves with it to <ticket>/superseded/<stamp>/.replay/ (KEPT: line). Whether a copy is complete is the loader's kitState: every file there, each as
+// the old copy moves with it to <ticket>/superseded/<stamp>/repros/.replay/ (KEPT: line). Whether a copy is complete is the loader's kitState: every file there, each as
 // installed.json recorded it (sha256), and the copy loads.
 //
 // Flags after the defect or the group (--headed, --slow=<ms>, --size=WxH, --out=<dir>, --playwright=<dir>)
@@ -334,15 +334,17 @@ function mendLeftovers(repros) {
   for (const n of gone) {
     const p = path.join(repros, n);
     if (!lexists(p)) continue;
-    if (n.startsWith(`${KIT_DIR}.old-`)) retireKit(repros, p);
+    if (n.startsWith(`${KIT_DIR}.old-`)) { try { retireKit(repros, p); } catch (e) { console.log(`NOTE: the old copy stays in ${p}: ${e.code || e.message}`); } }
     else rmSync(p, { recursive: true, force: true });
   }
 }
 
 // A retired copy goes, unless it holds something that is not the kit's (a note, .DS_Store, a folder of the
-// user's): then the whole copy moves to the ticket folder's superseded/<stamp>/.replay/, never deleted, and
-// each such name is printed. A superseded/ that is a link or leads out of the ticket folder is not written
-// to: the copy then stays in repros/ as replay-kit-<stamp>/, and says so.
+// user's): then the whole copy moves to the ticket folder's superseded/<stamp>/repros/.replay/ (a place of its
+// own, apart from where tidy retires a top-level .replay/), never deleted, and each such name is printed.
+// When superseded/ is a link, leads out of the ticket folder, or cannot be written (a file, read-only), the
+// copy goes to repros/replay-kit-<stamp>/ instead. The new copy is in place by then: a retire that fails
+// never fails the copy step; the old copy then stays as it is, named, for the next one to retire.
 const KIT_OWN = new Set([...KIT_FILES, 'installed.json']);
 function retireKit(repros, dir) {
   const theirs = readdirSync(dir).filter((n) => !KIT_OWN.has(n)).sort();
@@ -352,18 +354,22 @@ function retireKit(repros, dir) {
   const two = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
   const superseded = path.join(ticket, 'superseded');
-  let to;
   const inside = (p) => { try { return realpathSync(p).startsWith(realpathSync(ticket) + path.sep); } catch { return false; } };
-  if (!isLink(superseded) && (!existsSync(superseded) || inside(superseded))) {
-    let at = path.join(superseded, stamp);
-    for (let n = 2; lexists(at); n++) at = path.join(superseded, `${stamp}-${n}`);
-    to = path.join(at, KIT_DIR);
-  } else {
-    to = path.join(repros, `replay-kit-${stamp}`);
-    for (let n = 2; lexists(to); n++) to = path.join(repros, `replay-kit-${stamp}-${n}`);
+  const moveTo = (to) => { mkdirSync(path.dirname(to), { recursive: true }); renameSync(dir, to); return to; };
+  let to = null;
+  if (!isLink(superseded) && (!lexists(superseded) || inside(superseded))) {
+    let at = path.join(superseded, stamp, REPROS, KIT_DIR);
+    for (let n = 2; lexists(at); n++) at = path.join(superseded, `${stamp}-${n}`, REPROS, KIT_DIR);
+    try { to = moveTo(at); } catch { /* not writable: repros/ below */ }
   }
-  mkdirSync(path.dirname(to), { recursive: true });
-  renameSync(dir, to);
+  if (!to) {
+    let at = path.join(repros, `replay-kit-${stamp}`);
+    for (let n = 2; lexists(at); n++) at = path.join(repros, `replay-kit-${stamp}-${n}`);
+    try { to = moveTo(at); } catch (e) {
+      console.log(`KEPT: ${theirs.join(', ')} (not part of the replay command) stay in ${dir}: it could not be moved (${e.code || e.message})`);
+      return;
+    }
+  }
   console.log(`KEPT: ${theirs.join(', ')} (not part of the replay command) moved with the old copy to ${to}`);
 }
 
@@ -465,7 +471,7 @@ function install(target, { locked = false } = {}) {
     rmSync(newCommand, { force: true });
     return stop('NOT RUN', `the replay command was not ${swapped ? 'fully ' : ''}installed in ${repros}: ${String(e.message || e).split('\n')[0]}${swapped ? '; run the copy step again' : '; what was there is left as it was'}`);
   }
-  if (lexists(retired)) retireKit(repros, retired);
+  if (lexists(retired)) { try { retireKit(repros, retired); } catch (e) { console.log(`NOTE: the old copy stays in ${retired}: ${e.code || e.message}`); } }
   console.log(`INSTALLED: ${command}`);
   console.log(`USE: from inside the checkout under test, "${command}" <defect>, or "${command}" group <N>`);
   return 0;
@@ -628,12 +634,21 @@ async function selftestKit() {
     writeFileSync(path.join(kitOf(t), '.DS_Store'), 'finder\n');
     r = refresh(t);
     const sup = existsSync(path.join(t, 'superseded')) ? readdirSync(path.join(t, 'superseded')) : [];
-    const keptAt = sup.length === 1 ? path.join(t, 'superseded', sup[0], KIT_DIR) : '';
+    const keptAt = sup.length === 1 ? path.join(t, 'superseded', sup[0], REPROS, KIT_DIR) : '';
     check('files of the user\'s in .replay/ move with the old copy to superseded/, named, never deleted', r.code === 0 && r.out.includes('KEPT: .DS_Store, my-notes.txt') && keptAt && readFileSync(path.join(keptAt, 'my-notes.txt'), 'utf8') === 'mine\n' && existsSync(path.join(keptAt, '.DS_Store')) && loads(t) && !existsSync(path.join(kitOf(t), 'my-notes.txt')), `${r.out}\n${sup.join(', ')}`);
     t = fresh(); unrecorded(t);
     before = readdirSync(t).join();
     r = refresh(t);
     check('an old copy with nothing of the user\'s in it goes, no superseded/ made', r.code === 0 && !r.out.includes('KEPT:') && readdirSync(t).join() === before, r.out);
+    // A superseded/ that cannot take it (a file here, or read-only): the old copy goes to repros/replay-kit-*,
+    // named, and the refresh succeeds, now and the next time.
+    t = fresh(); unrecorded(t);
+    writeFileSync(path.join(kitOf(t), 'my-notes.txt'), 'mine\n');
+    writeFileSync(path.join(t, 'superseded'), 'a file where the folder would go\n');
+    r = refresh(t);
+    const r2b = refresh(t);
+    const kitDirs = readdirSync(path.join(t, REPROS)).filter((n) => n.startsWith('replay-kit-'));
+    check('a superseded/ that is a file: the old copy goes to repros/replay-kit-*, named, and refresh succeeds twice', r.code === 0 && r.out.includes('REFRESHED: ') && r.out.includes(`KEPT: my-notes.txt`) && r.out.includes(`${REPROS}/replay-kit-`) && kitDirs.length === 1 && readFileSync(path.join(t, REPROS, kitDirs[0], 'my-notes.txt'), 'utf8') === 'mine\n' && r2b.code === 0 && r2b.out.includes('CURRENT: ') && loads(t), `${r.out}\n${r2b.out}`);
 
     // Locks a stopped step left: an empty one a few seconds old, and one dated an hour ahead from another
     // machine (a synced folder), are taken over at once; a fault set by hand, without the self-test's token,

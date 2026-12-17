@@ -1850,6 +1850,8 @@ function tidyOne(folder, dryRun) {
     let ok = dryRun;
     if (!dryRun) {
       const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
+      // The copy step's KEPT: lines name where files of the user's in the old repros/.replay/ went.
+      for (const l of String(r.stdout || '').split('\n')) if (l.startsWith('KEPT: ')) console.log(l);
       const after = r.status === 0 ? kitState(path.join(ticket, 'repros')) : null;
       ok = !!after && after.state === 'complete';
       if (!ok) {
@@ -2076,6 +2078,20 @@ function tidySelftest(tmp, base, self) {
   const beforeKitLink = sums(linkedKit);
   r = tidy([linkedKit]);
   check('a linked file in repros/.replay/ beside the old layout is refused, nothing moved', r.code === 1 && r.out.includes('refused: repros/.replay/replay.mjs') && sums(linkedKit) === beforeKitLink, `exit ${r.code}: ${r.out.trim()}`);
+  // The old layout beside an unrecorded repros/ kit that holds a file of the user's: the kit's move and
+  // tidy's never meet (superseded/<stamp>/repros/.replay and superseded/<stamp>/.replay), tidy passes the
+  // copy step's KEPT: line on, and exits 0.
+  if (canInstall) {
+    const both = path.join(qaHome, 'p', 'tickets', 'T-BOTH');
+    legacy(both);
+    kitIn(both, KIT_FILES, '{"installed":"2026-12-01T00:00:00Z","version":"1.0.2"}\n');
+    put(path.join(both, 'repros', '.replay', 'my-notes.txt'), 'mine\n');
+    r = tidy([both]);
+    const sup = existsSync(path.join(both, 'superseded')) ? readdirSync(path.join(both, 'superseded')) : [];
+    const notes = sup.map((d) => path.join(both, 'superseded', d, 'repros', '.replay', 'my-notes.txt')).find((f) => existsSync(f));
+    const oldTop = sup.some((d) => existsSync(path.join(both, 'superseded', d, '.replay', 'replay.mjs')));
+    check('the old layout beside a kit holding a file of the user\'s: both retired apart, KEPT: passed on, exit 0', r.code === 0 && r.out.includes('KEPT: my-notes.txt') && notes && readFileSync(notes, 'utf8') === 'mine\n' && oldTop && !existsSync(path.join(both, '.replay')), `exit ${r.code}: ${r.out.trim()}`);
+  }
   // A copy of this loader with no replay command beside it (bug-report's, say) leaves the old layout at the
   // top; beside an incomplete one in repros/, it says so and fails (exit 1), and moves nothing of it.
   const loaderOnly = path.join(tmp, 'loader-only');
