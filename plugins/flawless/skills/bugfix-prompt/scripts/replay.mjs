@@ -18,18 +18,21 @@
 // From a skill's scripts/ folder:
 //
 //   node replay.mjs install <ticket folder>   copy the command, the runner and the loader into its repros/
-//   node replay.mjs refresh <ticket folder>   install again when the folder's copy is incomplete (REPAIRED) or its
-//                                             runner has an older verdict logic than this copy's (REFRESHED); never
-//                                             touches the defect scripts or groups.json
+//   node replay.mjs refresh <ticket folder>   install again when the folder's copy is incomplete (REPAIRED), or its
+//                                             runner has an older verdict logic than this copy's or it records no
+//                                             sha256 of its files (REFRESHED); never touches the defect scripts or
+//                                             groups.json
 //   node replay.mjs --selftest kit            the copy step and refresh on broken copies, no browser
 //   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
 //                                             (only a copy that ships clip-demo/: bug-video's)
 //
 // The copy step stages the new copy in repros/.replay.new-<pid>-<random>/, checks that it loads, and only
-// then swaps it in for .replay/ (and the command for repros/replay), so a stop part way leaves the old copy
-// as it was, never a mix; it writes into no file that is already there, and refuses a repros/, a command,
-// a .replay/ or a file in it that is a link. Whether a copy is complete is the loader's kitState: every file
-// there, each as installed.json recorded it (sha256), and the copy loads.
+// then swaps it in for .replay/ (and the command for repros/replay), so a stop part way never leaves a mix:
+// the old copy, or the new one, and when a stop falls between the two renames, the next copy step or refresh
+// puts the old one back before it decides. It writes into no file that is already there, refuses a repros/,
+// a command, a .replay/ or a file in it that is a link, and runs one at a time per ticket folder
+// (repros/.replay.lock). Whether a copy is complete is the loader's kitState: every file there, each as
+// installed.json recorded it (sha256), and the copy loads.
 //
 // Flags after the defect or the group (--headed, --slow=<ms>, --size=WxH, --out=<dir>, --playwright=<dir>)
 // go to the runner. Exit codes: the runner's (0 a verdict, 1 FAILED, 2 SCRIPT ERROR, 3 NOT RUN), the highest
@@ -279,6 +282,11 @@ const SHIM = `#!/bin/sh
 # Replays this ticket's defects from their clip scripts, with no video. Run it from inside the checkout
 # under test: "<this folder>/replay" <defect>, or "<this folder>/replay" group <N>.
 # Written by replay.mjs install; the files it runs are in .replay/ beside it.
+if [ ! -f "$(dirname "$0")/.replay/replay.mjs" ]; then
+  echo "RESULT: NOT RUN"
+  printf 'DETAIL: this ticket folder%ss replay command is incomplete (no .replay/replay.mjs beside it); mend it with: node <a skill folder>/scripts/replay.mjs refresh %s\\n' "'" "$(cd "$(dirname "$0")/.." && pwd)"
+  exit 3
+fi
 exec node "$(dirname "$0")/.replay/replay.mjs" "$@"
 `;
 
@@ -305,21 +313,54 @@ function verdictLogic(runner) {
 
 const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const lexists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+const alive = (pid) => { if (pid === process.pid) return true; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 // What a stopped copy step left in repros/: a staged copy, a retired one, or a staged command, named with the
 // pid of the step that made it. Only those whose step is gone are removed, so two at once never meet.
 const LEFTOVER = /^(?:\.replay\.(?:new|old)|\.replay-command\.new)-(\d+)-[0-9a-f]+$/;
-function dropLeftovers(repros) {
-  for (const n of readdirSync(repros)) {
-    const m = LEFTOVER.exec(n);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    let alive = pid === process.pid;
-    if (!alive) { try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } }
-    if (!alive) rmSync(path.join(repros, n), { recursive: true, force: true });
-  }
+// A copy step stopped between its two renames (.replay to .replay.old-*, then the staged copy to .replay)
+// leaves no .replay: the retired copy, when there is exactly one whose step is gone, goes back first. Then
+// the rest of what stopped steps left is removed. Run with the kit lock held.
+function mendLeftovers(repros) {
+  if (!existsSync(repros) || isLink(repros)) return;
+  const kit = path.join(repros, KIT_DIR);
+  const gone = readdirSync(repros).filter((n) => { const m = LEFTOVER.exec(n); return m && !alive(Number(m[1])); });
+  const retired = gone.filter((n) => n.startsWith(`${KIT_DIR}.old-`));
+  if (!lexists(kit) && retired.length === 1) renameSync(path.join(repros, retired[0]), kit);
+  for (const n of gone) if (lexists(path.join(repros, n))) rmSync(path.join(repros, n), { recursive: true, force: true });
 }
 
-function install(target) {
+// One copy step or refresh at a time in a ticket folder: repros/.replay.lock, created with O_EXCL, holds the
+// owner's pid, host and start. A lock whose pid is gone on this host, or older than 10 minutes, is stale and
+// taken over. Waits up to 2 minutes, then gives up (the caller prints NOT RUN).
+const KIT_LOCK = '.replay.lock';
+function withKitLock(repros, fn) {
+  const file = path.join(repros, KIT_LOCK);
+  const me = `${process.pid} ${os.hostname()} ${Date.now()}`;
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    try { writeFileSync(file, me, { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    let owner = '';
+    let age = 0;
+    try { owner = readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs; } catch { continue; }
+    const [pid, host] = owner.split(' ');
+    if ((host === os.hostname() && pid && !alive(Number(pid))) || age > 10 * 60000) {
+      try { if (readFileSync(file, 'utf8') === owner) rmSync(file, { force: true }); } catch { /* taken meanwhile */ }
+      continue;
+    }
+    if (Date.now() > deadline) throw new Error(`another copy step holds ${file} (${owner})`);
+    pause(100);
+  }
+  try { return fn(); } finally { try { if (readFileSync(file, 'utf8') === me) rmSync(file, { force: true }); } catch { /* gone */ } }
+}
+
+// The self-test stops a copy step at one of these points (QA_REPLAY_FAULT), the way a kill would: copy:<file>
+// after that file is staged, after-retire (between the two renames), after-swap, after-command.
+const fault = (at) => { if (process.env.QA_REPLAY_FAULT === at) process.kill(process.pid, 'SIGKILL'); };
+
+function install(target, { locked = false } = {}) {
   if (!target) return usage('install needs the ticket folder: node replay.mjs install <home>/tickets/<TICKET>');
   if (homeInRepository()) return stop('NOT RUN', `QA_HOME is ${QA_HOME}, inside this checkout's repository, which the loader refuses: unset QA_HOME or point it outside the repository.`);
   // Records stay in ~/qa/<project>/: the copy goes into a ticket folder there and nowhere else, by its real
@@ -335,6 +376,10 @@ function install(target) {
   if (links.length) return usage(`not installed: ${links[0]} is a link. The replay command goes into the ticket folder's own repros/.`);
   const missing = KIT_FILES.filter((f) => !existsSync(path.join(HERE, f)));
   if (missing.length) return stop('NOT RUN', `this copy has no ${missing.join(', ')} beside it in ${HERE}`);
+  if (!locked) {
+    try { mkdirSync(repros, { recursive: true }); } catch (e) { return stop('NOT RUN', `the replay command was not installed in ${repros}: ${e.code || e.message}; what was there is left as it was`); }
+    try { return withKitLock(repros, () => install(target, { locked: true })); } catch (e) { return stop('NOT RUN', `the replay command was not installed in ${repros}: ${e.message}; what was there is left as it was`); }
+  }
   // Staged beside the live copy, checked, then swapped in: nothing is written into a file already there.
   const tag = `${process.pid}-${randomBytes(4).toString('hex')}`;
   const staged = path.join(repros, `${KIT_DIR}.new-${tag}`);
@@ -342,14 +387,14 @@ function install(target) {
   const newCommand = path.join(repros, `.replay-command.new-${tag}`);
   let swapped = false;
   try {
-    mkdirSync(repros, { recursive: true });
-    dropLeftovers(repros);
+    mendLeftovers(repros);
     mkdirSync(staged);
     const files = {};
     for (const f of KIT_FILES) {
       copyFileSync(path.join(HERE, f), path.join(staged, f), constants.COPYFILE_EXCL);
       chmodSync(path.join(staged, f), statSync(path.join(HERE, f)).mode & 0o777);
       files[f] = sha256(path.join(staged, f));
+      fault(`copy:${f}`);
     }
     writeFileSync(newCommand, SHIM, { flag: 'wx', mode: 0o755 });
     chmodSync(newCommand, 0o755);
@@ -357,9 +402,12 @@ function install(target) {
     const bad = probeKit(staged);
     if (bad) throw new Error(`the new copy does not load: ${bad}`);
     if (existsSync(kit)) renameSync(kit, retired);
+    fault('after-retire');
     try { renameSync(staged, kit); } catch (e) { if (existsSync(retired)) renameSync(retired, kit); throw e; }
     swapped = true;
+    fault('after-swap');
     renameSync(newCommand, command);
+    fault('after-command');
   } catch (e) {
     rmSync(staged, { recursive: true, force: true });
     rmSync(newCommand, { force: true });
@@ -382,27 +430,33 @@ function refresh(target) {
   if (!target) return usage('refresh needs the ticket folder: node replay.mjs refresh <home>/tickets/<TICKET>');
   const dir = path.resolve(expandHome(target));
   const repros = path.join(dir, REPROS);
+  if (verdictLogic(RUNNER) === null) return stop('NOT RUN', `this copy has no clip-runner.mjs beside it in ${HERE}`);
+  // A ticket folder's own repros/ is mended (a copy step stopped part way) under the kit lock first.
+  if (existsSync(repros) && !isLink(repros) && statSync(repros).isDirectory() && ticketFolder(target).dir) {
+    try { return withKitLock(repros, () => { mendLeftovers(repros); return refreshLocked(target, repros); }); } catch (e) { return stop('NOT RUN', `${repros} was not refreshed: ${e.message}; what was there is left as it was`); }
+  }
+  return refreshLocked(target, repros);
+}
+
+function refreshLocked(target, repros) {
   const command = path.join(repros, 'replay');
   const mine = verdictLogic(RUNNER);
-  if (mine === null) return stop('NOT RUN', `this copy has no clip-runner.mjs beside it in ${HERE}`);
   const k = kitState(repros);
   if (k.state === 'none') {
     console.log(`NO KIT: ${repros} holds no replay command; nothing to refresh`);
     return 0;
   }
   if (k.state === 'linked') return usage(`not refreshed: ${k.why.join('; ')}. The replay command goes into the ticket folder's own repros/.`);
-  if (k.state === 'partial') {
-    const code = install(target);
-    if (code === 0) console.log(`REPAIRED: ${command} (${k.why.join('; ')}); the defect scripts and groups.json are unchanged`);
-    return code;
-  }
-  if (k.verdictLogic >= mine) {
+  if (k.state === 'complete' && k.verdictLogic >= mine) {
     console.log(`CURRENT: ${command} (verdict logic ${k.verdictLogic})`);
     return 0;
   }
-  const code = install(target);
-  if (code === 0) console.log(`REFRESHED: ${command} (verdict logic ${k.verdictLogic} to ${mine}); the defect scripts and groups.json are unchanged`);
-  return code;
+  const code = install(target, { locked: true });
+  if (code !== 0) return code;
+  if (k.state === 'partial') console.log(`REPAIRED: ${command} (${k.why.join('; ')}); the defect scripts and groups.json are unchanged`);
+  else if (k.verdictLogic < mine) console.log(`REFRESHED: ${command} (verdict logic ${k.verdictLogic} to ${mine}); the defect scripts and groups.json are unchanged`);
+  else console.log(`REFRESHED: ${command} (it recorded no sha256 of its files; installed again with them); the defect scripts and groups.json are unchanged`);
+  return 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -410,12 +464,12 @@ function refresh(target) {
 // throwaway QA home, each copy broken a different way. A copy "loads" when its command lists the defects and
 // its runner answers --help, which is what a replay needs.
 
-function selftestKit() {
+async function selftestKit() {
   const tmp = real(mkdtempSync(path.join(os.tmpdir(), 'qa-replay-kit-')));
   const env = { ...process.env, QA_HOME: path.join(tmp, 'qa') };
   delete env.QA_CONFIG;
   const me = path.join(HERE, 'replay.mjs');
-  const run = (cmd, args) => { const r = spawnSync(cmd, args, { cwd: tmp, env, encoding: 'utf8' }); return { code: r.status, out: `${r.stdout || ''}${r.stderr || ''}` }; };
+  const run = (cmd, args, extra = {}) => { const r = spawnSync(cmd, args, { cwd: tmp, env: { ...env, ...extra }, encoding: 'utf8' }); return { code: r.status, signal: r.signal, out: `${r.stdout || ''}${r.stderr || ''}` }; };
   let good = true;
   const check = (name, ok, detail) => {
     if (ok) { console.log(`ok ${name}`); return; }
@@ -469,24 +523,76 @@ function selftestKit() {
       r = refresh(t);
       check(`${f} cut short: REPAIRED (not the copy installed), and the copy loads`, r.code === 0 && r.out.includes(`REPAIRED: `) && r.out.includes(`${f} is not the copy installed`) && loads(t), r.out);
     }
-    // With no sha256 recorded, the load check is what finds a broken copy.
-    t = fresh(); unrecorded(t);
-    const guardText = readFileSync(path.join(kitOf(t), 'local-guard.cjs'), 'utf8');
-    writeFileSync(path.join(kitOf(t), 'local-guard.cjs'), guardText.slice(0, Math.floor(guardText.length / 2)));
-    r = refresh(t);
-    check('an older copy with a file cut short: REPAIRED (does not load)', r.code === 0 && r.out.includes('REPAIRED: ') && r.out.includes('does not load') && loads(t), r.out);
+    // A copy that records no sha256 (every copy an earlier version installed), cut where it still parses: the
+    // load check finds it (no usage, no guard exports), and refresh installs it again, the defect scripts
+    // untouched.
+    for (const [f, lines] of [['clip-runner.mjs', 20], ['local-guard.cjs', 27]]) {
+      t = fresh(); unrecorded(t);
+      const file = path.join(kitOf(t), f);
+      writeFileSync(file, `${readFileSync(file, 'utf8').split('\n').slice(0, lines).join('\n')}\n`);
+      writeFileSync(path.join(t, REPROS, 'defect-1.mjs'), '// mine\n');
+      r = refresh(t);
+      check(`an older copy with ${f} cut at a line: REPAIRED (does not load), the copy loads, the defect script as it was`, r.code === 0 && r.out.includes('REPAIRED: ') && r.out.includes(`${f} does not load`) && loads(t) && readFileSync(path.join(t, REPROS, 'defect-1.mjs'), 'utf8') === '// mine\n', r.out);
+    }
+    // The load check alone (a staged copy has no record to compare): a file cut where it still parses fails it.
+    for (const [f, lines] of [['clip-runner.mjs', 20], ['local-guard.cjs', 27]]) {
+      const probe = path.join(tmp, `probe-${f}`);
+      mkdirSync(probe, { recursive: true });
+      for (const k of KIT_FILES) copyFileSync(path.join(HERE, k), path.join(probe, k));
+      check(`the load check passes a whole copy (${f})`, probeKit(probe) === null, probeKit(probe));
+      writeFileSync(path.join(probe, f), `${readFileSync(path.join(probe, f), 'utf8').split('\n').slice(0, lines).join('\n')}\n`);
+      const bad = probeKit(probe);
+      check(`the load check fails a copy whose ${f} is cut at a line that still parses`, bad && bad.includes(f), bad);
+    }
     t = fresh(); unrecorded(t);
     const loaderFile = path.join(kitOf(t), 'qa-config.mjs');
     writeFileSync(loaderFile, readFileSync(loaderFile, 'utf8').replace('export function ticketFolder(', 'function ticketFolder('));
     const broken = run('sh', [path.join(t, REPROS, 'replay'), '1']);
     check('a copy whose loader does not load says so, and how to mend it', broken.code === 3 && broken.out.includes('RESULT: NOT RUN') && broken.out.includes("this ticket folder's replay command is incomplete") && broken.out.includes(`refresh "${t}"`), broken.out);
     r = refresh(t);
-    check('an older loader beside the current runner: REPAIRED', r.code === 0 && r.out.includes('REPAIRED: ') && loads(t), r.out);
+    check('an older loader beside the current runner: REPAIRED, and the copy loads', r.code === 0 && r.out.includes('REPAIRED: ') && loads(t), r.out);
+    t = fresh(); unrecorded(t);
+    before = readFileSync(path.join(kitOf(t), 'installed.json'), 'utf8');
+    r = refresh(t);
+    check('a whole copy that records no sha256 is not trusted: REFRESHED, now with them', r.code === 0 && r.out.includes('REFRESHED: ') && r.out.includes('recorded no sha256') && JSON.parse(readFileSync(path.join(kitOf(t), 'installed.json'), 'utf8')).files && loads(t), `${before}\n${r.out}`);
+    t = fresh();
+    rmSync(path.join(kitOf(t), 'replay.mjs'));
+    const noReplay = run('sh', [path.join(t, REPROS, 'replay'), '1']);
+    check('a copy with no replay.mjs says NOT RUN and how to mend it, no stack trace', noReplay.code === 3 && noReplay.out.includes('RESULT: NOT RUN') && noReplay.out.includes(`refresh ${t}`) && !noReplay.out.includes('Error'), noReplay.out);
     t = fresh(); unrecorded(t);
     rmSync(path.join(kitOf(t), 'installed.json'));
-    before = sums(t);
     r = refresh(t);
-    check('a working copy with no installed.json: CURRENT, left as it was', r.code === 0 && /^CURRENT: /m.test(r.out) && sums(t) === before, r.out);
+    check('a working copy with no installed.json: installed again (no sha256 to check it by)', r.code === 0 && r.out.includes('REFRESHED: ') && loads(t) && JSON.parse(readFileSync(path.join(kitOf(t), 'installed.json'), 'utf8')).files, r.out);
+
+    // A copy step stopped part way, at each point (the kill a self-test fault stands for): the command still
+    // runs the old copy, the new one, or says NOT RUN; the next refresh leaves a complete copy, the defect
+    // scripts and groups.json as they were, and nothing else in repros/.
+    for (const at of ['copy:replay.mjs', 'copy:local-guard.cjs', 'after-retire', 'after-swap', 'after-command']) {
+      t = fresh(); unrecorded(t);
+      writeFileSync(path.join(t, REPROS, 'defect-1.mjs'), '// mine\n');
+      writeFileSync(path.join(t, REPROS, 'groups.json'), '{"sha":"s","groups":[{"group":1,"defects":[1]}]}\n');
+      const oldRunner = sha256(path.join(kitOf(t), 'clip-runner.mjs'));
+      const killed = run(process.execPath, [me, 'refresh', t], { QA_REPLAY_FAULT: at });
+      const mid = run('sh', [path.join(t, REPROS, 'replay')]);
+      const midOk = at === 'after-retire' ? mid.code === 3 && mid.out.includes('RESULT: NOT RUN') : loads(t);
+      r = refresh(t);
+      const left = readdirSync(path.join(t, REPROS)).sort().join();
+      const st = kitState(path.join(t, REPROS));
+      check(`a copy step killed at ${at}: the command ${at === 'after-retire' ? 'says NOT RUN' : 'still runs'}, and the next refresh leaves a complete copy and nothing else`,
+        killed.signal === 'SIGKILL' && midOk && r.code === 0 && st.state === 'complete' && left === '.replay,defect-1.mjs,groups.json,replay'
+          && readFileSync(path.join(t, REPROS, 'defect-1.mjs'), 'utf8') === '// mine\n' && (at !== 'after-retire' || !r.out.includes('no .replay/ folder')),
+        `killed by ${killed.signal}; mid ${mid.code}: ${mid.out.trim().split('\n')[0]}; refresh ${r.code}: ${r.out.trim()}; left ${left}; ${st.state} ${st.why.join('; ')}; old runner ${oldRunner.slice(0, 8)}`);
+    }
+
+    // Copy steps at once in one ticket folder: one at a time, none says NOT RUN, and one complete copy is left.
+    t = fresh();
+    const many = await Promise.all([1, 2, 3, 4].map(() => new Promise((done) => {
+      const c = spawn(process.execPath, [me, 'install', t], { cwd: tmp, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+      c.on('close', (code) => done({ code, out }));
+    })));
+    check('four copy steps at once: each INSTALLED, one complete copy, nothing left beside it', many.every((m) => m.code === 0 && m.out.includes('INSTALLED: ')) && kitState(path.join(t, REPROS)).state === 'complete' && readdirSync(path.join(t, REPROS)).sort().join() === '.replay,replay', many.map((m) => `${m.code}: ${m.out.trim()}`).join('\n'));
 
     // Links: refused, and nothing written through them.
     t = fresh();
@@ -694,7 +800,7 @@ async function selftest() {
 
 let code;
 if (flags.includes('--help')) code = usage();
-else if (flags.includes('--selftest')) code = positional[0] === 'kit' ? selftestKit() : await selftest();
+else if (flags.includes('--selftest')) code = positional[0] === 'kit' ? await selftestKit() : await selftest();
 else if (positional[0] === 'install') code = install(positional[1]);
 else if (positional[0] === 'refresh') code = refresh(positional[1]);
 else if (!TICKET_DIR) code = usage(`this is a skill's copy. Replay with the ticket folder's copy, "<ticket folder>/repros/replay"; put it there with: node "${path.join(HERE, 'replay.mjs')}" install <ticket folder>`);
