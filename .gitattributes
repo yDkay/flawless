@@ -46,6 +46,7 @@ plugins/flawless/skills/bug-ticket/references/config.md linguist-generated=true
 plugins/flawless/skills/bug-ticket/references/rules.md linguist-generated=true
 plugins/flawless/skills/bug-ticket/references/what-matters.md linguist-generated=true
 plugins/flawless/skills/bug-ticket/scripts/base-ref.sh linguist-generated=true
+plugins/flawless/skills/bug-ticket/scripts/base-sha.mjs linguist-generated=true
 plugins/flawless/skills/bug-ticket/scripts/bug-ticket.mjs linguist-generated=true
 plugins/flawless/skills/bug-ticket/scripts/clip-runner.mjs linguist-generated=true
 plugins/flawless/skills/bug-ticket/scripts/local-guard.cjs linguist-generated=true

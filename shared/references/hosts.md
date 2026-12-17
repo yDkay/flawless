@@ -83,7 +83,8 @@ node "<skill dir>/scripts/base-sha.mjs" <base ref> [--first <the PR's first comm
 ```
 
 prints (`--head <sha>` in place of `HEAD` where a step names another
-head): `git merge-base <base ref> HEAD` while the branch is not merged.
+head): the merge base of `<base ref>` and `HEAD` while the branch is not
+merged (read with `--all`: a criss-cross as exit 0 and 3 say below).
 It is the commit the diff is measured from and the base code every
 attribution reads (`git show <base sha>:<file>`). Never the tip of
 `<remote>/<base>`: once a PR is merged, the tip already holds the

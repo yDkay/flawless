@@ -5,9 +5,8 @@
 #
 # Usage: change-history.sh <base-ref> [file ...]
 #        change-history.sh --self-test
-#   base-ref  the merge base of the branch and its base,
-#             `git merge-base <base ref> HEAD`, with the base ref that
-#             base-ref.sh prints (any ref works, but a
+#   base-ref  the base sha of the run, what base-sha.mjs prints for the
+#             base ref that base-ref.sh prints (any ref works, but a
 #             base branch tip that already holds a merged branch would count
 #             the branch's own commits as churn)
 #   file ...  optional; default is every file in `git diff --name-only <base-ref>...HEAD`

@@ -12,8 +12,8 @@
 // The rule, with no call to a code host. "The merge base" of two commits is read with `--all`: when git
 // finds two or more equally good ones (a criss-cross, where each side merged the other's earlier work),
 // they count as one when their trees are the same, or when there are two and both sides joined them with
-// merges whose trees are the same (then the base is HEAD's side's merge of them, and the note names both
-// bases and that merge). Otherwise no rule tells which one holds the base's work: git's own pick is printed
+// merges whose trees are the same (then the base is HEAD's side's merge of them, never HEAD itself, and the
+// note names both bases and that merge). Otherwise no rule tells which one holds the base's work: git's own pick is printed
 // as a guess, and the exit is 3, here and wherever a merge base is taken below.
 //   1. The merge base of the base ref and HEAD, when it is not HEAD itself: the branch is not merged.
 //   2. Otherwise HEAD is already inside the base ref. M is the oldest commit on the base ref's
@@ -80,7 +80,7 @@ function makeGit(repo) {
   // They are one base when they hold the same tree, since every diff and every `git show <base>:<file>` then
   // reads the same. Two with different trees are one base too when each side holds a merge of exactly those
   // two and the two merges hold the same tree (both sides joined the same work the same way): b's merge is
-  // then the base, since everything in it is also in a's. Otherwise (merges that differ, no join, three
+  // then the base, since everything in it is also in a's, unless that merge is b itself. Otherwise (merges that differ, no join, three
   // bases or more) the tie stands, with git's own pick as the guess.
   // Returns { sha, all, tie, join }: sha null when a and b share no history.
   const tree = (c) => out(['rev-parse', `${c}^{tree}`]);
@@ -95,7 +95,8 @@ function makeGit(repo) {
     if (new Set(all.map(tree)).size <= 1) return { sha: all[0] || null, all, tie: false, join: null };
     if (all.length === 2) {
       const onA = new Set(joinsOf(a, all).map(tree));
-      const join = joinsOf(b, all).find((x) => onA.has(tree(x)));
+      // Never b itself: the base of a commit is never that commit (its diff would be empty).
+      const join = joinsOf(b, all).find((x) => x !== b && onA.has(tree(x)));
       if (join) return { sha: join, all, tie: false, join };
     }
     return { sha: out(['merge-base', a, b]), all, tie: true, join: null };
@@ -340,6 +341,8 @@ function selfTest() {
     const crissNote = (c, n) => [c.s.U, c.s.F1, c.s.EM].every((v) => (n || '').includes(c.g('rev-parse', '--short', v))) && /2 equally good merge bases/.test(n || '');
     expect('   and its note names both bases and the merge', crissNote(x, r.note), true);
     const crissOpen = x;
+    r = row('   HEAD = the branch\'s own merge of the two bases (EM): never itself, base uncertain', x, { head: x.s.EM }, 3, x.g('merge-base', 'main', x.s.EM) === x.s.U ? 'U' : 'F1');
+    expect('   and its note names both bases', /2 equally good merge bases/.test(r.note || ''), true);
     x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature', '-m', 'Merge pull request #2'); x.s.M = x.sha('main'); x.g('checkout', '-q', 'feature');
     r = row('   merged with a merge commit: EM', x, {}, 0, 'EM');
     expect('   and its note names the merge commit, both bases and the join', /merged by/.test(r.note || '') && crissNote(x, r.note), true);
