@@ -82,9 +82,9 @@
 // mapped when it is the configured ready path (the route the config gives, not where the app redirected
 // it) or a --route (an id in either stays), or when it passes the route and data checks and the repo or
 // two users' navs give it; a nav hint names only a page the map keeps. Lines of the old heading for
-// routes it did not map stay, except an old line in the warm-up's form with test data, a route shaped
-// like an id, or a route this run was redirected to; one whose hint or "sent to" names a page the map
-// leaves out loses that part. Both counts go on the last line. The old file is copied to
+// routes it did not map stay, except an old line in the warm-up's form with test data, or for the page
+// the ready page was sent on to (this run's landing, or an id-shaped start page); one whose hint or "sent
+// to" names a page the map leaves out loses that part. Both counts go on the last line. The old file is copied to
 // notes.md.<stamp>.bak first. A --route the safety rules refuse gets a `route left out:` line. It
 // never stops setup: a last `Warm-up:` line says what it did, or `Warm-up: not done: <why>`; exit 0, 2 on
 // a usage error. It works in a folder of its own (--work, else a temporary one it deletes), with the
@@ -842,7 +842,7 @@ const idShaped = (p) => String(p).split('/').filter(Boolean).some((s) => /^\d+$/
 
 // The repo's tracked files (under the pathspecs given), by name as they are: NUL-separated and unquoted, so a
 // name with a non-ASCII letter, a quote or a tab is read as it is.
-const gitFiles = (root, specs = []) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', root, 'ls-files', '-z', ...(specs.length ? ['--', ...specs] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).split('\0').filter(Boolean);
+const gitFiles = (root, specs = []) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', root, 'ls-files', '-z', ...(specs.length ? ['--', ...specs] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).split('\0').filter(Boolean);
 
 // The routes the repo's own files declare: file-system routers (app/**/page, pages/**, routes/**/+page,
 // app/routes/*) and route strings in files named for routes, nav or menus, or the app's entry file. A
@@ -953,6 +953,8 @@ export function fitFacts(root, roles) {
 // What the visit script reads on a page, in the browser: where the nav links go, the page's heading and
 // title, what its main region holds, the UI libraries' markers and the test id attributes it uses.
 function warmupLook(cfg) {
+  // A path as the route list writes it: decoded (/café, not /caf%C3%A9), with no trailing slash.
+  const dec = (p) => { let d = p; try { d = decodeURI(p); } catch (e) { /* keep it encoded */ } return d.replace(/\/+$/, '') || '/'; };
   const vis = (e) => !!(e.getClientRects && e.getClientRects().length);
   const txt = (e) => String(e.innerText || e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim();
   const NAV = 'nav, [role=navigation], header, aside, [role=tablist], [role=menubar], [role=menu]';
@@ -972,7 +974,7 @@ function warmupLook(cfg) {
     if (u.origin !== location.origin) continue;
     const p = place(a);
     if (!p) continue;
-    links.push({ path: u.pathname.replace(/\/+$/, '') || '/', query: !!u.search, label: txt(a).slice(0, 80), kind: p.kind, where: p.where });
+    links.push({ path: dec(u.pathname), query: !!u.search, label: txt(a).slice(0, 80), kind: p.kind, where: p.where });
   }
   const main = document.querySelector('main, [role=main]') || document.body;
   const h = [...document.querySelectorAll('h1, [role=heading][aria-level="1"]')].filter(vis)[0]
@@ -981,7 +983,7 @@ function warmupLook(cfg) {
   const ids = {};
   for (const a of cfg.attrs) { const n = document.querySelectorAll(`[${a}]`).length; if (n) ids[a] = n; }
   return {
-    path: location.pathname.replace(/\/+$/, '') || '/',
+    path: dec(location.pathname),
     title: String(document.title || '').replace(/\s+/g, ' ').trim().slice(0, 120),
     heading: h ? txt(h).slice(0, 120) : null,
     tables: count('table, [role=grid], [role=table]'),
@@ -1211,7 +1213,8 @@ function mapRoutes(roles) {
   for (const r of roles) for (const v of r.visits || []) if (v.path) seen.add(normRoute(v.path));
   const refused = new Set([...seen].filter((route) => !vouched.has(route)));
   const redirected = new Set();
-  for (const r of roles) for (const v of r.visits || []) if (!v.error && !v.skip && v.path && normRoute(v.path) !== normRoute(v.route)) redirected.add(normRoute(v.path));
+  // Only the ready page's landing: the one redirect an older version turned into a route of its own.
+  for (const r of roles) for (const v of r.visits || []) if (v.from === 'ready' && !v.error && !v.skip && v.path && normRoute(v.path) !== normRoute(v.route)) redirected.add(normRoute(v.path));
   return { who, order, byRoute, links, vouched, refused, redirected };
 }
 
@@ -1338,7 +1341,8 @@ const MAP_LINE = /^- `\/[^`]*`[^:]*: .*\bNav: .*\. Ready: .*\.$/;
 
 // An old warm-up line checked again: null when it must go, else the line, with a part that names a page
 // the map leaves out made neutral. It goes only for what an older version could leak: test data in it (a
-// link's host aside), a route of its own shaped like an id, or a route of its own this run's visits were
+// link's host aside), a route of its own shaped like an id in the one form an older version wrote it (the
+// ready page's landing, "Start page after sign-in for"), or a route of its own this run's ready page was
 // redirected to (a user's own page, a record), each unless the map vouches for it now. A nav hint on a
 // page the map leaves out becomes `no link found`, and `is sent to` such a page `another page`. Nothing
 // here goes because a visit failed or was skipped this run, nor for the safety rules of routeOk.
@@ -1346,7 +1350,9 @@ function recheckMapLine(l, { vouched = new Set(), refused = new Set(), redirecte
   if (!MAP_LINE.test(l)) return l;
   if (dataIn(l.replace(/\bhttps?:\/\//gi, ''))) return null;
   const own = normRoute(/^- `([^`]+)`/.exec(l)[1]);
-  if (!vouched.has(own) && (idShaped(own) || redirected.has(own))) return null;
+  // An id-shaped route of its own is a leak only in the form an older version gave it, the ready page's
+  // landing ("Start page after sign-in for"): a year, a wizard step or a person's --route /teams/42 stays.
+  if (!vouched.has(own) && ((idShaped(own) && /\. Start page after sign-in for /.test(l)) || redirected.has(own))) return null;
   const out = (r) => { const n = normRoute(r); return !vouched.has(n) && (idShaped(n) || refused.has(n) || redirected.has(n)); };
   return l
     .replace(/ Nav: (.*?) on `(\/[^`]*)`((?: \(for [^)]*\))?)\. Ready: /, (m, nav, on, forWho) => (out(on) ? ' Nav: no link found; open it by its route. Ready: ' : m))
@@ -1407,7 +1413,7 @@ function inRepo(file, root) {
 
 // What the merge did to old map lines, for the screens: and Warm-up: lines, or ''.
 const oldLines = (dropped, rewritten) => [
-  dropped.length && `${plural(dropped.length, 'old map line')} left out (an id, test data, or a page the app redirected to)`,
+  dropped.length && `${plural(dropped.length, 'old map line')} left out (test data, or a page the app sent the ready page on to)`,
   rewritten.length && `${plural(rewritten.length, 'old map line')} no longer naming a page the map leaves out`,
 ].filter(Boolean).map((t) => `; ${t}`).join('');
 
@@ -2093,10 +2099,14 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       '- `/settings/password`: member. Nav: no link found; open it by its route. Ready: a form.',
       '- `/billing`: member, admin. Nav: a link in the nav. Ready: a table.',
       '- `/help`: member. Nav: a link in the nav. Ready: a link to https://docs.example.test.',
+      '- `/reports/2024`: member. Nav: no link found; open it by its route. Ready: a table.',
+      '- `/teams/42`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/settings/profile`: member. Nav: a link in the nav. Ready: a form.',
       '- `/u/casey-example` Casey: a line a person wrote.', ''].join('\n');
     const gone = [];
     const changed = [];
-    const ownRoutes = screensRoutes([{ id: 'a', role: 'member', visits: toOwn }]);
+    // R2-1: /settings sends on to /settings/profile this run; only the ready page's landing counts as a leak.
+    const ownRoutes = screensRoutes([{ id: 'a', role: 'member', visits: [...toOwn, { ...blankLook, route: '/settings', path: '/settings/profile', from: 'given', status: 200 }] }]);
     const merged = mergeScreens(leaked, 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/`: member. Nav: no link found; open it by its route. Ready: a form.' }], { ...ownRoutes, refused: new Set([...ownRoutes.refused, '/billing']), dropped: gone, rewritten: changed });
     expect('map: a merge drops an old line with an id, test data or this run\'s redirect target, and makes a hint or a "sent to" on a left-out page neutral', merged.split('\n').filter((l) => l.startsWith('- ')), [
       '- `/`: member. Nav: no link found; open it by its route. Ready: a form.',
@@ -2106,7 +2116,16 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       '- `/settings/password`: member. Nav: no link found; open it by its route. Ready: a form.',
       '- `/billing`: member, admin. Nav: a link in the nav. Ready: a table.',
       '- `/help`: member. Nav: a link in the nav. Ready: a link to https://docs.example.test.',
+      '- `/reports/2024`: member. Nav: no link found; open it by its route. Ready: a table.',
+      '- `/teams/42`: member. Nav: no link found; open it by its route. Ready: a form.',
+      '- `/settings/profile`: member. Nav: a link in the nav. Ready: a form.',
       '- `/u/casey-example` Casey: a line a person wrote.']);
+    expect('map: a year route and a --route with an id survive a later warm-up that maps neither, and so does the page another redirect lands on', ['/reports/2024', '/teams/42', '/settings/profile'].map((r) => merged.includes(`- \`${r}\``)), [true, true, true]);
+    // R2-3: the look decodes the page's path and its links, so a route like /café is reached by its own name.
+    const anchor = { getClientRects: () => [1], getAttribute: (k) => (k === 'href' ? '/na%C3%AFve/' : null), closest: () => ({ tagName: 'NAV', getAttribute: () => null }), innerText: 'Naive' };
+    const doc = { title: '', body: { querySelectorAll: () => [] }, querySelector: () => null, querySelectorAll: (q) => (q === 'a[href]' ? [anchor] : []) };
+    const looked = vm.runInNewContext(`(${warmupLook.toString()})(cfg)`, { document: doc, location: { pathname: '/caf%C3%A9', href: 'http://localhost/caf%C3%A9', origin: 'http://localhost' }, URL, cfg: { attrs: [], markers: [] } });
+    expect('look: the page path and its links are decoded', [looked.path, looked.links.map((x) => x.path)], ['/café', ['/naïve']]);
     expect('map: a merge counts the old lines it dropped and those it changed', [gone.length, changed.length], [3, 2]);
     expect('map: with no visits to go by, a merge still drops an old line with an id', mergeScreens(leaked, 'x', []).includes('/records/231231'), false);
     expect('map: a new notes file gets the heading alone', mergeScreens('', 'Mapped by setup\'s warm-up on a day.', [{ route: '/', line: '- `/` Home.' }]), "## Screens\nMapped by setup's warm-up on a day.\n- `/` Home.\n");
