@@ -7,12 +7,22 @@
 //
 // It reads the sources only (the sync check proves the copies equal them):
 // 1. The texts that decide a verdict (PLACES): comment-formats.md 2.2, heavy-test's audit step 7 up to the
-//    rulings and its step 0 paragraph on items left `not re-checked`, and lite-test's verdict bullet in
-//    output.md 1. Each is split into blocks (a bullet, a table row, a paragraph), and every block must match
+//    rulings, its step 0 paragraph on items left `not re-checked`, its step 3 texts that classify an item
+//    (from "Two reproductions from reset" through On return, and the bullets that weigh each ❌, ⬜ and thin
+//    ✅), the run brief's `REPEAT ON FAIL` bullet, lite-test's step 5 re-run lines, and lite-test's verdict
+//    bullet in output.md 1. Each is split into blocks (a bullet, a table row, a paragraph), and every block must match
 //    the copy in tools/verdict-texts.json: a changed, added or removed block fails. After a change made on
 //    purpose, run --write and read the diff of that file before committing it.
 // 2. The table's rows hold the words ROWS gives, and a model of the table (row(), below) gives the expected
 //    row for each scenario of SCENARIOS. The model is this file's reading of the rows: change it with them.
+//    A model of the classification (classify() for heavy-test's audit, classifyLite() for lite-test's
+//    step 5, below) takes an item's raw events (its run's mark, its re-run, the investigation, a second
+//    run) to a category of row(), and EVENT_SCENARIOS go from those events to the verdict's row. Over every
+//    combination of events: a category counted as passed needs a pass among them, `flaky` needs a fail and
+//    a pass, and a run ❌ whose re-check never ran is `unchecked`. The classification texts must name
+//    each category the model returns (a `flaky` and a `not re-checked` row in step 3's table, no `flaky`
+//    row that admits a re-run that was not tested, a `not re-checked` ❌ under Untested and not as Passed
+//    in step 7, lite's "stays ⬜"). Change the model and its scenarios with those texts.
 // 3. lite-test's case sources: the Source values its SKILL.md and output.md list are exactly LITE_SOURCES,
 //    each marked stated or not, and its Stated term names the ones that are not.
 // 4. In heavy-test's step 7, lite-test's output.md 1 and phase-2-run.md, every line that names a verdict is
@@ -32,6 +42,7 @@ const HEAVY = 'shared/references/phase-3-audit.md';
 const LITE = `${PLUGIN}/skills/lite-test/references/output.md`;
 const LITE_SKILL = `${PLUGIN}/skills/lite-test/SKILL.md`;
 const RUN = 'shared/references/phase-2-run.md';
+const RUN_BRIEF = 'shared/references/run-brief.md';
 const read = (f) => readFileSync(path.join(root, f), 'utf8');
 const flat = (s) => s.replace(/\s+/g, ' ').trim();
 
@@ -122,6 +133,74 @@ const SCENARIOS = [
   { name: 'one pass not re-checked, two failures not re-checked', run: { items: items('ST SN SN') }, row: 3 },
 ];
 
+// The classification, heavy-test's audit (phase-3-audit.md step 0 and step 3). An item's events:
+// run: its mark in the run: 'pass' (a ✅ the audit leaves as it is), 'thin' (a thin or disputed ✅, re-run
+//   with REPEAT ON FAIL), 'fail' (❌), 'blocked' (⬜).
+// rerun: the audit's blind re-run: 'reproduced' (❌), 'passed' (✅), 'blocked' (a ⬜ that survives),
+//   'not-run' (an error or a code after its retries: it ended ⬜), 'stack-down' (`STACK: down`, CLI missing,
+//   a `ready page:` entry: never sent).
+// investigation (a run ❌ whose re-run passed): 'condition' (a missed condition), 'other', 'not-run', 'none'.
+// cond (the re-run with the missed condition): 'reproduced', 'not-shows', 'not-run', 'none'.
+// second (REPEAT ON FAIL's second run, after a re-run ❌ of an item the run did not fail): 'shows',
+//   'not-shows', 'not-run', 'none'.
+// It returns a category of row(): 'pass', 'fail' (two reproductions: on to step 4), 'flaky', 'unchecked',
+// 'thin', 'untested'.
+function classify({ run, rerun, investigation = 'none', cond = 'none', second = 'none' }) {
+  if (run === 'pass') return 'pass';
+  if (run === 'fail') {
+    if (rerun === 'reproduced') return 'fail';
+    if (rerun !== 'passed') return 'unchecked'; // the table's `not re-checked` row; step 0 for a stack down
+    if (investigation === 'condition' && cond === 'reproduced') return 'fail';
+    return 'flaky'; // the re-run ran and passed: with any investigation result, run or not
+  }
+  const ranPass = run === 'thin';
+  if (rerun === 'passed') return 'pass';
+  if (rerun !== 'reproduced') return ranPass ? 'thin' : 'untested';
+  if (second === 'shows') return 'fail';
+  if (second === 'not-shows') return 'flaky';
+  return ranPass ? 'flaky' : 'unchecked'; // a second run that could not run: flaky only when the run passed
+}
+// lite-test's step 5: every ❌ gets one re-run. ✅ there: "Failed once, passed on re-run"; ⬜: "stays ⬜".
+function classifyLite({ run, rerun }) {
+  if (run === 'pass') return 'pass';
+  if (run === 'blocked') return 'untested';
+  if (rerun === 'reproduced') return 'fail';
+  if (rerun === 'passed') return 'flaky';
+  return 'untested';
+}
+const EVENTS = {
+  run: ['pass', 'thin', 'fail', 'blocked'],
+  rerun: ['reproduced', 'passed', 'blocked', 'not-run', 'stack-down'],
+  investigation: ['condition', 'other', 'not-run', 'none'],
+  cond: ['reproduced', 'not-shows', 'not-run', 'none'],
+  second: ['shows', 'not-shows', 'not-run', 'none'],
+};
+const PASSED = ['pass', 'flaky', 'thin'];
+const passSeen = (e) => ['pass', 'thin'].includes(e.run) || e.rerun === 'passed' || e.second === 'not-shows';
+const failSeen = (e) => e.run === 'fail' || e.rerun === 'reproduced';
+// From events to words: each item is { stated, ...events }; heavy items go through classify(), lite's
+// (lite: true) through classifyLite(). Defects are given as in SCENARIOS (a `fail` item's sheet).
+const EVENT_SCENARIOS = [
+  { name: 'heavy: one stated ❌, its re-run errored after its retries', items: [{ stated: true, run: 'fail', rerun: 'not-run' }], row: 2 },
+  { name: 'heavy: one stated ❌, its re-run passed, the investigation errored', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'not-run' }], row: 4 },
+  { name: 'heavy: one stated ❌, its re-run passed, the investigation found no condition', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'other' }], row: 4 },
+  { name: 'heavy: one stated ❌, a missed condition, the re-run with it reproduced a Serious', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'reproduced' }], defects: ['serious'], row: 1 },
+  { name: 'heavy: one stated ❌, a missed condition, its re-run errored', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-run' }], row: 4 },
+  { name: 'heavy: one stated ❌, the stack down for the audit', items: [{ stated: true, run: 'fail', rerun: 'stack-down' }], row: 2 },
+  { name: 'heavy: one stated ❌, its re-run left ⬜ (a denial)', items: [{ stated: true, run: 'fail', rerun: 'blocked' }], row: 2 },
+  { name: 'heavy: a stated ⬜, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'blocked', rerun: 'reproduced', second: 'not-run' }], row: 2 },
+  { name: 'heavy: a stated ⬜, the audit ❌ once of two', items: [{ stated: true, run: 'blocked', rerun: 'reproduced', second: 'not-shows' }], row: 4 },
+  { name: 'heavy: a stated thin ✅, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'thin', rerun: 'reproduced', second: 'not-run' }], row: 4 },
+  { name: 'heavy: a stated thin ✅, its re-run errored', items: [{ stated: true, run: 'thin', rerun: 'not-run' }], row: 4 },
+  { name: 'heavy: three stated, a ✅ and two ❌ whose re-runs errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 3 },
+  { name: 'heavy: two stated ✅ and a ❌ whose re-run errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'not-run' }], row: 4 },
+  { name: 'heavy: two stated ✅, a ❌ confirmed Minor', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'reproduced' }], defects: ['minor'], row: 4 },
+  { name: 'lite: one stated ❌, its re-run ⬜', items: [{ lite: true, stated: true, run: 'fail', rerun: 'blocked' }], row: 2 },
+  { name: 'lite: one stated ❌, its re-run ✅', items: [{ lite: true, stated: true, run: 'fail', rerun: 'passed' }], row: 4 },
+];
+// The sub-line each category of classify() takes in step 3's table, by its first word.
+const SUBLINE = { flaky: '`flaky', unchecked: '`not re-checked' };
+
 // The texts that decide a verdict, each from the text it starts with to the text it ends before.
 const PLACES = [
   { name: 'table', file: TABLE, start: '### 2.2 Verdict words', end: '\n## 3. ' },
@@ -130,6 +209,15 @@ const PLACES = [
   { name: 'lite verdict', file: LITE, start: '- **A suggested verdict.**', end: '\n- **One set of bugfix prompts' },
 ];
 const STORE = 'tools/verdict-texts.json';
+// The texts that classify an item before step 7 counts it. Stored like PLACES, and read by the checks of 2b.
+const CLASSIFY_PLACES = [
+  { name: 'heavy step 3, what a failure becomes', file: HEAVY, start: '**Two reproductions from reset.**', end: '\n**Branch changed.**' },
+  { name: 'heavy step 3, weighing each item', file: HEAVY, start: '- **Every ❌:**', end: '\n- **Every pre-existing entry**' },
+  { name: 'run brief, repeat on fail', file: RUN_BRIEF, start: '- **`REPEAT ON FAIL`.**', end: '\n- **A ⬜:**' },
+  { name: 'lite step 5, re-run passed', file: LITE_SKILL, start: '- Re-run ✅:', end: '\n- `pre-existing`:' },
+  { name: 'lite step 5, re-run blocked', file: LITE_SKILL, start: '- Re-run ⬜:', end: '\n\n**Notes on the base.**' },
+];
+PLACES.push(...CLASSIFY_PLACES);
 
 // A text split into blocks: each bullet, table row, heading and paragraph, its spaces collapsed.
 function blocks(textOf) {
@@ -172,7 +260,7 @@ function walk(dir) {
 }
 
 const problems = [];
-const text = { [TABLE]: read(TABLE), [HEAVY]: read(HEAVY), [LITE]: read(LITE), [LITE_SKILL]: read(LITE_SKILL), [RUN]: read(RUN) };
+const text = { [TABLE]: read(TABLE), [HEAVY]: read(HEAVY), [LITE]: read(LITE), [LITE_SKILL]: read(LITE_SKILL), [RUN]: read(RUN), [RUN_BRIEF]: read(RUN_BRIEF) };
 const scope = {
   [TABLE]: section(text[TABLE], '### 2.2 Verdict words', 3),
   [HEAVY]: section(text[HEAVY], '## 7. ', 2),
@@ -205,6 +293,57 @@ for (const s of SCENARIOS) {
   const got = row(s.run);
   if (got !== s.row) problems.push(`scenario "${s.name}": the model gives row ${got}, expected row ${s.row}`);
   if (print) console.log(`row ${got}  ${ROWS[got - 1].dev} / ${ROWS[got - 1].qa}  <- ${s.name}`);
+}
+
+// 2b. The classification: the invariants over every combination of events, the event scenarios, and the
+// texts that must name what the model returns.
+const combos = [{}];
+for (const [k, vals] of Object.entries(EVENTS)) combos.splice(0, combos.length, ...combos.flatMap((c) => vals.map((v) => ({ ...c, [k]: v }))));
+const returned = new Set();
+for (const e of combos) {
+  const c = classify(e);
+  returned.add(c);
+  const say = JSON.stringify(e);
+  if (PASSED.includes(c) && !passSeen(e)) problems.push(`classify(${say}) gives '${c}', counted as passed, with no pass among its events`);
+  if (c === 'flaky' && !(passSeen(e) && failSeen(e))) problems.push(`classify(${say}) gives 'flaky' without a fail and a pass, both seen`);
+  if (e.run === 'fail' && ['not-run', 'stack-down', 'blocked'].includes(e.rerun) && c !== 'unchecked') problems.push(`classify(${say}) gives '${c}': a run ❌ whose re-check never ran is 'unchecked'`);
+}
+for (const e of combos.filter((x) => x.investigation === 'none' && x.cond === 'none' && x.second === 'none')) {
+  const c = classifyLite(e);
+  if (PASSED.includes(c) && !passSeen(e)) problems.push(`classifyLite(${JSON.stringify(e)}) gives '${c}', counted as passed, with no pass among its events`);
+}
+for (const s of EVENT_SCENARIOS) {
+  const its = s.items.map((i) => ({ stated: i.stated, result: i.lite ? classifyLite(i) : classify(i) }));
+  const got = row({ items: its, defects: s.defects });
+  if (got !== s.row) problems.push(`event scenario "${s.name}": ${its.map((i) => i.result).join(', ')} gives row ${got}, expected row ${s.row}`);
+  if (print) console.log(`row ${got}  ${ROWS[got - 1].dev} / ${ROWS[got - 1].qa}  <- ${s.name} (${its.map((i) => i.result).join(', ')})`);
+}
+{
+  const becomes = place(CLASSIFY_PLACES[0], text[HEAVY]);
+  const rows = (becomes || '').split('\n').filter((l) => /^\|/.test(l) && !/^\|\s*(Kind|---)/.test(l)).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
+  if (becomes && !rows.length) problems.push(`${HEAVY} step 3: the table of what a failure becomes is gone`);
+  for (const [cat, word] of Object.entries(SUBLINE)) {
+    if (!returned.has(cat)) continue;
+    if (!rows.some((r) => (r[1] || '').startsWith(word))) problems.push(`${HEAVY} step 3: classify() returns '${cat}' and the table of what a failure becomes has no ${word}\` row`);
+  }
+  for (const r of rows) {
+    const [kind = '', sub = '', verdict = ''] = r;
+    if (sub.startsWith('`flaky') && /not tested|never ran|not re-run/.test(sub)) problems.push(`${HEAVY} step 3: a \`flaky\` row admits a re-run that was not tested: "${kind}"`);
+    if (sub.startsWith('`flaky') && /never ran|could not run/.test(kind) && !/✅/.test(kind)) problems.push(`${HEAVY} step 3: a \`flaky\` row for a failure whose re-check never ran, with no run that passed: "${kind}"`);
+    if (sub.startsWith('`not re-checked') && !/untested|pass not confirmed/.test(verdict)) problems.push(`${HEAVY} step 3: a \`not re-checked\` row is not counted untested: "${kind}"`);
+  }
+  if (becomes && /instead flaky|is flaky by the table's first row, with `investigation: not run \(<the code or error>\)` or, for the re-run, the/.test(flat(becomes))) problems.push(`${HEAVY} step 3: On return makes a re-check that never ran flaky`);
+  const step7 = flat(scope[HEAVY] || '');
+  const bullet = (term) => (step7.match(new RegExp(`- \\*\\*${term}\\.\\*\\*(.*?)(?= - \\*\\*|$)`)) || [])[1] || '';
+  const untestedB = bullet('Untested');
+  const passedB = bullet('Passed');
+  if (!/❌ that keeps `not re-checked` \(step 0[^)]*step 3/.test(untestedB)) problems.push(`${HEAVY} step 7: Untested no longer names a ❌ that keeps \`not re-checked\` by step 0 and step 3`);
+  if (!/`flaky`/.test(passedB)) problems.push(`${HEAVY} step 7: Passed no longer names a \`flaky\` item`);
+  for (const sentence of passedB.split(/(?<=\.) /)) if (/❌[^.]*not re-checked/.test(sentence) && !/never/.test(sentence)) problems.push(`${HEAVY} step 7: Passed counts a ❌ that keeps \`not re-checked\`: "${sentence}"`);
+  const liteBlocked = place(CLASSIFY_PLACES[4], text[LITE_SKILL]);
+  if (liteBlocked && !/the case stays ⬜/.test(liteBlocked)) problems.push(`${LITE_SKILL} step 5: a re-run ⬜ no longer leaves the case ⬜ (classifyLite() says untested)`);
+  const litePassed = place(CLASSIFY_PLACES[3], text[LITE_SKILL]);
+  if (litePassed && !/Failed once, passed on re-run/.test(litePassed)) problems.push(`${LITE_SKILL} step 5: a re-run ✅ no longer goes under "Failed once, passed on re-run" (classifyLite() says flaky)`);
 }
 
 // 3. The stored texts, block for block, and the pointers.
@@ -283,4 +422,4 @@ if (problems.length) {
   console.log(problems.join('\n'));
   process.exit(1);
 }
-console.log(`verdict check passed: ${ROWS.length} rows, ${PLACES.length} stored texts, ${SCENARIOS.length} scenarios, ${known.length} lite sources, ${sources.length + 1} files read`);
+console.log(`verdict check passed: ${ROWS.length} rows, ${PLACES.length} stored texts, ${SCENARIOS.length} scenarios, ${EVENT_SCENARIOS.length} event scenarios over ${combos.length} event combinations, ${known.length} lite sources, ${sources.length + 1} files read`);

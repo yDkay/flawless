@@ -517,6 +517,9 @@ say in your block how.
   `traces/audit-item-<n>-r2-again.zip`). Add the line
   `- Second run: shows or does not show (<one clause>)` to the item's
   block, and end its return clause with `(twice)` or `(once of two)`.
+  When the second run cannot run (an error after its retries, a ⬜),
+  the line is `- Second run: not run (<the error>)` and the clause ends
+  `(once, second run not run)`: "once of two" always means two runs.
   Its mark stays ❌ either way; the session that sent you labels
   `once of two`.
 - **A ⬜:** the full toolkit of mode `run`, its techniques and its fight.

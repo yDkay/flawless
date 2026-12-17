@@ -737,8 +737,8 @@ when they give one and otherwise as the question is listed, then runs
 the writing check (2.4) and a claims check (section 4) on the draft.
 When the user asks, any question, essential or not, becomes a draft in
 this shape, and so does, as a short note, a finding phase 3 kept off the
-comments as unreachable or flaky (an item with a `reach: no screen` or
-`flaky:` line).
+comments as unreachable, flaky or not re-checked (an item with a
+`reach: no screen`, `flaky:` or `not re-checked:` line).
 
 ## 3b. Ticket drafts or task suggestions for bugs on the base
 
