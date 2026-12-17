@@ -1113,7 +1113,9 @@ async function awaitOtherStart(cfg, root, lock, owner) {
     const ended = seenHeld && state !== 'held';
     const o = lockOwner(lock);
     if (o && o.what === 'start' && o.host === os.hostname() && !pidAlive(o.pid)) orphan = { pgid: o.child, lstart: o.lstart, at: o.at, until: o.until, command: o.command };
-    if (o && o.what === 'repair' && o.host === os.hostname() && !pidAlive(o.pid)) repairing = o;
+    // Each pass as the lock reads now: another owner (a live start that took the lock) ends it; a lock gone or
+    // stale keeps the last one seen, for the line that says how it ended.
+    if (o) repairing = o.what === 'repair' && o.host === os.hostname() && !pidAlive(o.pid) ? o : null;
     const now = await healthResults(cfg, root);
     const secs = Math.round((Date.now() - since) / 1000);
     const runs = orphan && recordedGroup(orphan) ? orphan : null;
@@ -1204,7 +1206,8 @@ async function startHeld(cfg, root, logFile, source, held) {
 // deadline of its 60 s, its wait and a minute: a start stopped during the command or the wait leaves the lock
 // held to that deadline, even once the command's group is gone, so the next start never runs the repair again
 // while the first one's effect is still coming up. Only after a command that passed: the command runs
-// inside a wrapper that writes its exit into the lock folder (repair-exit), and a lock whose stopped owner's
+// inside a wrapper that writes its exit into the lock folder (repair-exit-<the owner's token>, so a command
+// left running from an earlier lock never speaks for a later one), and a lock whose stopped owner's
 // repair failed, or was killed before it could say, is free at once (lockState).
 async function repairPartly(cfg, root, before, source, held) {
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
@@ -1226,7 +1229,7 @@ async function repairPartly(cfg, root, before, source, held) {
     Object.assign(held.owner, { what: 'repair', child: c.pid, hold: true, until: Date.now() + 60000 + bound + 60000 });
     writeLockOwner(held.lock, held.owner);
   };
-  const exitFile = path.join(held.lock, 'repair-exit');
+  const exitFile = path.join(held.lock, `repair-exit-${held.owner.token}`);
   const ran = await runShell(`(\n${repair.command}\n); s=$?; printf '%s' "$s" > ${sh(exitFile)} 2>/dev/null; exit $s`, { cwd, timeoutMs: 60000, env, onChild });
   if (ran.code !== 0) { console.log(`${partly}; ${name} (${command}) ${ran.timedOut ? 'timed out after 60 s' : `exited ${ran.code}: ${oneLine(ran.out) || '(no output)'}`}; nothing started or stopped`); return 4; }
   const waitStart = Date.now();
@@ -1431,7 +1434,7 @@ function lockState(lock) {
       // hold: a repair whose command passed holds to its deadline, through its wait; one that failed, or was
       // killed before it wrote its exit, holds nothing.
       let passed = false;
-      if (o.hold === true) { try { passed = readFileSync(path.join(lock, 'repair-exit'), 'utf8').trim() === '0'; } catch { /* none */ } }
+      if (o.hold === true) { try { passed = readFileSync(path.join(lock, `repair-exit-${o.token}`), 'utf8').trim() === '0'; } catch { /* none */ } }
       if (!passed) return 'stale';
     }
   }
@@ -1573,10 +1576,12 @@ function claimLeft(home, pgid) {
 
 // An app.migrate.pending that reads only part of what a run serves: a git command (never merge-base, which only
 // finds a commit) that compares $QA_BASE with HEAD ("$QA_BASE" HEAD, "HEAD", @, $QA_BASE..HEAD, ...HEAD), or a
-// git diff of the index (--cached, --staged). A pending kept in a script file is not read.
+// git diff of the index (--cached, --staged). A command that only counts (rev-list --count, a guard) lists
+// nothing. A pending kept in a script file is not read.
 function committedOnly(pending) {
   return pending.split(/;|&&|\|\||\||\n|\$\(|`/).some((part) => {
     if (!/\bgit\b/.test(part) || /\bmerge-base\b/.test(part) || !/\$\{?QA_BASE\b/.test(part)) return false;
+    if (/\brev-list\b/.test(part) && /\s--count\b/.test(part)) return false;
     if (/\$\{?QA_BASE\}?["']?(?:\s+|\.\.\.?)["']?(?:HEAD|@)(?![\w{-])/.test(part)) return true;
     return /\bdiff\b/.test(part) && /\s--(?:cached|staged)\b/.test(part);
   });
@@ -2749,6 +2754,11 @@ done; exit 0
   }
   run('check warns when pending reads committed migrations only', ['check'], { ...migAs('', { QA_SELFTEST_MIG_PENDING: 'git diff --no-renames --name-only --diff-filter=A "$QA_BASE" HEAD -- db/migrate' }), has: ['valid:', 'app.migrate.pending: it compares "$QA_BASE" with HEAD'] });
   run('check warns on a diff of the index too', ['check'], { ...migAs('', { QA_SELFTEST_MIG_PENDING: 'git diff --cached --name-only "$QA_BASE" -- db/migrate' }), has: ['app.migrate.pending: it compares "$QA_BASE" with HEAD or the index'] });
+  {
+    const o = run('check takes a pending whose guard only counts commits', ['check'], { ...migAs('', { QA_SELFTEST_MIG_PENDING: '[ "$(git rev-list --count "$QA_BASE"..HEAD)" -ge 0 ] && git diff --no-renames --name-only --diff-filter=A "$QA_BASE" -- db/migrate' }), has: ['valid:'] });
+    if (!o.includes('app.migrate.pending')) console.log('ok check warns of no counting guard');
+    else { good = false; console.log(`FAIL check warns of no counting guard: ${o.trim()}`); }
+  }
   {
     const o = run('check takes a pending that diffs the working tree from a merge base it found', ['check'], { ...migAs('', { QA_SELFTEST_MIG_PENDING: 'B=$(git merge-base "$QA_BASE" HEAD); git diff --no-renames --name-only --diff-filter=A "$B" -- db/migrate' }), has: ['valid:'] });
     if (!o.includes('app.migrate.pending')) console.log('ok check warns of no merge-base line');

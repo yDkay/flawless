@@ -223,7 +223,12 @@ there is one, as When it fails would.
    the last lines of its log, and the stop command when it printed one.
    A `NOT UP` line that ends `nothing started` waited for another
    session's start: this call ran no command and wrote no log, so quote
-   the other run's log only when you know it.
+   the other run's log only when you know it. A `NOT STARTED` line that
+   ends with `stop it with: kill -TERM -<pid>` names an app an earlier
+   start launched that still runs without passing its health checks: the
+   user's step is to stop it with that command (or wait for it to come
+   up), then say continue, never `app.start`, which would launch a
+   second copy.
 
 At most two starts a run. The app a run started keeps running after the
 run, and the final message names its stop command.
