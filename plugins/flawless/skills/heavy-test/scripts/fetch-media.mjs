@@ -1098,44 +1098,47 @@ dns.promises.lookup = async (h) => {
     const keep = path.join(t, 'keep');
     const keepIn = (link, extra = [], env = {}) => { const f = path.join(t, 'keep.txt'); writeFileSync(f, `${link}\n`); writeFileSync(log, ''); return runIn(f, extra, env, 'github', repo, keep).stdout.trim(); };
     const parts = () => readdirSync(keep).filter((n) => n.includes('.part-'));
+    // A file's bytes, or null when it is gone (a stop that removed it).
+    const bytes = (f) => { try { return readFileSync(f); } catch { return null; } };
+    const same = (f, b) => !!b && !!bytes(f) && bytes(f).equals(b);
     const savedAs = (line) => (/^saved (\S+) /.exec(line) || [])[1];
     const L1 = 'https://github.com/team/app/keep/shot.png';
     const first = keepIn(L1);
     const shot = path.join(keep, 'shot.png');
-    const seed = existsSync(shot) ? readFileSync(shot) : null;
+    const seed = bytes(shot);
     ok(savedAs(first) === shot && readSources(keep)['shot.png'] === sourceKey(L1), 'keep: a saved file records the link it came from', first);
     for (const [mode, want] of [['ask', /^ask example\.com: /], ['page', /^not read \(curl got text\/html/], ['big', /^not read \(over 20 MB\)/], ['slow', /^not read \(out of time, 60 s\)/], ['loop', /^not read \(a redirect loop\)/]]) {
       const line = keepIn(L1, [], { STANDIN: mode });
-      ok(want.test(line) && seed && readFileSync(shot).equals(seed) && !parts().length, `keep: a fetch of the same link that stops (${mode}) leaves the saved file and no temp file`, `${line}; ${parts().join(', ')}`);
+      ok(want.test(line) && same(shot, seed) && !parts().length, `keep: a fetch of the same link that stops (${mode}) leaves the saved file and no temp file`, `${line}; ${parts().join(', ')}`);
     }
     for (const [link, want] of [['https://private-user-images.githubusercontent.com/1/keep/sig.png', /^not read \(HTTP error, a signed link/], ['https://github.com/team/app/keep-cli-away/cli.png', /^not read \(gh was sent on to example\.org/]]) {
       const was = savedAs(keepIn(link));
-      const before = was && readFileSync(was);
+      const before = was && bytes(was);
       const line = keepIn(link, [], { STANDIN: '404' });
-      ok(want.test(line) && before && readFileSync(was).equals(before) && !parts().length, `keep: ${want.source.includes('gh') ? 'a gh retry the filter refuses' : 'an HTTP error with no retry'} leaves the saved file`, line);
+      ok(want.test(line) && same(was, before) && !parts().length, `keep: ${want.source.includes('gh') ? 'a gh retry the filter refuses' : 'an HTTP error with no retry'} leaves the saved file`, line);
     }
     let line = keepIn(L1, [], { STANDIN: 'png2' });
-    ok(savedAs(line) === shot && readFileSync(shot).equals(readFileSync(png2)), 'keep: a fetch of the same link that passes replaces its file', line);
+    ok(savedAs(line) === shot && same(shot, readFileSync(png2)), 'keep: a fetch of the same link that passes replaces its file', line);
     line = keepIn('https://github.com/team/app/other/shot.png');
-    ok(savedAs(line) === path.join(keep, 'shot-2.png') && readFileSync(shot).equals(readFileSync(png2)), 'keep: another link of that name gets -2, in a later call too', line);
+    ok(savedAs(line) === path.join(keep, 'shot-2.png') && same(shot, readFileSync(png2)), 'keep: another link of that name gets -2, in a later call too', line);
     writeFileSync(path.join(keep, 'old.png'), 'an older copy\n');
     line = keepIn('https://github.com/team/app/x/old.png');
-    ok(savedAs(line) === path.join(keep, 'old-2.png') && readFileSync(path.join(keep, 'old.png'), 'utf8') === 'an older copy\n', 'keep: a file of that name with no record is never replaced', line);
+    ok(savedAs(line) === path.join(keep, 'old-2.png') && String(bytes(path.join(keep, 'old.png'))) === 'an older copy\n', 'keep: a file of that name with no record is never replaced', line);
     const rb = 'https://rebind.example.net/x/rb.png';
     writeFileSync(path.join(keep, 'rb.png'), 'approved before\n');
     writeFileSync(path.join(keep, '.sources.json'), JSON.stringify({ ...readSources(keep), 'rb.png': sourceKey(rb) }));
     line = keepIn(rb, ['--approved']);
-    ok(/^not read \(rebind\.example\.net resolves to an address on this machine/.test(line) && readFileSync(path.join(keep, 'rb.png'), 'utf8') === 'approved before\n', 'keep: an approved link whose lookup is refused leaves its file', line);
+    ok(/^not read \(rebind\.example\.net resolves to an address on this machine/.test(line) && String(bytes(path.join(keep, 'rb.png'))) === 'approved before\n', 'keep: an approved link whose lookup is refused leaves its file', line);
     const linksFile = path.join(keep, '.links.txt');
     writeFileSync(linksFile, 'https://github.com/team/app/x/.links.txt\n');
     line = runIn(linksFile, [], {}, 'github', repo, keep).stdout.trim();
-    ok(savedAs(line) === path.join(keep, '-links.txt') && readFileSync(linksFile, 'utf8') === 'https://github.com/team/app/x/.links.txt\n', 'keep: a link named .links.txt never replaces the links file', line);
+    ok(savedAs(line) === path.join(keep, '-links.txt') && String(bytes(linksFile)) === 'https://github.com/team/app/x/.links.txt\n', 'keep: a link named .links.txt never replaces the links file', line);
     const gone = spawnSync('true').pid;
     writeFileSync(path.join(keep, `.shot.png.part-${gone}-abcd1234`), 'left by a killed run');
     keepIn('https://github.com/team/app/keep/x.png');
     ok(!existsSync(path.join(keep, `.shot.png.part-${gone}-abcd1234`)), "keep: a temp file whose process is gone is removed at the next start");
     {
-      const before = readFileSync(shot);
+      const before = bytes(shot);
       const f = path.join(t, 'keep.txt');
       writeFileSync(f, `${L1}\n`); writeFileSync(log, '');
       const child = spawn(process.execPath, ['--require', stub, me, '--links', f, '--to', keep, '--code-host', 'github', '--repo', repo], { env: { ...quiet, STANDIN: 'hang', PATH: `${bin}${path.delimiter}${process.env.PATH}` }, detached: true, stdio: 'ignore' });
@@ -1144,7 +1147,7 @@ dns.promises.lookup = async (h) => {
       const exited = new Promise((r) => child.on('exit', (code) => r(code)));
       try { process.kill(-child.pid, 'SIGINT'); } catch { /* gone already */ }
       const code = await exited;
-      ok(code === 130 && readFileSync(shot).equals(before) && !parts().length, 'keep: Ctrl-C part way through leaves the saved file and no temp file, exit 130', `exit ${code}; ${parts().join(', ')}`);
+      ok(code === 130 && same(shot, before) && !parts().length, 'keep: Ctrl-C part way through leaves the saved file and no temp file, exit 130', `exit ${code}; ${parts().join(', ')}`);
     }
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', 'media', '--code-host', 'github'], { encoding: 'utf8' }).status === 2, 'a relative --to is a usage error');
     ok(spawnSync(process.execPath, [me, '--links', links, '--to', media, '--code-host', 'svn'], { encoding: 'utf8' }).status === 2, 'an unknown --code-host is a usage error');
