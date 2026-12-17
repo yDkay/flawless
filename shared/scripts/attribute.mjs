@@ -33,10 +33,11 @@
 // changed" and needs judgment: spacing inside quoted text, a template or a pattern (after whatever
 // starts it, or between two slashes of the line), spacing that joins or splits words or operators,
 // indentation or trailing spaces inside a multi-line string, any whitespace change in a file that holds
-// a multi-line string this helper does not read (a heredoc, a C++ raw string, a C# verbatim string, a
-// Rust or PHP quoted string that runs past its line), trailing spaces after a line continuation or in a
+// a multi-line string this helper does not read and that runs past its line (a heredoc, a C++ raw string,
+// a C# verbatim string, a Lua long string, a Ruby %q or Perl q quote, a quoted string in PHP, Ruby, shell,
+// Perl or Rust), trailing spaces after a line continuation or in a
 // file not listed below as code (TOKEN_CODE and TRAIL_FORMAT), or spacing inside a line of a file where
-// it can carry meaning (markup, JSX, a .js file that holds a tag, styles, SQL, Markdown, and any file
+// it can carry meaning (markup, JSX, a .js file that holds a tag outside its comments and quoted text, styles, SQL, Markdown, and any file
 // type not listed below).
 // "needs judgment" covers the cases git alone cannot settle. Whitespace: see above; the reader
 // compares the two lines and decides whether the change alters what the line does. Moved code: most of the hunk's lines are lines the diff removes elsewhere, or every code
@@ -362,19 +363,24 @@ export function stringSpansLines(text, o) {
 // Perl, a Dockerfile), a C++ raw string or a Lua long string that runs past its line, and a quoted string
 // that runs past its line (stringSpansLines). In a file that holds one, on either side, a whitespace-only
 // change needs judgment, whatever the line; a file of those types that holds none is read as any other.
-const SHELL_HEREDOC = /(?<!<)<<(?!<)-?\s*(['"]?)[A-Za-z_]\w*\1/; // never a here-string (<<<)
+// A shell or Perl heredoc: <<, <<- or <<~, then the delimiter, maybe after a space, quoted or after a
+// backslash (<< EOF, <<-'EOF', <<\EOF, <<~EOT); never a here-string (<<<).
+const SHELL_HEREDOC = /(?<!<)<<(?!<)[-~]?\s*\\?(['"]?)[A-Za-z_]\w*\1/;
 const RUBY_HEREDOC = /<<[-~]?(['"`]?)[A-Za-z_]\w*\1/;
-// Whether a string an opener starts (a C++ raw string, a Lua long string) runs past its line: from the opener
-// to its close, or to the end when it has none.
+// Whether a string an opener starts (a C++ raw string, a Lua long string, a Ruby %q or Perl q quote) runs past
+// its line: from the opener to its close, or to the end when it has none.
 const opensPast = (t, opener, closeOf) => [...t.matchAll(opener)].some((m) => {
   const e = t.indexOf(closeOf(m), m.index + m[0].length);
   return t.slice(m.index, e < 0 ? t.length : e).includes('\n');
 });
+// The close of a Ruby %q(…) or a Perl q{…} quote: the bracket's pair, or the same character.
+const PAIRS = { '(': ')', '[': ']', '{': '}', '<': '>' };
+const quoteClose = (m) => PAIRS[m[1]] || m[1];
 const UNREAD_STRING = [
   [/\.php$/i, (t) => /<<</.test(t) || stringSpansLines(t, { line: ['//', '#'], block: true, quotes: `'"` })],
-  [/\.(rb|rake|gemspec|ru)$|(^|\/)(Rakefile|Gemfile)$/i, (t) => RUBY_HEREDOC.test(t) || stringSpansLines(t, { line: ['#'], quotes: `'"` })],
+  [/\.(rb|rake|gemspec|ru)$|(^|\/)(Rakefile|Gemfile)$/i, (t) => RUBY_HEREDOC.test(t) || opensPast(t, /%[qQwWiIrsx]?([([{<|!\/])/g, quoteClose) || stringSpansLines(t, { line: ['#'], quotes: `'"` })],
   [/\.(sh|bash|zsh|ksh)$/i, (t) => SHELL_HEREDOC.test(t) || stringSpansLines(t, { hashWord: true, quotes: `'"`, rawSingle: true })],
-  [/\.(pl|pm)$/i, (t) => SHELL_HEREDOC.test(t) || stringSpansLines(t, { hashWord: true, quotes: `'"` })],
+  [/\.(pl|pm)$/i, (t) => SHELL_HEREDOC.test(t) || opensPast(t, /\bq[qwrx]?\s*([([{<|!\/#])/g, quoteClose) || stringSpansLines(t, { hashWord: true, quotes: `'"` })],
   [/(^|\/)Dockerfile$|\.dockerfile$/i, (t) => SHELL_HEREDOC.test(t)],
   [/\.(cc|cpp|cxx|hpp|hh|h)$/i, (t) => opensPast(t, /\bR"([^(\s]*)\(/g, (m) => `)${m[1]}"`)],
   [/\.lua$/i, (t) => opensPast(t, /\[(=*)\[/g, (m) => `]${m[1]}]`)],
@@ -386,6 +392,8 @@ const unreadString = (f, text) => text != null && UNREAD_STRING.some(([ext, test
 const JS_FILE = /\.(m?js|cjs)$/i;
 const PY_STRINGS = /\.(py|pyi)$/i;
 const TAG = /<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*)?\/?>/;
+// A JSX tag in code (its comments and quoted text left out): never right after a name, as a type's <T> is.
+const JSX_TAG = new RegExp(`(?<![\\w$])${TAG.source}`);
 // A slash where an expression starts reads as a pattern literal (/a b/), not a division.
 const PATTERN_START = /(?:^|[=(,:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await))\s*\/(?![/*])/;
 // Whether a whitespace edit sits between two slashes of the code (quoted text blanked, a trailing // comment
@@ -687,7 +695,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     // text (JSX in a .js file), and a multi-line string this helper does not read, on either side.
     let strs = null;
     const fileStrings = () => (strs ??= {
-      jsx: JS_FILE.test(f) && TAG.test(code(text)),
+      jsx: JS_FILE.test(f) && JSX_TAG.test(code(text).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/.*$/gm, '$1')),
       unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
     });
     const added = [];
@@ -888,6 +896,13 @@ function selfTest() {
     w('gen.sh', ['cat << EOF > out.yaml', 'root:', '  child: 1', 'EOF', ''].join('\n'));
     w('gen2.sh', ["cat <<-'EOF'", 'root:', '  child: 1', 'EOF', ''].join('\n'));
     w('here.sh', ['if true; then', 'grep -q x <<< "a b"', 'fi', ''].join('\n'));
+    w('bs.sh', ['cat <<\\EOF > out.yaml', 'root:', '  child: 1', 'EOF', ''].join('\n'));
+    w('bs2.sh', ['cat <<- \\EOF > out.yaml', 'root:', '  child: 1', 'EOF', ''].join('\n'));
+    w('t.pl', ['print <<~EOT;', '  root:', '    child: 1', '  EOT', ''].join('\n'));
+    w('q.pl', ['my $s = q{root:', '  child: 1};', ''].join('\n'));
+    w('lib/pq.rb', ['S = %q(root:', '  child: 1)', ''].join('\n'));
+    // A .js file whose only angle brackets are a JSDoc type: no JSX.
+    w('src/doc.js', ['/** @returns {Promise<void>} */', "export const steps = ['registered','changeLocation'];", ''].join('\n'));
     // Files of those types with no multi-line string: re-indenting a line is formatting.
     w('src/User.php', ['<?php', '/** Show the user\'s profile. */', 'function show() {', 'return 1;', '}', ''].join('\n'));
     w('src/Repo.cs', ['class Repo {', 'const string Q = @"SELECT 1";', '}', ''].join('\n'));
@@ -987,6 +1002,12 @@ function selfTest() {
     w('gen.sh', ['cat << EOF > out.yaml', 'root:', 'child: 1', 'EOF', ''].join('\n'));
     w('gen2.sh', ["cat <<-'EOF'", 'root:', 'child: 1', 'EOF', ''].join('\n'));
     w('here.sh', ['if true; then', '  grep -q x <<< "a b"', 'fi', ''].join('\n'));
+    w('bs.sh', ['cat <<\\EOF > out.yaml', 'root:', 'child: 1', 'EOF', ''].join('\n'));
+    w('bs2.sh', ['cat <<- \\EOF > out.yaml', 'root:', 'child: 1', 'EOF', ''].join('\n'));
+    w('t.pl', ['print <<~EOT;', '  root:', '  child: 1', '  EOT', ''].join('\n'));
+    w('q.pl', ['my $s = q{root:', 'child: 1};', ''].join('\n'));
+    w('lib/pq.rb', ['S = %q(root:', 'child: 1)', ''].join('\n'));
+    w('src/doc.js', ['/** @returns {Promise<void>} */', "export const steps = ['registered', 'changeLocation'];", ''].join('\n'));
     w('src/User.php', ['<?php', '/** Show the user\'s profile. */', 'function show() {', '    return 1;', '}', ''].join('\n'));
     w('src/Repo.cs', ['class Repo {', '    const string Q = @"SELECT 1";', '}', ''].join('\n'));
     w('src/lib.rs', ["fn quote() -> char { '\"' }", 'fn one() -> u8 {', '    1', '}', ''].join('\n'));
@@ -1121,6 +1142,12 @@ function selfTest() {
     expect('de-indent inside a shell heredoc written << EOF needs judgment', one('gen.sh:3').result, wsJudge);
     expect("de-indent inside a <<-'EOF' heredoc needs judgment", one('gen2.sh:3').result, wsJudge);
     expect('re-indenting a line of a shell script with a one-line here-string is formatting', one('here.sh:2').result, 'unchanged since base');
+    expect('de-indent inside a shell heredoc written <<\\EOF needs judgment', one('bs.sh:3').result, wsJudge);
+    expect('de-indent inside a shell heredoc written <<- \\EOF needs judgment', one('bs2.sh:3').result, wsJudge);
+    expect('de-indent inside a Perl <<~EOT heredoc needs judgment', one('t.pl:3').result, wsJudge);
+    expect('de-indent inside a Perl q{} quote that runs past its line needs judgment', one('q.pl:2').result, wsJudge);
+    expect('de-indent inside a Ruby %q() quote that runs past its line needs judgment', one('lib/pq.rb:2').result, wsJudge);
+    expect('a .js file whose only angle brackets are a JSDoc type: spacing between tokens is formatting', one('src/doc.js:2').result, 'unchanged since base');
     expect('re-indenting a line of a PHP file with an apostrophe in a comment is formatting', one('src/User.php:4').result, 'unchanged since base');
     expect('re-indenting a line of a C# file with a one-line verbatim string is formatting', one('src/Repo.cs:2').result, 'unchanged since base');
     expect('re-indenting a line of a Rust file with a quote char literal is formatting', one('src/lib.rs:3').result, 'unchanged since base');
