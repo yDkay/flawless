@@ -841,14 +841,16 @@ export function routeOk(p, skip = SKIP_SEG, ids = true) {
 const idShaped = (p) => String(p).split('/').filter(Boolean).some((s) => /^\d+$/.test(s)
   || (/\d/.test(s) && /^[0-9a-f-]{8,}$/i.test(s)) || (/\d/.test(s) && /[a-z]/i.test(s) && s.length >= 12));
 
-const gitLines = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).split('\n').filter(Boolean);
+// The repo's tracked files (under the pathspecs given), by name as they are: NUL-separated and unquoted, so a
+// name with a non-ASCII letter, a quote or a tab is read as it is.
+const gitFiles = (root, specs = []) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', root, 'ls-files', '-z', ...(specs.length ? ['--', ...specs] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).split('\0').filter(Boolean);
 
 // The routes the repo's own files declare: file-system routers (app/**/page, pages/**, routes/**/+page,
 // app/routes/*) and route strings in files named for routes, nav or menus, or the app's entry file. A
 // hint list only: the warm-up opens each one and keeps the screens that answer.
 export function scanRoutes(root) {
   let files;
-  try { files = gitLines(root, ['ls-files']).filter((f) => !TESTY.test(f)); } catch { return []; }
+  try { files = gitFiles(root).filter((f) => !TESTY.test(f)); } catch { return []; }
   const out = [];
   const add = (r) => { const n = normRoute(r); if (routeOk(n) && !out.includes(n)) out.push(n); };
   const segs = (s) => s.split('/').filter((x) => x && !/^\(.*\)$/.test(x) && !x.startsWith('@'));
@@ -881,7 +883,7 @@ export function scanRoutes(root) {
 // The UI libraries of NOTICE_LIBS the repo's package.json files depend on, by their first package name.
 export function uiLibraries(root) {
   let files;
-  try { files = gitLines(root, ['ls-files', '--', 'package.json', '*/package.json']).filter((f) => !TESTY.test(f)); } catch { return []; }
+  try { files = gitFiles(root, ['package.json', '*/package.json']).filter((f) => !TESTY.test(f)); } catch { return []; }
   const names = new Set();
   for (const f of files.slice(0, 60)) {
     let j;
@@ -894,7 +896,7 @@ export function uiLibraries(root) {
 // The test id attribute the repo's Playwright config names (testIdAttribute), or null.
 export function testIdFromRepo(root) {
   let files;
-  try { files = gitLines(root, ['ls-files', '--', 'playwright.config.*', '*/playwright.config.*']); } catch { return null; }
+  try { files = gitFiles(root, ['playwright.config.*', '*/playwright.config.*']); } catch { return null; }
   for (const f of files.slice(0, 10)) {
     try { const m = /testIdAttribute\s*:\s*['"]([\w-]+)['"]/.exec(fs.readFileSync(path.join(root, f), 'utf8')); if (m) return m[1]; } catch { /* unreadable */ }
   }
@@ -1852,6 +1854,13 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     const wsha = sh(wrepo, 'rev-parse', '--short', 'HEAD');
     expect('scan: the file router and the routes in code, none from tests, none that sign out', scanRoutes(wrepo).sort(), ['/review', '/settings', '/team']);
     expect('scan: the UI library from package.json', uiLibraries(wrepo), ['react-toastify']);
+    // A route file whose name git would quote (a non-ASCII letter) is read by its real name.
+    const qrepo = path.join(tmp, 'quoted-repo');
+    write(path.join(qrepo, 'app/café/page.tsx'), 'export default function P() { return null; }\n');
+    write(path.join(qrepo, 'app/naïve/page.tsx'), 'export default function P() { return null; }\n');
+    sh(tmp, 'init', '-q', '-b', 'main', qrepo);
+    sh(qrepo, '-c', 'core.quotePath=true', 'add', '.');
+    expect('scan: a route file with a non-ASCII name is found', scanRoutes(qrepo).sort(), ['/café', '/naïve']);
     expect("scan: the test id attribute from the repo's Playwright config", testIdFromRepo(wrepo), 'data-cy');
 
     // The starter set of the test: helpers a stand-in page can answer.
