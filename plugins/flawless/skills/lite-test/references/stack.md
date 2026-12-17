@@ -23,7 +23,7 @@ and putting back what a database newer than the branch dropped (A
 database newer than the branch, below). Nothing else: every other
 repair is the user's,
 and the session stops (at step 0) or pauses (mid-run) with their step
-(a user's account is no pause: A ready page that answers an error). A
+(another user's account is no pause: A ready page that answers an error). A
 browser subagent repairs nothing at all: where a line below applies, it
 stops and returns `NOT RUN: <cases>: <code>` with one of the codes
 `run-brief.md`'s Limits give, and the session checks the stack itself
@@ -176,10 +176,12 @@ its step, and no repair, database or migration rule explains it. A 401
 or 403 also needs the diff or a dirty file to touch that route, its
 guards, roles, permissions or the sign-in. A 401 or 403 it does not
 take is that user's account, the user's step (a re-seed, or that
-user's entry in `users.list`) and never a pause: at step 0, for the
-default user, the run stops with that step; otherwise that user's cases
-are ⬜ with it, the run goes on, and the final message's To do names
-it.
+user's entry in `users.list`). For another user it is never a pause,
+even when every remaining case needs that user: that user's cases are
+⬜ with it, the run goes on, and the final message's To do carries it
+(`comment-formats.md` 10.3, A seeded user to fix). For the default
+user, at step 0 the run stops with that step; mid-run, `SKILL.md` step
+4's codes pause once for it and re-check with the smoke.
 
 When it is one, the app is up and answered: no repair and no restart.
 At step 0 the run stops, since every browser of the default user opens

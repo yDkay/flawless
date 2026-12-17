@@ -139,8 +139,11 @@ it, Whose step). Then:
   `BLOCKED: ready page: <status> for <user>: account` line), no HOLD and
   no question, since only that user's items wait on it: append the line
   to `blocked.md` and add `<status> for <user>: account` to the `ready
-  page:` part of every later lead's `STACK:`, and the final message's
-  To do names the re-seed. When it applies: no repair, no restart,
+  page:` part of every later lead's `STACK:`; the final message's To do
+  carries it (`comment-formats.md` 10.3, A seeded user to fix). That
+  holds even when every remaining item needs that user: a user's
+  account is never a stack HOLD. When the bullet takes the status (the
+  diff touches it, or it is a 5xx): no repair, no restart,
   no HOLD, and who caused it is step 3's to find. Append the smoke's
   line and the log lines `<notes>` names for that moment to `alerts.log`
   and `blocked.md`, and send every later lead with `STACK: up (checked

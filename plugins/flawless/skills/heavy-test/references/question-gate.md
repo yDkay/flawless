@@ -290,8 +290,8 @@ return only `NOT RUN: BRANCH CHANGED` and your `FILE:` line.
   under "Questions not sent" as `the gate gave no verdict`. The session
   never fills in for the gate.
 - A question that failed only as a repeat of a defect is gated again,
-  fresh, when that defect ends up in no write-up (overturned, flaky, or
-  `reach: no screen`).
+  fresh, when that defect ends up in no write-up (overturned, flaky,
+  `not re-checked`, or `reach: no screen`).
 
 The gate runs alongside the audit's reviewers, sent by the step 3 lead
 as `references/lead-brief.md` sends subagents; in a re-test it runs in
@@ -331,7 +331,8 @@ comment.
 When the user asks, any question (sent or not) is rewritten as a draft
 in the shape of section 4, and so is, as a short note, a finding phase
 3's step 5 kept off the ticket as unreachable (a `reach: no screen`
-item) or as flaky (a `flaky:` item).
+item), as flaky (a `flaky:` item), or as not re-checked (a
+`not re-checked:` item).
 
 ## 4. The draft
 

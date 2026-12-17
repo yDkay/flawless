@@ -109,7 +109,8 @@ changing one.
   investigation: it is an ambiguous specification, a question); an
   investigation that cannot run, after a blind re-run that passed, makes
   it flaky too. `flaky` needs a pass and a fail, both seen: a failure
-  whose re-run never ran keeps its ❌ as `not re-checked`, untested and
+  whose re-check never ran (the stack down for the audit, or a re-run
+  that ended in errors) keeps its ❌ as `not re-checked`, untested and
   in front of the user as a ruling, never set aside and never counted as
   a pass. Never a second investigation.
 - **Blame reads the merge base, mechanically first.** Every attribution

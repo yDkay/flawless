@@ -281,8 +281,8 @@ line is one of:
   confirm" marked `not checked`. The session never fills in for the
   check.
 - A question dropped as a repeat of a defect is checked again, fresh,
-  when that defect ends up in no write-up (overturned, flaky, or
-  `reach: no screen`).
+  when that defect ends up in no write-up (overturned, flaky,
+  `not re-checked`, or `reach: no screen`).
 
 The check runs alongside the audit's reviewers, sent by the step 3 lead
 as `references/lead-brief.md` sends subagents; in a re-test it runs in

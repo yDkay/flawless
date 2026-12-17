@@ -279,15 +279,20 @@ exit 2 means the app does not answer or the sign-in failed: run
 row). Its exit 1 is `CHROMIUM MISSING`; its exit 5 (no usable config) is
 `ERROR no usable config`. Before the first item the page must load
 ready (the config's `app.ready` signal) with no error banner, and
-answer below 400 or a status the user's `ready.allowStatus` (else
-`app.ready.allowStatus`) names, as the loader's smoke requires. A page
+answer no error status (400 or more) except one the user's allowed
+statuses list, as the loader's smoke requires. The allowed statuses are
+the user's `ready.allowStatus`, else `app.ready.allowStatus` (a 404
+fallback page): a dispatch gives them after the user's ready path, as
+`<ready path> (allow: 404)`, and a session that signs in itself reads
+them with `<loader> get users` and `<loader> get app.ready`. A page
 that shows the ready signal can still answer 401, 403 or 500, so read
 its status once it is ready:
-`<pw> -s=$B --raw eval "performance.getEntriesByType('navigation')[0].responseStatus"`
-(the answer of the page the browser is on, after any redirect; `0`
-when the browser cannot tell, and then the ready signal decides). A
-page that is not ready, shows an error banner, or answers 400 or more
-is a stack problem, never an item's ❌. `<loader> health` with
+`<pw> -s=$B --raw eval "performance.getEntriesByType('navigation')[0]?.responseStatus || 0"`
+(the answer of the page the browser is on, after any redirect). `0`
+means the browser cannot tell (no navigation entry, or a browser that
+does not report it): then the ready signal decides. A page that is not
+ready, shows an error banner, or answers an error status its allowed
+statuses do not list is a stack problem, never an item's ❌. `<loader> health` with
 a `FAIL` line is `STACK DOWN`; every check `ok` with the page failing
 is `ERROR <the banner, the status, or the failure, quoted>`. The ground check's X
 line (Before step 2) is the one item whose subject is the ready page:
@@ -804,7 +809,8 @@ this session's own:
   group's item numbers;
 - `SKILL DIR: <skill dir>` (absolute), the repo root, `NOTES:` the
   `<notes>` path (or `none`), `<baseURL>`, and each of the group's
-  users' `<ready path>`;
+  users' `<ready path>`, with `(allow: <statuses>)` after it when that
+  user's `ready.allowStatus` (else `app.ready.allowStatus`) lists any;
 - the branch, the HEAD sha this run records (the served-code check and
   every code read compare against it), whether the working tree was
   clean or dirty when the run started (your dispatch's

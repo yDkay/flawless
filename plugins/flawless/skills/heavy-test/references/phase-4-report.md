@@ -1484,7 +1484,9 @@ the report of 6.1 and the files this phase wrote; nothing in it is new.
   (item 8); from the On your behalf line, a migration that breaks other
   branches on a shared database (item 10) and the app the run started
   with its stop command (item 11); under a `none` verdict, the Blocked
-  pointer (item 12); and with `baseBugs=task`, the task line (item 13).
+  pointer (item 12); with `baseBugs=task`, the task line (item 13); and
+  each `ready page: <status> for <user>: account` line of `BLOCKED SO
+  FAR` (item 14).
   The Verdict bullet already says when the report claims were not
   checked, so item 3 adds no line here.
 - **The comments** (10.2): each in its folded block, byte for byte as

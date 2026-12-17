@@ -392,11 +392,14 @@ puts them). Then, by `STATUS`:
   lead quotes); then send the lead again, its `RESUME` saying what was
   done. A lead that returns `stack` a second time for the same reason
   (the same failing check, Known failures row or smoke line) while the
-  ground check stays green is not sent a third time, in every mode: the
-  step is blocked, not paused, as `incomplete`'s last try says (flip it
-  DONE and go on with what exists), the items the lead names as waiting
-  on the stack are ⬜ with that reason, and the reason is a line in
-  `blocked.md`.
+  ground check stays green is sent a third and last time, in every
+  mode, its `RESUME` saying "no pause for <the reason>: mark the items
+  still waiting on it ⬜ with that reason (in step 3, keep their marks
+  with `not re-checked: <the reason>`), record it under NOTES, and
+  finish the step", and the reason is a line in `blocked.md`. That lead
+  writes its output as any lead does, so the work already done stays;
+  only when that last lead returns anything but `done` does
+  `incomplete`'s last try end the step.
 - `incomplete`, a return missing a field its status needs, a refusal
   notice, or a `done` whose output fails the check: send the lead again
   with `RESUME`, at most two more times. After a refusal, `RESUME` says

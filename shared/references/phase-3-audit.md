@@ -224,9 +224,9 @@ When your dispatch says `STACK: down`, or
 `PLAYWRIGHT CLI: missing, skipped by the user`, the re-runs this step
 would make cannot happen. Each such item keeps the run's mark with the
 line `not re-checked: <that reason>`, enters no write-up, counts as
-still untestable in the Audit line, is named under Blocked, and keeps
-the verdict off the plain pass word, so no run-seen result reads as a
-confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
+still untestable in the Audit line, is named under Blocked (a ❌ is
+a ruling too, step 7), and keeps the verdict off the plain pass word,
+so no run-seen result reads as a confirmed one. In the verdict's count (step 7), such a ❌ or ⬜ is
 untested and such a ✅ is tested, a pass not confirmed. The rest of the
 audit goes on. When the stack is up but the run
 folder has no `pw` wrapper, write it with
@@ -447,7 +447,8 @@ Once, as phase 2's dispatch gives them:
 - `SKILL DIR:`;
 - the repo root;
 - `NOTES:`;
-- `<baseURL>` and the group's users' ready paths;
+- `<baseURL>` and the group's users' ready paths, each with its
+  `(allow: <statuses>)` as phase 2's dispatch gives it;
 - the branch, `<sha>`, clean or dirty, and `<base sha>`;
 - the served-code marker pair phase 2 used, or one picked once before
   your first dispatch as `references/local-qa.md` says, or `none`;
@@ -532,15 +533,22 @@ driver row of `references/local-qa.md` in the re-dispatch; a row of
 `<notes>` through the orchestrator, as a stack repair), then one
 re-dispatch; still failing, its items are ⬜ with the symptom. An
 `ERROR`, or a ⬜, whose reason is a user's ready page failing while
-`<loader> health` passes, with no Known failures row, goes as
-`phase-2-run.md`'s codes say (`<loader> smoke <user>` yourself, once
-per user; the rest of the `NOT RUN` line again without that user; the
-`BLOCKED: ready page: ...` line in your return, with its `: migration
-<name> not applied` or `: account`), except that the items of that user
-keep their marks with `not re-checked: ready page <status> for <user>`
-(and its `(account)` or migration), as step 0 says for such an entry:
-never re-run into that page, never flaky, and an X line only where
-step 0 files one. Any other `ERROR <what>` gets one re-dispatch, then
+`<loader> health` passes, with no Known failures row: run `<loader>
+smoke <user>` yourself, once per user, and read its line as
+`phase-2-run.md`'s codes do. The default user's 401 or 403 that the
+ready page bullet does not take is `STATUS: stack` with the smoke's
+line, as there, and nothing more: the ground check fails too, and the
+HOLD follows. Any other user's account, and a status the bullet takes
+for any user: send the rest of the `NOT RUN` line again without that
+user, carry the `BLOCKED: ready page: ...` line in your return (with
+its `: migration <name> not applied` or `: account`), and the items of
+that user whose blind re-run is the one that could not run keep their
+marks with `not re-checked: ready page <status> for <user>` (and its
+`(account)` or migration), as step 0 says for such an entry: none is
+re-run into that page, and an X line is filed only where step 0 files
+one. An investigation, or a re-run with a missed condition, that meets
+that page after a blind re-run that passed ends in ⬜ for the
+investigation, below: the item is flaky. Any other `ERROR <what>` gets one re-dispatch, then
 ⬜. An investigation and its
 re-run with a missed condition follow the same rules. A re-dispatch of
 either (after a stack repair, an error, a missing field) is the same
@@ -576,7 +584,9 @@ Then weigh each item's line:
   expectation. One that reproduces has its two reproductions and goes
   to step 4. One whose re-run never ran (it ended ⬜, or in an error
   or a code after its retries) keeps its ❌ as `not re-checked` (On
-  return, above). One whose re-run ran and did not reproduce it is never
+  return, above), once a re-run ⬜ whose reason a skeptic would not
+  accept has gone, once, to a fresh audit re-run told to fight it, as
+  Every ⬜ says. One whose re-run ran and did not reproduce it is never
   silently flipped:
   - When the blind expectation differs from the expected result the run
     held it to (the item's own, or the X line's `Expected` side), and
@@ -641,7 +651,9 @@ Then weigh each item's line:
   `not re-checked: <the error>`, a pass not confirmed.
 - **Every pre-existing entry** (`preexisting=rerun`): run as a ❌ is run.
   One that reproduces goes to step 4; one that does not keeps its line
-  in the section as the table's last row says.
+  in the section as the table's last row says; one whose re-run never
+  ran keeps its line with `not re-checked: <the reason>`, unchanged
+  otherwise.
 - An **audit-born sighting** is an `OUTSIDE` line a re-run returns
   (steps 3, 6, and 6b), or an `ALSO SEEN` line the reviewer returns,
   that matches nothing already held: no X line on the list, no ❌ the
@@ -1171,7 +1183,10 @@ added to reach it.
    `(ticket draft)` or `(task suggestion)`, by `baseBugs`. On the
    branch, it is an
    audit-born sighting on the changed path (step 3): the bar, a sheet.
-   One that showed once of two is `flaky (sweep)`, in the record only.
+   One that showed once of two is `flaky (sweep)`, in the record only;
+   one that failed once and whose second run could not run is
+   `not re-checked (sweep): <what it saw>; second run <the error>`, in
+   the record only.
 5. Every case a critic returned runs, and nothing stops a case
    partway; the Audit line's sweep part says how many ran.
 
@@ -1223,7 +1238,7 @@ while the option still reads `review-gate`, use the `greenlight` words
 anyway.
 
 **The rulings.** Every finding a rule leaves for the user to decide is
-a ruling: a reviewer's `yes`; a flaky failure (not a sweep case's or a pre-existing entry's, which the table keeps out); a ❌ kept `not re-checked` by step 3; an undecided attribution;
+a ruling: a reviewer's `yes`; a flaky failure (not a sweep case's or a pre-existing entry's, which the table keeps out); a ❌ kept `not re-checked` (step 0 or step 3); an undecided attribution;
 a `reach: no screen` finding of Blocker or Serious grade; a `needs judgment`
 attribution the subagent decided; a Mechanism phase 4 finds
 contradicted (phase 4 adds those). Rank them: first the ones whose
@@ -1306,6 +1321,7 @@ orchestrator, and carried by phase 4 into the record's appendix
   - <Only when the verdict flipped: was ✅/❌/⬜, why the original was
     wrong, evidence.>
   - <Only when it applies, one line each: `flaky: <as step 3>`;
+    `not re-checked: <as step 0 or step 3>`;
     `question, not a defect: <why the expectation is ungrounded>`;
     `ambiguous specification: <reading A>, or <reading B>`;
     `attribution undecided: <why>`; `exposed: <the base fault, and the
