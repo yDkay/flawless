@@ -434,6 +434,7 @@ async function selftest() {
   const html = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(`<!doctype html><html><body><main>${body}</main></body></html>`); };
   const server = http.createServer((req, res) => {
     const where = req.url.split('?')[0];
+    if (appDown && where !== '/die') { res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Service Unavailable</h1></body></html>'); return; }
     if (where === '/login') return html(res, 200, '<h1>Signed in</h1>', { 'set-cookie': `user=${new URL(req.url, 'http://x').searchParams.get('u')}; Path=/` });
     if (where === '/dash') {
       dashHits += 1;
@@ -442,6 +443,12 @@ async function selftest() {
     }
     // A session the app no longer takes on this page (?expired), while the ready page still works.
     if (where === '/orders') return cookieOf(req, 'user') && !req.url.includes('expired') ? html(res, 200, '<h1>Orders</h1>') : html(res, 401, '<h1>Sign in</h1>');
+    // Round 4: /die makes the app answer 503 from then on; /idb-login keeps the session in IndexedDB, and
+    // /idb-home shows its signal only with it; /to-orders sends a signed-in user on to /orders.
+    if (where === '/die') { appDown = true; return html(res, 200, '<h1>Bye</h1>'); }
+    if (where === '/idb-login') return html(res, 200, "<h1>Signing in</h1><script>const r = indexedDB.open('auth', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => { const tx = r.result.transaction('t', 'readwrite'); tx.objectStore('t').put('token', 'k'); tx.oncomplete = () => { const d = document.createElement('div'); d.id = 'stored'; document.body.appendChild(d); }; };</script>");
+    if (where === '/idb-home') return html(res, 200, "<h1>Home</h1><script>const r = indexedDB.open('auth', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => { const g = r.result.transaction('t').objectStore('t').get('k'); g.onsuccess = () => { if (g.result) { const d = document.createElement('div'); d.id = 'signed-in'; document.body.appendChild(d); } }; };</script>");
+    if (where === '/to-orders') { res.writeHead(302, { location: '/orders' }); res.end(); return; }
     if (where === '/seen') return html(res, 200, `<h1>${cookieOf(req, 'seen') ? 'The dashboard was seen' : 'Not seen yet'}</h1>`);
     if (appDown) { res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Service Unavailable</h1></body></html>'); return; }
     if (req.url.split('?')[0] === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
@@ -580,6 +587,36 @@ async function selftest() {
       try {
         await expectRun('a 500 on the ready page itself, with the app up, keeps a failed check\'s REPRODUCED', process.execPath, replayOf(clip('ready-is-tested', 'bug', "await check('The dashboard shows', async () => { await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 500 }); });", "start: '/dash',")), { has: ['RESULT: REPRODUCED', '/dash answered 500'] });
       } finally { dashDown = false; }
+      // Round 4.
+      const signInConfig = ({ ready = "{ path: '/dash', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login = "await page.goto(baseURL + '/login?u=' + user);", app = '', browser = '' } = {}) => writeFileSync(path.join(home, 'qa.config.mjs'), `export default {
+  project: 'replay-selftest',
+  match: { path: ${JSON.stringify(checkout)} },
+  app: { baseURL: 'http://127.0.0.1:${port}', start: 'nothing to start: the replay self-test serves the demo page', ready: ${ready}${app} },
+  users: { default: 'alpha', list: [{ id: 'alpha' }] },
+  async login({ page, baseURL, user }) { ${login} },
+  browser: { playwright: ${JSON.stringify(pw)}${browser} },
+};
+`);
+      const removed = "await step('Open the removed task', async () => { await page.goto('/removed.html'); }); await check('The page says the task is gone', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); });";
+      // A session kept in IndexedDB (browser.saveIndexedDB): the ready page's browser gets it too.
+      signInConfig({ ready: "{ path: '/idb-home', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "await page.goto(baseURL + '/idb-login'); await page.locator('#stored').waitFor({ state: 'attached' });", browser: ', saveIndexedDB: true' });
+      await expectRun('a sign-in kept in IndexedDB reaches the ready page\'s browser', process.execPath, replayOf(clip('idb', 'pass', removed)), { has: ['RESULT: VERIFIED', 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404'] });
+      // A ready page that sends a signed-in user elsewhere is named as such, not as a lost sign-in.
+      signInConfig({ ready: "{ path: '/to-orders', waitFor: null, goneText: null, timeoutMs: 3000, allowStatus: [] }" });
+      await expectRun('a ready page that sends the user elsewhere says so', process.execPath, replayOf(clip('ready-moves', 'pass', removed)), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to /orders (set ready.path to the signed-in page)', 'could not tell whether the app is up'] });
+      // A health check that reads the ready page itself: a server that still answers it is up.
+      signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
+      dashDown = true;
+      try {
+        await expectRun('a health check that reads the failing ready page still finds the app up', process.execPath, replayOf(clip('health-on-ready', 'bug', "await check('The dashboard shows', async () => { await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 500 }); });", "start: '/dash',")), { has: ['RESULT: REPRODUCED', '/dash answered 500', 'the server answers the ready page'] });
+      } finally { dashDown = false; }
+      signInConfig();
+      // A popup read through count(): judged on the popup's page.
+      await expectRun('a check that counts on a page the script opened is judged on that page', process.execPath, replayOf(clip('count-popup', 'bug', "let other; await step('Open the report beside it', async () => { other = await context.newPage(); await other.goto('/error.html'); }); await check('The report has no New task form', async () => { expect(await other.getByRole('heading', { name: 'New task' }).count()).toBe(0); });")), { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] });
+      // An "up" answer is not kept past --probe-ttl: an app that dies after it is asked again.
+      try {
+        await expectRun('an app that dies after an earlier "up" is asked again', process.execPath, [...replayOf(clip('dies', 'bug', "await step('The app dies', async () => { await page.goto('/die'); await page.goto('/app.html'); }); await check('The New task form shows', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 }); });", "start: '/removed.html',")), '--probe-ttl=0'], { code: 3, has: ['RESULT: NOT RUN', 'answered 503 too'] });
+      } finally { appDown = false; }
     }
   } finally {
     server.close();
