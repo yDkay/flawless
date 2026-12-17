@@ -1785,6 +1785,96 @@ export function ticketFolder(p) {
   return { dir };
 }
 
+// ---------- the replay command's kit ----------
+
+// What a ticket folder's replay command is made of (replay.mjs install): repros/replay, one shell line that
+// runs .replay/replay.mjs, and these files in repros/.replay/, with installed.json. A kit from 1.0.2 or
+// before has no local-guard.cjs, and its installed.json no `files`: it is judged by what it names and by
+// whether it loads.
+export const KIT_FILES = ['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs', 'local-guard.cjs'];
+const KIT_RUNS = /^exec node "\$\(dirname "\$0"\)\/\.replay\/replay\.mjs" "\$@"$/m;
+const nonEmptyFile = (p) => { try { const s = statSync(p); return s.isFile() && s.size > 0; } catch { return false; } };
+const errorLine = (r) => {
+  const lines = `${r.stdout || ''}\n${r.stderr || ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
+  return oneLine(lines.find((l) => /^\w*Error\b|^RESULT: |^DETAIL: /.test(l)) || lines.slice(-2).join(' ') || `exit ${r.status}`, 200);
+};
+
+// Does the kit in <kit> (a .replay/ folder, or a staged copy of one) load: its runner prints its usage
+// (exit 0), its replay.mjs prints its usage (exit 64) through the loader and the guard, and its guard, when
+// it has one, exports the stop and the localhost rule. A file cut short where it still parses does not pass:
+// it prints no usage, or exports nothing. Returns null, or what fails. It runs the kit's own code (--help,
+// which writes nothing), with a minute's cap for each.
+export function probeKit(kit) {
+  const run = (args) => spawnSync(process.execPath, args, { cwd: kit, encoding: 'utf8', timeout: 60000 });
+  const runner = run([path.join(kit, 'clip-runner.mjs'), '--help']);
+  if (runner.status !== 0 || !/^usage:/m.test(runner.stdout || '')) return `clip-runner.mjs does not load: ${runner.status === 0 ? 'it prints no usage' : errorLine(runner)}`;
+  const replay = run([path.join(kit, 'replay.mjs'), '--help']);
+  if (replay.status !== 64 || !/usage/.test(replay.stdout || '') || /^\w*Error\b/m.test(`${replay.stdout}${replay.stderr}`)) return `replay.mjs does not load: ${errorLine(replay)}`;
+  const guard = path.join(kit, 'local-guard.cjs');
+  if (existsSync(guard)) {
+    const g = run(['-e', "const g = require(require('path').resolve(process.argv[1])); process.exit(typeof g.guardDocuments === 'function' && typeof g.isLocalHost === 'function' ? 0 : 1)", guard]);
+    if (g.status !== 0) return `local-guard.cjs does not load: ${g.status === 1 && !g.stderr ? 'it exports no guardDocuments' : errorLine(g)}`;
+  }
+  return null;
+}
+
+// The state of the replay command in <repros>, the one check refresh, install and tidy share:
+//   none        neither repros/replay nor repros/.replay is there;
+//   linked      repros/, repros/replay, repros/.replay or a file in it is a link, or leads out of the ticket folder;
+//   partial     the command, replay.mjs, clip-runner.mjs, qa-config.mjs or a file installed.json names is
+//               missing or empty, a file differs from the sha256 installed.json recorded for it, installed.json
+//               is not JSON, or the kit does not load (probeKit);
+//   unverified  every file is there, but installed.json records no sha256 of them (a kit an earlier version
+//               installed): nothing proves a file is whole, so it is never trusted as complete, and refresh and
+//               tidy install it again (the defect scripts and groups.json are not touched);
+//   complete    none of those.
+// Returns { state, why: [...], links: [absolute paths], verdictLogic } (verdictLogic: the runner's, when it
+// is complete).
+export function kitState(repros) {
+  const kit = path.join(repros, '.replay');
+  const command = path.join(repros, 'replay');
+  const ticket = path.dirname(repros);
+  if (!lexists(command) && !lexists(kit)) return { state: 'none', why: [], links: [] };
+  const links = [repros, kit, command].filter(isLink);
+  if (!links.length && existsSync(kit) && statSync(kit).isDirectory()) {
+    for (const n of readdirSync(kit)) if (isLink(path.join(kit, n))) links.push(path.join(kit, n));
+  }
+  const top = realPlace(ticket);
+  for (const p of [kit, command]) {
+    const r = lexists(p) ? realPlace(p) : null;
+    if (r && top && !r.startsWith(top + path.sep) && !links.includes(p)) links.push(p);
+  }
+  if (links.length) return { state: 'linked', why: links.map((p) => `${path.relative(ticket, p)} is a link or leads out of the ticket folder`), links };
+  const why = [];
+  if (!nonEmptyFile(command)) why.push('no command (repros/replay)');
+  else if (!KIT_RUNS.test(readFileSync(command, 'utf8'))) why.push('repros/replay is not the replay command');
+  let installed = null;
+  const record = path.join(kit, 'installed.json');
+  if (isFile(record)) {
+    try { installed = JSON.parse(readFileSync(record, 'utf8')); } catch { why.push('installed.json is not JSON'); }
+  }
+  const recorded = installed && isPlainObject(installed.files) ? installed.files : {};
+  const need = [...new Set(['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs', ...Object.keys(recorded)])];
+  if (!existsSync(kit) || !statSync(kit).isDirectory()) why.push('no .replay/ folder');
+  else {
+    for (const f of need) {
+      const p = path.join(kit, f);
+      if (!lexists(p)) why.push(`missing ${f}`);
+      else if (!nonEmptyFile(p)) why.push(`${f} is empty`);
+      else if (typeof recorded[f] === 'string' && sha256(p) !== recorded[f]) why.push(`${f} is not the copy installed`);
+    }
+    if (installed && typeof installed.command === 'string' && nonEmptyFile(command) && sha256(command) !== installed.command) why.push('repros/replay is not the copy installed');
+  }
+  if (why.length) return { state: 'partial', why, links: [] };
+  const m = /^const VERDICT_LOGIC = (\d+);/m.exec(readFileSync(path.join(kit, 'clip-runner.mjs'), 'utf8'));
+  const verdictLogic = m ? Number(m[1]) : 1;
+  // The load check runs for both, so an unrecorded copy that is broken is named as incomplete, with why.
+  const bad = probeKit(kit);
+  if (bad) return { state: 'partial', why: [bad], links: [] };
+  if (!Object.keys(recorded).length) return { state: 'unverified', why: ['it records no sha256 of its files'], links: [], verdictLogic };
+  return { state: 'complete', why: [], links: [], verdictLogic };
+}
+
 const OLD_PROMPT_FILE = /^(?:lite-)?briefs?-.+\.md$/;
 
 // This machine's paths to files tidy moves, inside the ticket's own .md files as they will be once the moves
@@ -1833,12 +1923,13 @@ function planTidy(ticket, given) {
   const guard = (rel) => { const abs = path.join(ticket, rel); if ((isLink(abs) || !inside(abs)) && !plan.refused.includes(rel)) plan.refused.push(rel); };
   for (const d of [...TICKET_DIRS, OLD_PROMPT_DIR]) if (lexists(path.join(ticket, d))) guard(d);
   const taken = new Set();
-  const move = (from, to) => {
+  // A move marked kit happens only once repros/ holds a complete replay command (tidyOne).
+  const move = (from, to, kit = false) => {
     guard(from);
     guard(to);
     if (lexists(path.join(ticket, to)) || taken.has(to)) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
     taken.add(to);
-    plan.moves.push({ from, to });
+    plan.moves.push({ from, to, kit });
     if (!to.startsWith('superseded/')) plan.pointers.push({ from, to });
     return true;
   };
@@ -1861,24 +1952,35 @@ function planTidy(ticket, given) {
     }
   }
 
-  // The replay command: an old one at the top runs the old layout, so it is retired into superseded/. When
-  // repros/ holds a replay command already, that one is kept as it is: tidy never installs over it. Otherwise
-  // it is installed again in repros/, by a copy of this loader that sits beside the replay command's own
-  // files; any other copy leaves the old one, with its groups.json, for one that does.
+  // The replay command: an old one at the top runs the old layout, so it is retired into superseded/, but
+  // only once repros/ holds a complete one (kitState): until then the old one, its groups.json and the
+  // links to it stay as they are. A complete one in repros/ is kept as it is: tidy never installs over it.
+  // An incomplete one, or none, is installed (again) by a copy of this loader that sits beside the replay
+  // command's own files, before anything of the old one moves; any other copy leaves the old one, with its
+  // groups.json, for one that does.
   const oldKit = ['replay', '.replay'].filter((n) => top.includes(n));
-  const current = ['replay', '.replay'].some((n) => lexists(path.join(ticket, 'repros', n)));
-  const canInstall = ['replay.mjs', 'clip-runner.mjs'].every((f) => existsSync(path.join(HERE, f)));
-  if (oldKit.length && !current && !canInstall) {
-    plan.left.push(`left at the top: ${[...oldKit, ...(top.includes('groups.json') ? ['groups.json'] : [])].join(', ')} (the replay command moves with the next skill that installs it)`);
+  const kitNow = oldKit.length ? kitState(path.join(ticket, 'repros')) : { state: 'none', why: [], links: [] };
+  const current = kitNow.state === 'complete';
+  const canInstall = KIT_FILES.every((f) => existsSync(path.join(HERE, f)));
+  const stays = [...oldKit, ...(top.includes('groups.json') ? ['groups.json'] : [])].join(', ');
+  if (kitNow.state === 'linked') {
+    for (const p of kitNow.links) { const rel = path.relative(ticket, p); if (!plan.refused.includes(rel)) plan.refused.push(rel); }
+  } else if (oldKit.length && !current && !canInstall) {
+    // An unverified kit is left for a copy that can install, like none: nothing says it is broken.
+    if (kitNow.state === 'partial') {
+      plan.left.push(`left at the top: ${stays} (repros/ holds an incomplete replay command: ${kitNow.why.join('; ')}; the old one stays until a complete one is in place)`);
+      plan.kitBroken = true;
+    } else plan.left.push(`left at the top: ${stays} (the replay command moves with the next skill that installs it)`);
   } else {
     if (oldKit.length) {
       let dir = `superseded/${stamp()}`;
       for (let n = 2; lexists(path.join(ticket, dir)); n++) dir = `superseded/${stamp()}-${n}`;
-      for (const n of oldKit) move(n, `${dir}/${n}`);
+      for (const n of oldKit) move(n, `${dir}/${n}`, true);
     }
-    if (top.includes('groups.json')) move('groups.json', 'repros/groups.json');
+    if (top.includes('groups.json')) move('groups.json', 'repros/groups.json', oldKit.length > 0);
     if (oldKit.length) {
       plan.kitPointers = oldKit.map((n) => ({ from: n, to: `repros/${n}` }));
+      plan.kitStays = stays;
       if (current) {
         let note = 'no installed.json';
         try {
@@ -1889,7 +1991,7 @@ function planTidy(ticket, given) {
       } else {
         guard('repros/replay');
         guard('repros/.replay');
-        plan.kit = { kind: 'install', command: path.join(ticket, 'repros', 'replay') };
+        plan.kit = { kind: 'install', command: path.join(ticket, 'repros', 'replay'), was: kitNow.state, why: kitNow.why };
       }
     }
   }
@@ -1939,7 +2041,33 @@ function tidyOne(folder, dryRun) {
   }
   let failed = 0;
   const done = new Set();
-  for (const { from, to } of plan.moves) {
+
+  // The replay command first: the old one moves, and the links to it are rewritten, only once repros/
+  // holds a complete one.
+  let kitOk = !!plan.kit && plan.kit.kind === 'kept';
+  if (plan.kit && plan.kit.kind === 'kept') console.log(plan.kit.line);
+  if (plan.kit && plan.kit.kind === 'install') {
+    const note = plan.kit.was === 'partial' ? ` (repros/ held an incomplete one: ${plan.kit.why.join('; ')})`
+      : plan.kit.was === 'unverified' ? ' (repros/ held one that records no sha256 of its files; its defect scripts and groups.json are kept)' : '';
+    let ok = dryRun;
+    if (!dryRun) {
+      const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
+      // The copy step's KEPT: lines name where files of the user's in the old repros/.replay/ went.
+      for (const l of String(r.stdout || '').split('\n')) if (l.startsWith('KEPT: ')) console.log(l);
+      const after = r.status === 0 ? kitState(path.join(ticket, 'repros')) : null;
+      ok = !!after && after.state === 'complete';
+      if (!ok) {
+        console.log(`FAIL the replay command was not installed again (${r.status === 0 ? `it does not work: ${after.why.join('; ')}` : `exit ${r.status}: ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`})`);
+        console.log(`left at the top: ${plan.kitStays} (the old one stays until a complete one is in place)`);
+      }
+    }
+    if (ok) { kitOk = true; console.log(`${dryRun ? 'would install' : 'installed'} the replay command again: ${plan.kit.command}${note}`); }
+    else failed++;
+  }
+  if (plan.kitBroken) failed++;
+
+  for (const { from, to, kit } of plan.moves) {
+    if (kit && !kitOk) continue;
     try {
       if (!dryRun) { mkdirSync(path.dirname(path.join(ticket, to)), { recursive: true }); renameSync(path.join(ticket, from), path.join(ticket, to)); }
       console.log(`${dryRun ? 'would move' : 'moved'} ${from} -> ${to}`);
@@ -1951,19 +2079,6 @@ function tidyOne(folder, dryRun) {
   }
   const oldDir = path.join(ticket, OLD_PROMPT_DIR);
   if (!dryRun && existsSync(oldDir) && statSync(oldDir).isDirectory() && !readdirSync(oldDir).length) rmdirSync(oldDir);
-
-  let kitOk = plan.kit && plan.kit.kind === 'kept';
-  if (plan.kit && plan.kit.kind === 'kept') console.log(plan.kit.line);
-  if (plan.kit && plan.kit.kind === 'install') {
-    let ok = dryRun;
-    if (!dryRun && !failed) {
-      const r = spawnSync(process.execPath, [path.join(HERE, 'replay.mjs'), 'install', ticket], { encoding: 'utf8' });
-      ok = r.status === 0;
-      if (!ok) console.log(`FAIL the replay command was not installed again (exit ${r.status}): ${oneLine(`${r.stdout || ''}${r.stderr || ''}`)}`);
-    }
-    if (ok) { kitOk = true; console.log(`${dryRun ? 'would install' : 'installed'} the replay command again: ${plan.kit.command}`); }
-    else failed++;
-  }
 
   if (plan.groupsError) { failed++; console.log(`FAIL repros/groups.json: ${plan.groupsError}`); }
   else if (plan.groups) {
@@ -1991,7 +2106,7 @@ function tidyOne(folder, dryRun) {
     for (const { rel, text } of rewrites) writeFileSync(path.join(ticket, rel), text);
   }
   if (rewrites.length) console.log(`${dryRun ? 'would rewrite' : 'rewrote'} this machine's paths in ${rewrites.length} file${rewrites.length > 1 ? 's' : ''}: ${rewrites.map((r) => r.rel).join(', ')}`);
-  const n = dryRun ? plan.moves.length : done.size;
+  const n = dryRun ? plan.moves.filter((m) => !m.kit || kitOk).length : done.size;
   console.log(`TIDY: ${ticket}: ${n ? `${n} ${dryRun ? 'to move' : 'moved'}` : 'already tidy'}${failed ? `, ${failed} failed` : ''}`);
   return failed ? 1 : 0;
 }
@@ -2059,13 +2174,22 @@ function tidySelftest(tmp, base, self) {
     put(path.join(t, 'replay'), '#!/bin/sh\necho old\n');
     put(path.join(t, '.replay', 'replay.mjs'), '// old\n');
   };
+  // A replay command in repros/ as replay.mjs install writes it: the command, and the kit's files from beside
+  // this loader (those named, or all of them), with no installed.json unless one is given.
+  const shim = '#!/bin/sh\nexec node "$(dirname "$0")/.replay/replay.mjs" "$@"\n';
+  const kitIn = (t, files = KIT_FILES, record = null) => {
+    put(path.join(t, 'repros', 'replay'), shim);
+    for (const f of files) put(path.join(t, 'repros', '.replay', f), readFileSync(path.join(HERE, f)));
+    if (record) put(path.join(t, 'repros', '.replay', 'installed.json'), record);
+  };
+  // A complete one, with the sha256 of each file recorded as the copy step records them.
+  const recorded = (version) => JSON.stringify({ installed: '2026-12-01T00:00:00Z', version, files: Object.fromEntries(KIT_FILES.map((f) => [f, sha256(path.join(HERE, f))])), command: createHash('sha256').update(shim).digest('hex') });
   const occupied = (t) => {
     put(path.join(t, 'replay'), '#!/bin/sh\necho old\n');
     put(path.join(t, '.replay', 'replay.mjs'), '// old\n');
-    put(path.join(t, 'repros', 'replay'), '#!/bin/sh\necho pinned\n');
-    put(path.join(t, 'repros', '.replay', 'replay.mjs'), '// pinned\n');
-    put(path.join(t, 'repros', '.replay', 'installed.json'), '{"installed":"2026-12-01T00:00:00Z","version":"1.0.0-pinned"}\n');
+    kitIn(t, KIT_FILES, `${recorded('1.0.0-pinned')}\n`);
   };
+  const canInstall = KIT_FILES.every((f) => existsSync(path.join(HERE, f)));
 
   mkdirSync(co, { recursive: true });
   g('init', '-q');
@@ -2143,14 +2267,68 @@ function tidySelftest(tmp, base, self) {
   const partReport = readFileSync(path.join(partial, 'reports', 'report-abc.md'), 'utf8');
   const topGroups = existsSync(path.join(partial, 'groups.json')) ? JSON.parse(readFileSync(path.join(partial, 'groups.json'), 'utf8')) : {};
   check('a failed move: the others are rewritten, groups.json renamed where it stayed', r.code === 1 && partReport.includes(`${partial}/bugfix-prompts/bugfix-prompt-abc-g1.md`) && topGroups.index === 'bugfix-prompts-abc.md' && !existsSync(path.join(partial, 'repros', 'groups.json')), `exit ${r.code}; report ${partReport.trim()}; groups ${JSON.stringify(topGroups)}\n${r.out.trim()}`);
+  if (canInstall) {
+    const prompt = readFileSync(path.join(partial, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md'), 'utf8');
+    check('an install that fails retires nothing: the old command stays, and so do the links to it', ['replay', '.replay/replay.mjs'].every((f) => existsSync(path.join(partial, f))) && prompt.includes(`"${partial}/replay" 1`) && r.out.includes('left at the top: replay, .replay, groups.json (the old one stays'), `${prompt.trim()}\n${r.out.trim()}`);
+  }
+  // A file in repros/.replay/ that links out of the ticket folder: the folder is refused, nothing moved.
+  const linkedKit = path.join(qaHome, 'p', 'tickets', 'T-KITLINK');
+  legacy(linkedKit);
+  put(path.join(tmp, 'kit-elsewhere.mjs'), '// not the plugin\'s\n');
+  mkdirSync(path.join(linkedKit, 'repros', '.replay'), { recursive: true });
+  symlinkSync(path.join(tmp, 'kit-elsewhere.mjs'), path.join(linkedKit, 'repros', '.replay', 'replay.mjs'));
+  const beforeKitLink = sums(linkedKit);
+  r = tidy([linkedKit]);
+  check('a linked file in repros/.replay/ beside the old layout is refused, nothing moved', r.code === 1 && r.out.includes('refused: repros/.replay/replay.mjs') && sums(linkedKit) === beforeKitLink, `exit ${r.code}: ${r.out.trim()}`);
+  // The old layout beside an unrecorded repros/ kit that holds a file of the user's: the kit's move and
+  // tidy's never meet (superseded/<stamp>/repros/.replay and superseded/<stamp>/.replay), tidy passes the
+  // copy step's KEPT: line on, and exits 0.
+  if (canInstall) {
+    const both = path.join(qaHome, 'p', 'tickets', 'T-BOTH');
+    legacy(both);
+    kitIn(both, KIT_FILES, '{"installed":"2026-12-01T00:00:00Z","version":"1.0.2"}\n');
+    put(path.join(both, 'repros', '.replay', 'my-notes.txt'), 'mine\n');
+    r = tidy([both]);
+    const sup = existsSync(path.join(both, 'superseded')) ? readdirSync(path.join(both, 'superseded')) : [];
+    const notes = sup.map((d) => path.join(both, 'superseded', d, 'repros', '.replay', 'my-notes.txt')).find((f) => existsSync(f));
+    const oldTop = sup.some((d) => existsSync(path.join(both, 'superseded', d, '.replay', 'replay.mjs')));
+    check('the old layout beside a kit holding a file of the user\'s: both retired apart, KEPT: passed on, exit 0', r.code === 0 && r.out.includes('KEPT: my-notes.txt') && notes && readFileSync(notes, 'utf8') === 'mine\n' && oldTop && !existsSync(path.join(both, '.replay')), `exit ${r.code}: ${r.out.trim()}`);
+  }
+  // A copy of this loader with no replay command beside it (bug-report's, say) leaves the old layout at the
+  // top; beside an incomplete one in repros/, it says so and fails (exit 1), and moves nothing of it.
+  const loaderOnly = path.join(tmp, 'loader-only');
+  mkdirSync(loaderOnly, { recursive: true });
+  for (const f of ['qa-config.mjs', 'local-guard.cjs']) writeFileSync(path.join(loaderOnly, f), readFileSync(path.join(HERE, f)));
+  const tidyFrom = (t) => { const x = spawnSync(process.execPath, [path.join(loaderOnly, 'qa-config.mjs'), 'tidy', t], { cwd: tmp, env: { ...base, QA_HOME: qaHome }, encoding: 'utf8' }); return { code: x.status, out: `${x.stdout}${x.stderr}` }; };
+  const plainOld = path.join(qaHome, 'p', 'tickets', 'T-LOADER');
+  legacy(plainOld);
+  r = tidyFrom(plainOld);
+  check('a loader that cannot install leaves the old command for one that can (exit 0)', r.code === 0 && existsSync(path.join(plainOld, 'replay')) && r.out.includes('moves with the next skill that installs it'), `exit ${r.code}: ${r.out.trim()}`);
+  const halfOld = path.join(qaHome, 'p', 'tickets', 'T-LOADER-HALF');
+  legacy(halfOld);
+  mkdirSync(path.join(halfOld, 'repros', '.replay'), { recursive: true });
+  r = tidyFrom(halfOld);
+  check('...and beside an incomplete one in repros/, says so and fails, moving nothing of it', r.code === 1 && existsSync(path.join(halfOld, 'replay')) && existsSync(path.join(halfOld, 'groups.json')) && r.out.includes('repros/ holds an incomplete replay command') && readFileSync(path.join(halfOld, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md'), 'utf8').includes(`"${halfOld}/replay" 1`), `exit ${r.code}: ${r.out.trim()}`);
 
   // The old layout, a dry run, then the real run on the same folder: the dry run writes nothing and prints
   // the real run's lines, its verbs as "would <verb>".
   const asDone = (out, t) => out.split(t).join('<T>').replace(/superseded\/\d{8}-\d{6}(-\d+)?/g, 'superseded/<stamp>')
     .replace(/^would (move|rename|install|rewrite) /gm, (m, v) => `${{ move: 'moved', rename: 'renamed', install: 'installed', rewrite: 'rewrote' }[v]} `)
     .replace(/: (\d+) to move$/gm, ': $1 moved');
-  for (const [name, fill] of [['the old layout', legacy], ['a repros/ that holds a replay command', occupied]]) {
-    const t = path.join(qaHome, 'p', 'tickets', name === 'the old layout' ? 'T-OLD' : 'T-KIT');
+  // Beside the old layout, a repros/ whose replay command is incomplete: tidy installs a complete one before
+  // it retires the old one, and the links then name a command that runs.
+  const incomplete = [
+    ['an empty repros/.replay/', 'T-EMPTY', (t) => mkdirSync(path.join(t, 'repros', '.replay'), { recursive: true })],
+    ['a repros/ with the command alone', 'T-CMD', (t) => put(path.join(t, 'repros', 'replay'), shim)],
+    ['a repros/ kit with no local-guard.cjs', 'T-NOGUARD', (t) => kitIn(t, KIT_FILES.filter((f) => f !== 'local-guard.cjs'))],
+    ['a repros/ kit that records no sha256', 'T-UNREC', (t) => kitIn(t, KIT_FILES, '{"installed":"2026-12-01T00:00:00Z","version":"1.0.2"}\n')],
+  ];
+  const cases = [['the old layout', 'T-OLD', legacy], ['a repros/ that holds a replay command', 'T-KIT', occupied]];
+  if (canInstall) for (const [name, dir, fill] of incomplete) cases.push([`the old layout beside ${name}`, dir, (t) => { legacy(t); fill(t); }]);
+  else console.log('skip the incomplete repros/ cases: this copy has no replay command beside it to install');
+  for (const [name, dir, fill] of cases) {
+    const t = path.join(qaHome, 'p', 'tickets', dir);
+    if (name === 'a repros/ that holds a replay command' && !canInstall) continue;
     fill(t);
     const before = sums(t);
     const dry = tidy([t, '--dry-run']);
@@ -2163,9 +2341,14 @@ function tidySelftest(tmp, base, self) {
       const there = ['bugfix-prompts/bugfix-prompt-abc-g1.md', 'bugfix-prompts/bugfix-prompt-old-g1.md', 'briefs/notes.txt', 'repros/replay', 'repros/.replay/replay.mjs'].every((f) => existsSync(path.join(t, f)));
       check('the old layout moves as before, the rest of briefs/ stays', there && !existsSync(path.join(t, 'report-abc.md')) && report.includes(`${t}/bugfix-prompts/bugfix-prompt-abc-g1.md`) && groups.index === 'bugfix-prompts-abc.md' && real.out.includes('left: briefs/notes.txt') && real.out.includes('renamed the index'), real.out.trim());
       check('the dry run named the index rename and the rewrite', dry.out.includes('would rename the index in repros/groups.json: briefs-abc.md -> bugfix-prompts-abc.md') && /would rewrite this machine's paths in 2 files/.test(dry.out), dry.out.trim());
-    } else {
+    } else if (name === 'a repros/ that holds a replay command') {
       const kit = (x) => x.split('\n').filter((l) => l.startsWith('repros/')).join('\n');
       check('a repros/ replay command is kept as it was, and named', kit(sums(t)) === kit(before) && real.out.includes('left: repros/ already holds a replay command (installed 2026-12-01, 1.0.0-pinned), kept') && !real.out.includes('installed the replay command'), real.out.trim());
+    } else {
+      const prompt = readFileSync(path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md'), 'utf8');
+      const state = kitState(path.join(t, 'repros'));
+      const said = dir === 'T-UNREC' ? '(repros/ held one that records no sha256 of its files' : '(repros/ held an incomplete one: ';
+      check(`${name}: a complete command is installed first, then the old one retired and the links rewritten`, state.state === 'complete' && prompt.includes(`"${t}/repros/replay" 1`) && !existsSync(path.join(t, 'replay')) && real.out.includes(said) && !real.out.includes('already holds a replay command'), `${state.state} ${state.why.join('; ')}; ${prompt.trim()}\n${real.out.trim()}`);
     }
   }
   return good;

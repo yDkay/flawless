@@ -45,6 +45,8 @@ const SELF_TESTS = [
   { file: 'shared/scripts/kept-helpers.mjs', flag: '--self-test' },
   { file: 'shared/scripts/page-script.mjs', flag: '--self-test' },
   { file: 'shared/scripts/qa-config.mjs', flag: '--selftest' },
+  // The replay command's copy step and refresh on broken copies, no browser (the browser group runs the rest).
+  { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest', 'kit'] },
   { file: 'shared/scripts/returns.sh', flag: '--self-test' },
   { file: 'shared/scripts/stage-ledger.sh', flag: '--self-test' },
   { file: 'shared/scripts/tree-id.mjs', flag: '--self-test' },
@@ -271,6 +273,8 @@ function runCheck(check, ctx) {
   if (check.nodeEnv) env.NODE = process.execPath; // the state tests run Node with this same Node
   delete env.QA_CONFIG;
   delete env.QA_GROUND_LOG;
+  delete env.QA_REPLAY_FAULT; // the replay copy step's self-test faults: never from the caller's shell
+  delete env.QA_REPLAY_FAULT_TOKEN;
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
   if (check.claude) { delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; }
   const log = path.join(ctx.logs, `${check.name.replace(/[^\w.-]/g, '_')}.log`);

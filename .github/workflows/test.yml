@@ -1,10 +1,9 @@
 # The plugin's own checks (node tools/test.mjs), on macOS and Ubuntu with Node 20, the lowest Node the
 # plugin supports. It uses no secret: GitHub sets CI, so the leak checks, which need a private word list,
 # print as skipped, and so do the checks that need claude, which is not installed here.
-# The macOS and Ubuntu jobs must pass.
 # The browser job adds the browser group (node tools/test.mjs --browser) on Ubuntu. It installs Playwright
-# with setup's own install line, read from setup's SKILL.md, in a home of its own outside the checkout. It
-# may fail without failing the run until it has passed once: drop its continue-on-error then.
+# with setup's own install line, read from setup's SKILL.md, in a home of its own outside the checkout.
+# All three jobs must pass.
 name: test
 
 on:
@@ -44,8 +43,6 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Not yet seen passing here: see the header.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
