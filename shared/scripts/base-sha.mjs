@@ -9,7 +9,12 @@
 // --first is the PR's first commit, as the code host lists it, only when the PR was read: it is needed
 // only when HEAD sits on the base ref's own line (below), and it is never fetched here.
 //
-// The rule, with no call to a code host:
+// The rule, with no call to a code host. "The merge base" of two commits is read with `--all`: when git
+// finds two or more equally good ones (a criss-cross, where each side merged the other's earlier work),
+// they count as one when their trees are the same, or when there are two and both sides joined them with
+// merges whose trees are the same (then the base is HEAD's side's merge of them, never HEAD itself, and the
+// note names both bases and that merge). Otherwise no rule tells which one holds the base's work: git's own pick is printed
+// as a guess, and the exit is 3, here and wherever a merge base is taken below.
 //   1. The merge base of the base ref and HEAD, when it is not HEAD itself: the branch is not merged.
 //   2. Otherwise HEAD is already inside the base ref. M is the oldest commit on the base ref's
 //      first-parent line that holds HEAD. When HEAD came into M through a parent other than its first,
@@ -30,13 +35,15 @@
 //      guess, which may be older than work the branch merged in, and the exit is 3.
 //
 // Prints the base sha, the full 40 characters, on stdout. A note goes to stderr, one line, when the
-// branch is already merged (how the base was found) and on every exit but 0 with no merge.
+// branch is already merged (how the base was found), when a criss-cross was settled by the merges that
+// joined it, and on every exit but 0.
 // Exit 0: the base is known. 3: base uncertain, the printed sha is a guess; a run then applies no
 // migration on its own, and the attribution helper takes --base-uncertain, so no cause reads as a
 // definite "introduced" or "unchanged since base". 4: nothing printed, there is no base: HEAD is on the
 // base ref's own line and no usable --first was given. 2: a usage or git error, or no shared history.
 //
-// Run it from inside the repo, or name it with --repo. Read-only: rev-parse, rev-list, merge-base, log.
+// Run it from inside the repo, or name it with --repo. Read-only: rev-parse, rev-list, merge-base, log; it
+// never builds a virtual merge base (merge-tree would write objects, and a tree is no commit to diff from).
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,7 +75,33 @@ function makeGit(repo) {
   const parents = (c) => out(['rev-list', '--parents', '-n', '1', c]).split(' ').slice(1);
   const short = (c) => out(['rev-parse', '--short', c]);
   const subject = (c) => out(['log', '-1', '--format=%s', c]);
-  return { run, out, commit, holds, parents, short, subject };
+  // The best common ancestors of a and b, as one answer. Two or more (a criss-cross: each side merged the
+  // other's earlier work) are equally good, and `git merge-base` names one of them by commit date alone.
+  // They are one base when they hold the same tree, since every diff and every `git show <base>:<file>` then
+  // reads the same. Two with different trees are one base too when each side holds a merge of exactly those
+  // two and the two merges hold the same tree (both sides joined the same work the same way): b's merge is
+  // then the base, since everything in it is also in a's, unless that merge is b itself. Otherwise (merges that differ, no join, three
+  // bases or more) the tie stands, with git's own pick as the guess.
+  // Returns { sha, all, tie, join }: sha null when a and b share no history.
+  const tree = (c) => out(['rev-parse', `${c}^{tree}`]);
+  const joinsOf = (tip, pair) => {
+    const want = [...pair].sort().join(' ');
+    return out(['rev-list', '--merges', '--parents', '--ancestry-path', tip, ...pair.map((c) => `^${c}`)]).split('\n').filter(Boolean)
+      .map((l) => l.split(' ')).filter((p) => p.slice(1).sort().join(' ') === want).map((p) => p[0]);
+  };
+  const best = (a, b) => {
+    const r = run(['merge-base', '--all', a, b]);
+    const all = r.status === 0 ? r.stdout.split('\n').filter(Boolean) : [];
+    if (new Set(all.map(tree)).size <= 1) return { sha: all[0] || null, all, tie: false, join: null };
+    if (all.length === 2) {
+      const onA = new Set(joinsOf(a, all).map(tree));
+      // Never b itself: the base of a commit is never that commit (its diff would be empty).
+      const join = joinsOf(b, all).find((x) => x !== b && onA.has(tree(x)));
+      if (join) return { sha: join, all, tie: false, join };
+    }
+    return { sha: out(['merge-base', a, b]), all, tie: true, join: null };
+  };
+  return { run, out, commit, holds, parents, short, subject, best };
 }
 
 // Returns { sha, code, note }: code 0, 3 or 4 as the header says; a usage or git error throws Exit(2).
@@ -78,11 +111,17 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
   if (!R) throw new Exit(2, `${ref} is not a commit here`);
   const H = g.commit(head);
   if (!H) throw new Exit(2, `${head} is not a commit here`);
-  const mb = g.run(['merge-base', R, H]);
-  if (mb.status !== 0 || !mb.stdout.trim()) throw new Exit(2, `${ref} and ${head} share no history`);
-  const base = mb.stdout.trim();
+  const mb = g.best(R, H);
+  if (!mb.sha) throw new Exit(2, `${ref} and ${head} share no history`);
+  // The notes of a criss-cross (best, in makeGit): the tie that stands, and the join that settles it.
+  const shas = (b) => b.all.map((x) => g.short(x)).join(', ');
+  const tied = (b, of, lead = '') => `Base uncertain: ${lead}${of} have ${b.all.length} equally good merge bases (${shas(b)}: a criss-cross, where each side merged the other's earlier work, not joined the same way on both sides), so work one side holds may read as the branch's. Using ${g.short(b.sha)}, git's own pick, as a guess.`;
+  const joined = (b, of) => `${of} have 2 equally good merge bases (${shas(b)}: a criss-cross), which both sides merged the same way: the base is ${head}'s merge of them, ${g.short(b.join)}.`;
   // 1. Not merged yet.
-  if (base !== H) return { sha: base, code: 0, note: null };
+  if (!mb.all.includes(H)) {
+    if (mb.tie) return { sha: mb.sha, code: 3, note: tied(mb, `${ref} and ${head}`) };
+    return { sha: mb.sha, code: 0, note: mb.join ? joined(mb, `${ref} and ${head}`) : null };
+  }
 
   // 2. HEAD is inside the base ref. The oldest commit of a first-parent line that holds HEAD: the line,
   // newest first, down to the commits HEAD holds, has the ones that hold HEAD first, so it is found by halving.
@@ -107,8 +146,11 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
   }
   if (entries.length === 1) {
     const [m] = entries;
-    const sha = g.out(['merge-base', g.parents(m)[0], H]);
-    return { sha, code: 0, note: `${head} is already in ${ref}, merged by ${g.short(m)} ("${g.subject(m)}"): the base is the merge base of its first parent and ${head}, ${g.short(sha)}.` };
+    const b = g.best(g.parents(m)[0], H);
+    const by = `${head} is already in ${ref}, merged by ${g.short(m)} ("${g.subject(m)}")`;
+    if (b.tie) return { sha: b.sha, code: 3, note: tied(b, `its first parent and ${head}`, `${by}, and `) };
+    if (b.join) return { sha: b.sha, code: 0, note: `${by}. ${joined(b, `Its first parent and ${head}`)}` };
+    return { sha: b.sha, code: 0, note: `${by}: the base is the merge base of its first parent and ${head}, ${g.short(b.sha)}.` };
   }
   if (entries.length > 1) {
     // Two merges or more: the PR's, and one that brought it in later (a pushed `git pull` of a local base
@@ -116,10 +158,12 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
     // The two have the same shape with the roles swapped, so the outermost one gives the base: never
     // inside the branch, maybe older than the true base.
     const [m] = entries;
-    const sha = g.out(['merge-base', g.parents(m)[0], H]);
+    const b = g.best(g.parents(m)[0], H);
+    const sha = b.sha;
+    const cross = b.tie ? ` That first parent and ${head} also have ${b.all.length} equally good merge bases (${shas(b)}: a criss-cross).` : '';
     return {
       sha, code: 3,
-      note: `Base uncertain: ${head} came into ${ref} through ${entries.length} merges (${entries.map((x) => g.short(x)).join(', ')}), so which one merged the pull request is not known. Using ${g.short(sha)}, the merge base of the first one's first parent and ${head}, which may be older than the true base.`,
+      note: `Base uncertain: ${head} came into ${ref} through ${entries.length} merges (${entries.map((x) => g.short(x)).join(', ')}), so which one merged the pull request is not known. Using ${g.short(sha)}, the merge base of the first one's first parent and ${head}, which may be older than the true base.${cross}`,
     };
   }
 
@@ -277,6 +321,56 @@ function selfTest() {
     x.g('checkout', '-q', 'main'); x.g('reset', '-q', '--hard', x.s.M0); x.g('merge', '-q', '--ff-only', 'feature'); x.g('checkout', '-q', 'feature');
     x.s.F1 = x.g('rev-list', '--reverse', `${x.s.M0}..${x.s.F2}`).split('\n')[0];
     row('a fast-forward whose only merge is a pull of its own remote: M0', x, { first: x.s.F1 }, 0, 'M0');
+    // A criss-cross: main merges the branch's F1 while the branch merges main's U, then F2. Both U and F1 are
+    // best merge bases, with different trees: git names one by date, and the other side's work reads as new.
+    const criss = (name, tieTrees) => {
+      const c = build(name, 'none');
+      c.g('checkout', '-q', 'feature'); c.g('reset', '-q', '--hard', c.s.F1);
+      c.g('checkout', '-q', 'main'); c.g('merge', '-q', '--no-ff', '--no-edit', c.s.F1, '-m', 'main merges F1'); c.s.WM = c.sha('main');
+      c.g('checkout', '-q', 'feature'); c.g('merge', '-q', '--no-edit', c.s.U, '-m', 'feature merges U'); c.s.EM = c.sha('feature');
+      if (tieTrees) {
+        // One level up the two best bases are WM and EM, the same tree: every diff reads the same.
+        c.g('checkout', '-q', 'main'); c.g('merge', '-q', '--no-edit', c.s.EM, '-m', 'main merges EM'); c.w('later.js', 'export const v = 1;\n'); c.g('add', '.'); c.g('commit', '-qm', 'V');
+        c.g('checkout', '-q', 'feature'); c.g('merge', '-q', '--no-edit', c.s.WM, '-m', 'feature merges WM');
+      }
+      c.w('feature2.js', 'export const g = 2;\n'); c.g('add', '.'); c.g('commit', '-qm', 'F2'); c.s.F2 = c.sha('feature');
+      return c;
+    };
+    x = criss('criss', false);
+    r = row('a criss-cross both sides merged the same way: the branch\'s merge of the two bases, EM', x, {}, 0, 'EM');
+    const crissNote = (c, n) => [c.s.U, c.s.F1, c.s.EM].every((v) => (n || '').includes(c.g('rev-parse', '--short', v))) && /2 equally good merge bases/.test(n || '');
+    expect('   and its note names both bases and the merge', crissNote(x, r.note), true);
+    const crissOpen = x;
+    r = row('   HEAD = the branch\'s own merge of the two bases (EM): never itself, base uncertain', x, { head: x.s.EM }, 3, x.g('merge-base', 'main', x.s.EM) === x.s.U ? 'U' : 'F1');
+    expect('   and its note names both bases', /2 equally good merge bases/.test(r.note || ''), true);
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature', '-m', 'Merge pull request #2'); x.s.M = x.sha('main'); x.g('checkout', '-q', 'feature');
+    r = row('   merged with a merge commit: EM', x, {}, 0, 'EM');
+    expect('   and its note names the merge commit, both bases and the join', /merged by/.test(r.note || '') && crissNote(x, r.note), true);
+    // The same, with main's merge of F1 holding an edit of its own: the two merges differ, so the tie stands.
+    x = criss('crissevil', false);
+    x.g('checkout', '-q', 'main'); x.g('reset', '-q', '--hard', 'HEAD~1');
+    x.g('merge', '-q', '--no-ff', '--no-commit', x.s.F1); x.w('app.js', 'export const tax = (x) => x * 11;\n'); x.g('add', '.'); x.g('commit', '-qm', 'main merges F1, with an edit'); x.s.WM = x.sha('main'); x.g('checkout', '-q', 'feature');
+    r = row('a criss-cross whose two merges differ: base uncertain, one of the two bases as a guess', x, {}, 3, x.g('merge-base', 'main', 'feature') === x.s.U ? 'U' : 'F1');
+    expect('   and its note names both bases', /2 equally good merge bases/.test(r.note || ''), true);
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature', '-m', 'Merge pull request #2'); x.s.M = x.sha('main'); x.g('checkout', '-q', 'feature');
+    row('   merged with a merge commit: base uncertain', x, {}, 3, x.g('merge-base', `${x.s.M}^1`, x.s.F2) === x.s.U ? 'U' : 'F1');
+    x = criss('crissm', false);
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature', '-m', 'Merge pull request #2'); x.s.M = x.sha('main'); x.g('checkout', '-q', 'feature');
+    const crissFirst = x.g('rev-list', '--reverse', `${x.s.M}^1..${x.s.M}^2`).split('\n')[0];
+    row('   HEAD = that merge commit, with the first commit: its first parent, which holds both sides', x, { head: x.s.M, first: crissFirst }, 0, 'WM');
+    x = criss('crisstie', true);
+    row('a criss-cross whose two best bases hold the same tree: the base is known', x, {}, 0, x.g('merge-base', 'main', 'feature') === x.s.WM ? 'WM' : 'EM');
+    // Three best bases: main and the branch each merged the other's work and a third line's G1.
+    x = build('criss3', 'none');
+    x.g('checkout', '-q', '-b', 'side', x.s.M0); x.w('side.js', 'export const s = 1;\n'); x.g('add', '.'); x.g('commit', '-qm', 'G1'); x.s.G1 = x.sha('side');
+    x.g('checkout', '-q', 'feature'); x.g('reset', '-q', '--hard', x.s.F1);
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-edit', x.s.F1, '-m', 'main merges F1'); x.g('merge', '-q', '--no-edit', x.s.G1, '-m', 'main merges G1');
+    x.g('checkout', '-q', 'feature'); x.g('merge', '-q', '--no-edit', x.s.U, '-m', 'feature merges U'); x.g('merge', '-q', '--no-edit', x.s.G1, '-m', 'feature merges G1');
+    x.w('feature2.js', 'export const g = 2;\n'); x.g('add', '.'); x.g('commit', '-qm', 'F2');
+    expect('three best merge bases (U, F1, G1)', x.g('merge-base', '--all', 'main', 'feature').split('\n').length, 3);
+    const pick = x.g('merge-base', 'main', 'feature');
+    r = row('   base uncertain, git\'s own pick as a guess', x, {}, 3, Object.entries(x.s).find(([, v]) => v === pick)?.[0]);
+    expect('   and its note names the three', /3 equally good merge bases/.test(r.note || ''), true);
     x = build('open', 'merge');
     row('a branch not merged yet: its merge base, U', x, {}, 0, 'U');
     const lone = path.join(tmp, 'lone');
@@ -290,6 +384,10 @@ function selfTest() {
     let c = cli(merged.dir, 'main');
     expect('the command line: the sha alone on stdout, exit 0', `${c.status}|${c.stdout}`, `0|${merged.s.U}\n`);
     expect('   and the note on stderr, one line', c.stderr.trim().split('\n').length === 1 && /merged by/.test(c.stderr), true);
+    c = cli(crissOpen.dir, 'main', '--head', crissOpen.s.F2);
+    expect('the command line: a settled criss-cross, the sha on stdout, the note on stderr, exit 0', `${c.status}|${c.stdout}|${c.stderr.trim().split('\n').length}`, `0|${crissOpen.s.EM}\n|1`);
+    c = cli(path.join(tmp, 'crissevil'), 'main', '--head', 'feature');
+    expect('the command line: a merged criss-cross that stands exits 3 with a Base uncertain note', `${c.status}|${c.stderr.includes('Base uncertain:')}`, '3|true');
     c = cli(path.join(tmp, 'ff'), 'main');
     expect('the command line: exit 4 with nothing on stdout', `${c.status}|${c.stdout}`, '4|');
     c = cli(merged.dir, 'main', '--first');

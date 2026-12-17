@@ -110,9 +110,11 @@ changing one.
   investigation that cannot run makes it flaky too, never untestable.
   Never a second investigation.
 - **Blame reads the merge base, mechanically first.** Every attribution
-  compares against `git merge-base <remote>/<base> HEAD`, and for a
-  merged PR against the base it had when it merged
-  (`scripts/base-sha.mjs`), never the tip of the base branch. Once a PR
+  compares against the merge base of `<remote>/<base>` and HEAD, and
+  for a merged PR against the base it had when it merged, both from
+  `scripts/base-sha.mjs` (which also reads a criss-cross history, where
+  `git merge-base` alone picks one of two equally good bases by date),
+  never the tip of the base branch. Once a PR
   is merged, the tip already holds the branch's own code, and a defect
   it introduced would read as already on the base. When git alone
   cannot tell the branch's commits from base work it merged in (it

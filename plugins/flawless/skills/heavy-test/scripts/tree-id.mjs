@@ -8,8 +8,10 @@
 //   node tree-id.mjs compare <repo root> <identity file>  exit 0 when the tree still matches the identity
 //   node tree-id.mjs --self-test
 //
-// record takes a snapshot of the working tree: every path `git status --porcelain -z --untracked-files=all`
-// lists (never a path .gitignore covers), except what the app, a tool or an editor writes on its own:
+// record takes a snapshot of the working tree: every path
+// `git status --porcelain -z --untracked-files=all --no-renames` lists (never a path .gitignore covers; a
+// rename or a copy, staged or not, as its two paths, so staging or unstaging one never changes the
+// snapshot), except what the app, a tool or an editor writes on its own:
 // lockfiles, logs, databases and their journals (*.db, *.sqlite*, *-journal, *-wal, *-shm), editor files
 // (*.swp, *~, .#*, .DS_Store) and the generated files a dev server rewrites (next-env.d.ts,
 // routeTree.gen.ts, *.tsbuildinfo). An untracked file counts unless it is empty, binary (a NUL byte in its
@@ -17,7 +19,9 @@
 // uploads/, media/, storage/, tmp/, log/, logs/, coverage/) without a source code extension (a route
 // file such as app/logs/page.tsx still counts): a deny-list, so a new route of any framework counts
 // (a .md page, a .yaml route file, a template, a .sql migration). Paths named after the repo root are added to it and never
-// shrink it. Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted: the hash git would give
+// shrink it. Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted (a path that holds a
+// newline or a carriage return, or starts with a double quote, is written as a JSON string, so each line
+// holds one path, and compare names it the same way): the hash git would give
 // the file as it is now (`git hash-object --no-filters`, which writes nothing; for a link, the hash of the
 // path it holds, as git stores a link), `folder` for a folder, or `deleted`.
 //
@@ -66,16 +70,18 @@ function git(repo, args, input) {
 const topOf = (repo) => git(repo, ['rev-parse', '--show-toplevel']).trim();
 const headOf = (top) => git(top, ['rev-parse', 'HEAD']).trim();
 
-// Every path `git status` lists, with its two-letter code. A rename lists the new path only.
+// Every path `git status` lists, with its two-letter code. With --no-renames a rename or a copy lists as a
+// deletion and an addition, staged or not, so staging, unstaging or re-pairing one changes no path of the
+// snapshot; an R or C in either column (none should come) still skips its old path.
 function statusPaths(top) {
-  const parts = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).split('\0');
+  const parts = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']).split('\0');
   const out = [];
   for (let i = 0; i < parts.length; i++) {
     const e = parts[i];
     if (!e) continue;
     const code = e.slice(0, 2);
     out.push({ code, path: e.slice(3) });
-    if (code[0] === 'R' || code[0] === 'C') i++;
+    if (/[RC]/.test(code)) i++;
   }
   return out;
 }
@@ -94,8 +100,13 @@ function hashes(top, paths) {
     else if (kind === 'link') map.set(p, git(top, ['hash-object', '--stdin'], readlinkSync(abs)).trim());
     else map.set(p, kind || 'deleted');
   }
-  const got = files.length ? git(top, ['hash-object', '--no-filters', '--stdin-paths'], files.join('\n') + '\n').trim().split('\n') : [];
-  files.forEach((p, i) => map.set(p, got[i]));
+  // --stdin-paths reads one path per line, drops a carriage return at its end, and reads a line that starts
+  // with a double quote as a C-quoted one: such a name, or one with a newline, is hashed on its own.
+  const alone = (p) => /[\n\r]/.test(p) || p.startsWith('"');
+  const listed = files.filter((p) => !alone(p));
+  const got = listed.length ? git(top, ['hash-object', '--no-filters', '--stdin-paths'], listed.join('\n') + '\n').trim().split('\n') : [];
+  listed.forEach((p, i) => map.set(p, got[i]));
+  for (const p of files) if (alone(p)) map.set(p, git(top, ['hash-object', '--no-filters', '--', p]).trim());
   return new Map(paths.map((p) => [p, map.get(p)]));
 }
 
@@ -123,12 +134,22 @@ function snapshotPaths(top) {
     .map(({ path: p }) => p);
 }
 
+// One identity line per path: a name with a newline or a carriage return, or one that starts with a quote, is
+// written as a JSON string, so every line still holds one path. compare names such a path the same way.
+const encodePath = (p) => (/[\n\r]/.test(p) || p.startsWith('"') ? JSON.stringify(p) : p);
+// An identity written before that rule holds such a name as it is: what does not parse as a JSON string is read
+// as it is.
+const decodePath = (t) => {
+  if (!t.startsWith('"')) return t;
+  try { const p = JSON.parse(t); return typeof p === 'string' ? p : t; } catch { return t; }
+};
+
 export function record(repo, named = []) {
   const top = topOf(repo);
   const extra = named.map((p) => (path.isAbsolute(p) ? path.relative(top, p) : p).replace(/^\.\//, ''));
   const paths = [...new Set([...snapshotPaths(top), ...extra])].sort();
   const map = hashes(top, paths);
-  return [`HEAD ${headOf(top)}`, ...paths.map((p) => `${map.get(p)} ${p}`)].join('\n') + '\n';
+  return [`HEAD ${headOf(top)}`, ...paths.map((p) => `${map.get(p)} ${encodePath(p)}`)].join('\n') + '\n';
 }
 
 export function compare(repo, identityText) {
@@ -136,7 +157,7 @@ export function compare(repo, identityText) {
   const lines = identityText.split('\n').filter(Boolean);
   if (!lines.length || !lines[0].startsWith('HEAD ')) throw new Usage('the identity file does not start with a HEAD line (write it with: tree-id.mjs record)');
   const was = lines[0].slice(5).trim();
-  const recorded = new Map(lines.slice(1).map((l) => { const i = l.indexOf(' '); return [l.slice(i + 1), l.slice(0, i)]; }));
+  const recorded = new Map(lines.slice(1).map((l) => { const i = l.indexOf(' '); return [decodePath(l.slice(i + 1)), l.slice(0, i)]; }));
   const diffs = [];
   const now = headOf(top);
   if (now !== was) diffs.push(`HEAD moved: ${was} to ${now}`);
@@ -144,11 +165,11 @@ export function compare(repo, identityText) {
   const added = snapshotPaths(top).filter((p) => !recorded.has(p));
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
-  for (const [p, h] of recorded) if (current.get(p) !== h) found.push([p, `changed: ${p}`]);
+  for (const [p, h] of recorded) if (current.get(p) !== h) found.push([p, `changed: ${encodePath(p)}`]);
   for (const p of added) {
     const gone = current.get(p) === 'deleted';
     const kind = status.get(p) === '??' ? 'new since' : gone ? 'deleted since' : 'edited since';
-    found.push([p, `${kind}: ${p}`]);
+    found.push([p, `${kind}: ${encodePath(p)}`]);
   }
   found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return [...diffs, ...found.map(([, l]) => l)];
@@ -265,6 +286,44 @@ function selfTest() {
     unlinkSync(path.join(dir, 'src/broken.js')); symlinkSync('elsewhere.js', path.join(dir, 'src/broken.js'));
     expect('a link pointed elsewhere counts', compare(dir, id5), ['changed: src/broken.js']);
     unlinkSync(path.join(dir, 'src/broken.js')); unlinkSync(path.join(dir, 'linked.js'));
+    // The index alone never counts: a rename staged, then unstaged, re-paired, or added with intent to add.
+    g('mv', 'src/untouched.js', 'src/moved.js');
+    const id6 = record(dir);
+    g('restore', '--staged', 'src/untouched.js', 'src/moved.js');
+    expect('a staged rename unstaged, no byte or name changed, matches', compare(dir, id6), []);
+    g('add', '-A', 'src/untouched.js', 'src/moved.js');
+    expect('and staged again matches', compare(dir, id6), []);
+    g('restore', '--staged', 'src/moved.js');
+    expect('the new path alone unstaged matches', compare(dir, id6), []);
+    g('reset', '-q', '--', 'src/untouched.js', 'src/moved.js'); g('add', '-N', 'src/moved.js');
+    expect('an intent-to-add rename records no stray path', record(dir).includes(' /untouched.js'), false);
+    expect('and matches', compare(dir, id6), []);
+    g('reset', '-q', '--', 'src/moved.js');
+    w('src/moved.js', 'export const e = 50;\n');
+    expect('an edit to the renamed file counts', compare(dir, id6), ['changed: src/moved.js']);
+    unlinkSync(path.join(dir, 'src/moved.js')); g('reset', '-q', '--', 'src/untouched.js'); g('checkout', '-q', '--', 'src/untouched.js');
+    // A name with a newline is recorded and read back as one path.
+    w('src/new\nline.js', 'export const n = 1;\n');
+    const id7 = record(dir);
+    expect('a name with a newline is recorded', compare(dir, id7), []);
+    w('src/new\nline.js', 'export const n = 2;\n');
+    expect('and an edit to it counts, named on one line', compare(dir, id7), ['changed: "src/new\\nline.js"']);
+    unlinkSync(path.join(dir, 'src/new\nline.js'));
+    w('src/cr.js\r', 'export const r = 1;\n');
+    const idCr = record(dir);
+    expect('a name that ends in a carriage return is recorded', compare(dir, idCr), []);
+    w('src/cr.js\r', 'export const r = 2;\n');
+    expect('   and an edit to it counts', compare(dir, idCr), ['changed: "src/cr.js\\r"']);
+    unlinkSync(path.join(dir, 'src/cr.js\r'));
+    // A name that starts with a quote is written as a JSON string too; one an older identity holds as it is
+    // is still read as it is.
+    w('"quoted".js', 'export const q = 1;\n');
+    const id8 = record(dir);
+    expect('a name that starts with a quote is recorded as a JSON string', id8.includes(' "\\"quoted\\".js"\n'), true);
+    expect('   and matches', compare(dir, id8), []);
+    const legacy = id8.replace(' "\\"quoted\\".js"\n', ' "quoted".js\n');
+    expect('   an identity that holds it as it is still matches', compare(dir, legacy), []);
+    unlinkSync(path.join(dir, '"quoted".js'));
     expect('named paths add to the snapshot', record(dir, ['README.md']).includes(' README.md'), true);
     expect('named paths never shrink it', record(dir, ['src/app.js']), record(dir));
     let threw = false;

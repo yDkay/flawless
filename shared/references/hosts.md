@@ -83,7 +83,8 @@ node "<skill dir>/scripts/base-sha.mjs" <base ref> [--first <the PR's first comm
 ```
 
 prints (`--head <sha>` in place of `HEAD` where a step names another
-head): `git merge-base <base ref> HEAD` while the branch is not merged.
+head): the merge base of `<base ref>` and `HEAD` while the branch is not
+merged (read with `--all`: a criss-cross as exit 0 and 3 say below).
 It is the commit the diff is measured from and the base code every
 attribution reads (`git show <base sha>:<file>`). Never the tip of
 `<remote>/<base>`: once a PR is merged, the tip already holds the
@@ -115,12 +116,20 @@ commit, read for a merged PR only:
 
 Its exit code decides:
 
-- **0**: the base sha. When the branch is already merged, its one line
-  on stderr says how it found the base: it goes on the step-0 message.
+- **0**: the base sha. When the branch is already merged, or the base
+  and the branch have two equally good merge bases that both sides joined
+  with the same merge (a criss-cross: the base is then the branch's merge
+  of them), its one line on stderr says how it found the base: it goes on
+  the step-0 message.
 - **3, base uncertain**: the branch merged its base in, then landed by a
-  fast-forward, or came in through two merges or more, so no rule tells
-  its own commits from the base's. The sha it prints is a guess that may
-  be older than the true base, never inside the branch. Carry
+  fast-forward, or came in through two merges or more, or the base and
+  the branch have two or more equally good merge bases that were not
+  joined the same way on both sides (a criss-cross, where each side
+  merged the other's earlier work: `git merge-base --all` lists them, and
+  the line names them), so no rule tells its own commits from the base's.
+  The sha it prints is a guess: one that may be older than the true base,
+  never inside the branch, or with a criss-cross git's own pick of the
+  merge bases, where work of either side may read as the other's. Carry
   on with it, its line on the step-0 message, under two rules for the
   whole run. No migration is applied on its own: `<loader> migrate`
   does not run, and the items that need a migration the branch adds are
