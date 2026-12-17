@@ -390,13 +390,15 @@ file is never re-attached.
    how to read it): the commit the diff is measured from and the base
    code every blame reads (`git show <base sha>:<file>`), never the tip
    of `<remote>/<base>`, which holds the branch's own code once the PR
-   is merged. It prints `git merge-base <remote>/<base> HEAD` while the
-   branch is not merged, and once it is, the base the PR had when it
-   merged, from git alone. Exit 0: the base sha; its stderr line, for a
-   merged branch, goes on the checklist message. Exit 3, **base
-   uncertain** (the branch merged its base in, then landed by a
-   fast-forward): the printed sha is a guess that may be older than the
-   true base; its line goes on the checklist message, item 8's
+   is merged. It prints the merge base of `<remote>/<base>` and HEAD
+   while the branch is not merged (a criss-cross as below), and once it
+   is, the base the PR had when it merged, from git alone. Exit 0: the base sha; its stderr line, for a
+   merged branch or a criss-cross both sides joined the same way, goes on
+   the checklist message. Exit 3, **base uncertain** (the branch merged
+   its base in, then landed by a fast-forward; or it came in through two
+   merges or more; or the base and the branch have equally good merge
+   bases not joined the same way on both sides, a criss-cross): the
+   printed sha is a guess; its line goes on the checklist message, item 8's
    migrations do not run (the cases that need one are ⬜
    with `migration <name> not applied: base uncertain`), and every
    browser dispatch says `base uncertain` beside the base sha, so its
@@ -410,14 +412,19 @@ file is never re-attached.
    that has a `<remote>/<x>` ref), leaving out the branch under test,
    its own remote copy, and any name with no `<remote>/<x>` ref
    (`git rev-parse -q --verify 'refs/remotes/<remote>/<x>'` fails, as
-   for a branch deleted after its merge). For each one left, count
-   `git rev-list --count $(git merge-base '<remote>/<x>' HEAD)..HEAD` and
-   take the fewest (a tie on one merge base is one base: name both).
-   When that is at most half of `git rev-list --count <base sha>..HEAD`,
-   the branch was most likely cut from `<x>`: the base and the base sha
-   become `<x>`'s, never a question, and the checklist message says so
-   in one line, with both size lines (`diff-size.sh` of step 1, once
-   against each base):
+   for a branch deleted after its merge). For each one left, run
+   `node "<skill>/scripts/base-sha.mjs" '<remote>/<x>'` (never a bare
+   `git merge-base`, which takes one of a criss-cross's merge bases by
+   date and does not see a merged branch); an exit 4 or 2 leaves `<x>`
+   out. Count `git rev-list --count <its sha>..HEAD` and take the fewest
+   (a tie on one sha is one base: name both). When that is at most half
+   of `git rev-list --count <base sha>..HEAD`, the branch was most likely
+   cut from `<x>`: the base becomes `<x>` and the base sha the one
+   base-sha.mjs printed for it, never a question, its exit read as above
+   (its stderr line goes on the checklist message, and an exit 3 makes
+   the base uncertain with all that follows from it), and the checklist
+   message says so in one line, with both size lines (`diff-size.sh` of
+   step 1, once against each base):
    `Base: <x>, merged into this branch, rather than <base> (no pull request was read); <size line of each>.`
 5. **The PR head.** When the PR's head sha is not `HEAD`, both shas go on
    the checklist message and the Run on line (`HEAD 3f2a9c1, PR head
