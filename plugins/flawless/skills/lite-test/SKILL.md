@@ -955,8 +955,9 @@ turn; their returns, codes, and retries go as step 4 says. The one ❌
 with no browser behind it, a migration of the branch that throws when
 applied (`stack.md`, Migrations), gets no re-run: it stands on the
 loader's `FAILED` line and the line of the file that throws, is
-attributed when the branch adds that file since the merge base, and is
-grounded as code intent. When the error reads as the environment (a
+attributed when the branch adds that file since the merge base, in the
+working tree, committed or not (the scope of Migrations and seeds,
+above), and is grounded as code intent. When the error reads as the environment (a
 lock, a timeout, a connection, an object that already exists), it is no
 defect: its cases are ⬜.
 

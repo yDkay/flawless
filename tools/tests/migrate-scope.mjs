@@ -7,9 +7,9 @@
 //   node tools/tests/migrate-scope.mjs --self-test
 //
 // It reads the sources only (the sync check proves the copies equal them), then runs the two commands as
-// config.md writes them on a scratch repo with a pattern for the migration files: committed, staged and
-// untracked migrations count; an editor's swap, backup and lock files, a migration the working tree deleted
-// and the old name of one it renumbered do not. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
+// config.md writes them on a scratch repo with a glob pathspec for the migration files: committed, staged and
+// untracked migrations count; an editor's swap, backup and lock files, a file in a subfolder, a migration the
+// working tree deleted and the old name of one it renumbered do not. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -84,10 +84,10 @@ try {
   put('db/migrate/006_untracked.rb');
   renameSync(path.join(tmp, 'db/migrate/004_renumbered.rb'), path.join(tmp, 'db/migrate/007_renumbered.rb'));
   rmSync(path.join(tmp, 'db/migrate/002_gone.rb'));
-  for (const junk of ['.006_untracked.rb.swp', '006_untracked.rb~', '006_untracked.rb.orig', '.#006_untracked.rb', 'notes.txt']) put(`db/migrate/${junk}`);
+  for (const junk of ['.006_untracked.rb.swp', '006_untracked.rb~', '006_untracked.rb.orig', '.#006_untracked.rb', 'notes.txt', '9sub/helper.rb']) put(`db/migrate/${junk}`);
   put('.gitignore', 'db/migrate/*.ignored.rb\n');
   put('db/migrate/008_local.ignored.rb');
-  const files = 'db/migrate/[0-9]*.rb';
+  const files = ':(glob)db/migrate/[0-9]*.rb';
   const run = (c) => spawnSync('sh', ['-c', c.replace('BASE', `'${base}'`).replace("'<the migration files>'", `'${files}'`)], { cwd: tmp, encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
   const got = [...run(DIFF), ...run(UNTRACKED)].map((f) => path.basename(f)).sort();
   const want = ['003_committed.rb', '005_staged.rb', '006_untracked.rb', '007_renumbered.rb'];
