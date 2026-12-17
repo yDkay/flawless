@@ -266,7 +266,7 @@ const identityCases = handles.map((h) => `  ${q(h.id)}) H=${h.handle}; K=${h.key
 const otherUser = noSignIn
   ? '  *) H=visitor; K=nosignin ;;'
   : oneUser
-    ? (oneDefault ? `  *) H=user; K=${oneKey}; DEFAULT_USER=${q(oneDefault)} ;;` : '  *) H=user; K=login; LOADER_PICKS=1 ;;')
+    ? (oneDefault ? `  *) H=user; K=${oneKey}; DEFAULT_USER=${q(oneDefault)}; ONE=1 ;;` : '  *) H=user; K=login; LOADER_PICKS=1; ONE=1 ;;')
     : `  *) echo "signin: $U is not a seeded user of this project's config (users.list); the handles are in $R/handles.tsv" >&2; exit 2 ;;`;
 // The browser's exact name: lite-<TICKET>-<label>-<handle>, the label a letter and a number (c1, r2, t1).
 const ere = (t) => t.replace(/[.[\]()*+?{}|^$\\]/g, '\\$&');
@@ -289,11 +289,13 @@ R=$(pwd)
 B=\${1:?browser name}; U=\${2:?user id}; M=\${3:-}
 # Who the browser is for: the handle run-folder.mjs gave the user (handles.tsv), and the key that ties
 # its saved state and its open marker to that user.
-DEFAULT_USER=; LOADER_PICKS=
+DEFAULT_USER=; LOADER_PICKS=; ONE=
 case "$U" in
 ${identityCases.join('\n')}
 ${otherUser}
 esac
+# Who the refusals name: the id given, or in one-user mode (which ignores it) the folder's one user.
+WHO=$U; [ -n "$ONE" ] && WHO="the user this folder signs in as"
 printf '%s\\n' "$B" | grep -Eqx ${q(namePrefix)}"$H" || { echo "signin: browser $B is not named for $U: its name is ${nameShown}$H (handles.tsv)" >&2; exit 2; }
 S=".auth/$B.$K.json"
 case "$U" in
@@ -324,7 +326,7 @@ is_open() {
   PW_TIMEOUT=30 ./pw list 2>/dev/null | awk -v b="- $B:" '$0 == b { f = 1; next } f && /^- / { f = 0 } f && /status: open/ { o = 1 } END { exit !o }'
 }
 if [ -f ".auth/$B.open" ] && [ "$(cat ".auth/$B.open")" != "$K" ] && { [ "$M" = "--ready" ] || is_open; }; then
-  echo "signin: browser $B is open as another user, not $U: close it first (<pw> -s=$B close), then sign in again" >&2; exit 2
+  echo "signin: browser $B is open as another user, not $WHO: close it first (<pw> -s=$B close), then sign in again" >&2; exit 2
 fi
 if [ "$M" = "--ready" ]; then
   [ -f ".auth/$B.open" ] || { echo "signin: no record of who $B is signed in as; sign in without --ready" >&2; exit 2; }
@@ -335,7 +337,7 @@ if [ "$M" = "--reuse" ] && [ -n "\${LOADER_PICKS:-}" ]; then
 fi
 if [ "$M" = "--reuse" ] && [ ! -f "$S" ]; then
   other=; for f in ".auth/$B".*.json; do [ -f "$f" ] && other=1; done
-  if [ -n "$other" ]; then echo "signin: the state saved for $B is another user's, not $U's; sign in without --reuse" >&2
+  if [ -n "$other" ]; then echo "signin: the state saved for $B is another user's, not that of $WHO; sign in without --reuse" >&2
   elif [ -f ".auth/$B.json" ]; then echo "signin: the state saved for $B names no user (a run folder from an older version); sign in without --reuse" >&2
   else echo "signin: no saved state for $U in $B; sign in without --reuse" >&2; fi
   exit 2
@@ -519,17 +521,21 @@ exit 0
     say(cmds4.includes(`state-load .auth/${U1}.${key('alpha@one.test')}.json`), "with no users listed, the state is keyed to the configured default", cmds4.trim());
     signin(['lite-T-5-c1-owner', 'anyone@x.test', '--reuse'], 2, 'is not named for anyone@x.test', 'with no users listed, a browser not named for the one user is refused', run4);
     say(/login 'alpha@one\.test' --state "\$R\/\$S"|login "\$DEFAULT_USER" --state "\$R\/\$S"/.test(readFileSync(path.join(run4, 'signin.sh'), 'utf8')) && readFileSync(path.join(run4, 'signin.sh'), 'utf8').includes("DEFAULT_USER='alpha@one.test'"), 'with no users listed, signin.sh signs in as the configured default by name, never as the id given', 'no login line for the default');
-    // users.default changes, the folder is prepared again: alpha's state is another user's now.
+    // users.default changes, the folder is prepared again: alpha's state is another user's now. The state and
+    // the open marker carry the key the folder gave alpha, read from its signin.sh, so an older signin.sh that
+    // gives every default the same key fails these two.
+    const kAlpha = (/\*\) H=user; K=([^;]+);/.exec(readFileSync(path.join(run4, 'signin.sh'), 'utf8')) || [])[1];
+    writeFileSync(path.join(run4, '.auth', `${U1}.${kAlpha}.json`), '{}');
     oneUserConfig('beta@two.test');
     prepare4();
     signin([U1, 'anyone@x.test', '--reuse'], 2, "is another user's", "after users.default changes, --reuse of the old default's state is refused, and no browser opens", run4);
-    writeFileSync(path.join(run4, '.auth', `${U1}.open`), `${key('alpha@one.test')}\n`);
+    writeFileSync(path.join(run4, '.auth', `${U1}.open`), `${kAlpha}\n`);
     writeFileSync(list, `### Browsers\n- ${U1}:\n  - status: open\n`);
     signin([U1, 'anyone@x.test'], 2, 'is open as another user', 'after users.default changes, a sign-in into a browser open as the old default is refused', run4);
     writeFileSync(list, '### Browsers\n');
     // An older folder's one-user state (.default.json) names no default: refused too.
     writeFileSync(path.join(run4, '.auth', `${U1}.default.json`), '{}');
-    rmSync(path.join(run4, '.auth', `${U1}.${key('alpha@one.test')}.json`));
+    rmSync(path.join(run4, '.auth', `${U1}.${key('alpha@one.test')}.json`), { force: true });
     signin([U1, 'anyone@x.test', '--reuse'], 2, "is another user's", "an older folder's one-user state is not reused", run4);
     // No default at all: the login function picks the user, which no config value names, so --reuse is refused.
     oneUserConfig(null);

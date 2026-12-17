@@ -262,8 +262,10 @@ same role. An app with no sign-in (`login: null`, no users) has one
 handle, `visitor`: every browser is the signed-out visitor, opened with
 any user id (`'visitor'`). A config that signs in but lists no users
 has one handle too, `user`: every browser is the loader's default user,
-whatever id it is opened with (`'user'`), and a state saved while
-`users.default` named someone else is never reopened. A browser is
+whatever id it is opened with (`'user'`): the user `users.default`
+named when the run folder was prepared. Once the folder is prepared
+again after `users.default` changes, a state saved for the old default
+is never reopened. A browser is
 `lite-<TICKET>-<label>-<handle>`, where `<label>` is the dispatch's label
 (`c1` for chain 1, `r1` for re-run 1, `t1` for a retest group), and
 `signin.sh` refuses any other shape:
