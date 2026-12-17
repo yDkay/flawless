@@ -366,8 +366,8 @@ status: stop the step's stack watch when one still runs (TaskStop);
 append each `BLOCKED` line, once, to `blocked.md` in step 1's run
 folder, with every blocker of your own (step 4's lead gets that file as
 `BLOCKED SO FAR`), and add the entry of a `BLOCKED: ready page: <status>
-for <user>` line, with its `: migration <name> not applied` when it has
-one, to the `ready page:` part of every later lead's `STACK:`
+for <user>` line, with its `: migration <name> not applied` or
+`: account` when it has one, to the `ready page:` part of every later lead's `STACK:`
 (`references/stack.md`, When it fails); and print the `NOTES` lines (on `done`, where Publish
 puts them). Then, by `STATUS`:
 
@@ -390,7 +390,13 @@ puts them). Then, by `STATUS`:
 - `stack`: run the ground check, then follow `references/stack.md`
   (When it fails, or A database newer than the branch for a row the
   lead quotes); then send the lead again, its `RESUME` saying what was
-  done.
+  done. A lead that returns `stack` a second time for the same reason
+  (the same failing check, Known failures row or smoke line) while the
+  ground check stays green is not sent a third time, in every mode: the
+  step is blocked, not paused, as `incomplete`'s last try says (flip it
+  DONE and go on with what exists), the items the lead names as waiting
+  on the stack are ⬜ with that reason, and the reason is a line in
+  `blocked.md`.
 - `incomplete`, a return missing a field its status needs, a refusal
   notice, or a `done` whose output fails the check: send the lead again
   with `RESUME`, at most two more times. After a refusal, `RESUME` says

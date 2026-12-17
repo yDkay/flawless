@@ -22,7 +22,8 @@ database are no repair: the branch's own migrations (Migrations, below)
 and putting back what a database newer than the branch dropped (A
 database newer than the branch, below). Nothing else: every other
 repair is the user's,
-and the session stops (at step 0) or pauses (mid-run) with their step. A
+and the session stops (at step 0) or pauses (mid-run) with their step
+(a user's account is no pause: A ready page that answers an error). A
 browser subagent repairs nothing at all: where a line below applies, it
 stops and returns `NOT RUN: <cases>: <code>` with one of the codes
 `run-brief.md`'s Limits give, and the session checks the stack itself
@@ -130,8 +131,14 @@ you know it. At most one start a run, as with a repair.
 
 ### Does the branch break the app
 
-Before a smoke failure (exit 2, 3, or 4) goes to the user, ask whether
-the branch is what breaks the app:
+At step 0 only, before a smoke failure (exit 2, 3, or 4) that is not an
+`answered <status>` line goes to the user (a page that never gets
+ready, a sign-in or probe that fails, a changed client file that fails
+to compile), or with an error at boot, ask whether the branch is what
+breaks the app. An `answered <status>` line, at step 0 or mid-run, is A
+ready page that answers an error, below, whenever every piece runs;
+mid-run, a piece that fails at boot shows as a health `FAIL`, which is
+`STACK DOWN` and its pause (`SKILL.md` step 4). So:
 
 - Read the smoke's output: the failed requests and the error text it
   quotes. An error raised in a file the diff or the dirty files change,
@@ -144,9 +151,18 @@ the branch is what breaks the app:
   and the compile error.
 
 A file the branch changed that fails is the run's result, not a stack
-problem: stop with "the app does not load on this branch", the file, and
-the error's first lines, for the user to file. Nothing found: the
-user's, unless the next section applies.
+problem: stop with "the app does not load", the file, the error's first
+lines and its attribution (below), for the user to file. Nothing found:
+the user's, unless the next section applies.
+
+Both sections ask for the same evidence: the smoke's line (`<cfg> smoke
+<user>`), the lines of the server log `notes.md` names for that moment
+(or the compile error the changed file answers with), and, for the
+file:line those name,
+`node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
+with its `RESULT:` (with none, `not attributed: the log names no
+code`). The message says "on this branch" only with `introduced` or
+`exposed`; otherwise it names the file and the `RESULT:`.
 
 ### A ready page that answers an error
 
@@ -154,22 +170,26 @@ A smoke line (`<cfg> smoke`, or `<cfg> smoke <user>` after a user's
 sign-in failed) that says the ready page `answered <status>` while
 health passes is a defect candidate only when every piece of the app
 runs, the server log `notes.md` names shows no error at boot (that is
-Does the branch break the app), no Known failures row matches, whatever
+Does the branch break the app at step 0, and the codes of `SKILL.md`
+step 4 mid-run), no Known failures row matches, whatever
 its step, and no repair, database or migration rule explains it. A 401
 or 403 also needs the diff or a dirty file to touch that route, its
-guards, roles, permissions or the sign-in: otherwise it is the user's,
-with a re-seed or that user's entry in `users.list` as the step.
+guards, roles, permissions or the sign-in. A 401 or 403 it does not
+take is that user's account, the user's step (a re-seed, or that
+user's entry in `users.list`) and never a pause: at step 0, for the
+default user, the run stops with that step; otherwise that user's cases
+are ⬜ with it, the run goes on, and the final message's To do names
+it.
 
 When it is one, the app is up and answered: no repair and no restart.
 At step 0 the run stops, since every browser of the default user opens
 that page; mid-run, that user's cases are ⬜ and the run goes on. Either
 way the message names it as a finding, not a stack problem: "the ready
-page answers <status> for <user> on this branch", the smoke's line, and
-the lines of the server log `notes.md` names for that moment (the
-smoke's line holds no failed requests then). Its attribution: for a
-file:line those lines name,
-`node "<skill>/scripts/attribute.mjs" --repo <the repo root> --base <base sha> --worktree <file:line>`
-and its `RESULT:`; with none, `not attributed: the log names no code`.
+page answers <status> for <user>" (with "on this branch" only as the
+section above allows), with the evidence the section above lists: the
+smoke's line, the lines of the server log `notes.md` names for that
+moment (the smoke's line holds no failed requests then), and
+`attribute.mjs`'s `RESULT:` for the file:line those lines name.
 
 ## Served code: is it the run's branch
 

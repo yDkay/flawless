@@ -214,7 +214,8 @@ On a miss (another branch or sha, or `served` exit 1), return
 `NOT RUN: <items>: BRANCH CHANGED` for the item you were about to run
 and every one after it. Before the first item, also confirm the stack:
 `<loader> health` all `ok` (a `FAIL` line: Limits), then the user's
-ready page loads with no error banner.
+ready page loads with no error banner and answers below 400
+(the browser section, after the sign-in line: its `responseStatus`).
 
 ## Reading code
 

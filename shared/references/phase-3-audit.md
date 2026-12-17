@@ -207,9 +207,11 @@ this paragraph.
 When your dispatch's `STACK:` says `ready page: <status> for <user>`
 (one entry per user), every item that needs that user keeps the run's
 mark with `not re-checked: ready page <status> for <user>` (or `not
-re-checked: migration <name> not applied`), as `STACK: down` below
-does: none is re-run into a page that cannot open. An entry
-that names no migration and has no `(seen by the ground check)` X line
+re-checked: migration <name> not applied`, or, for an entry that ends
+`: account`, `not re-checked: ready page <status> for <user>
+(account)`), as `STACK: down` below does: none is re-run into a page
+that cannot open. An entry that names no migration, is not an account,
+and has no `(seen by the ground check)` X line
 on the list (the page broke after step 2 had started) gets one now,
 added as an audit-born X line in that form, its `Expected` and `Log:`
 lines from the lines `alerts.log` holds for it; it takes its re-run
@@ -528,8 +530,18 @@ gives. An `ERROR <symptom> (Known failures: <the row's symptom words>)`
 gets that row's fix once every subagent in flight has returned (a
 driver row of `references/local-qa.md` in the re-dispatch; a row of
 `<notes>` through the orchestrator, as a stack repair), then one
-re-dispatch; still failing, its items are ⬜ with the symptom. Any other
-`ERROR <what>` gets one re-dispatch, then ⬜. An investigation and its
+re-dispatch; still failing, its items are ⬜ with the symptom. An
+`ERROR`, or a ⬜, whose reason is a user's ready page failing while
+`<loader> health` passes, with no Known failures row, goes as
+`phase-2-run.md`'s codes say (`<loader> smoke <user>` yourself, once
+per user; the rest of the `NOT RUN` line again without that user; the
+`BLOCKED: ready page: ...` line in your return, with its `: migration
+<name> not applied` or `: account`), except that the items of that user
+keep their marks with `not re-checked: ready page <status> for <user>`
+(and its `(account)` or migration), as step 0 says for such an entry:
+never re-run into that page, never flaky, and an X line only where
+step 0 files one. Any other `ERROR <what>` gets one re-dispatch, then
+⬜. An investigation and its
 re-run with a missed condition follow the same rules. A re-dispatch of
 either (after a stack repair, an error, a missing field) is the same
 dispatch again, never a second investigation. Where those rules end in
