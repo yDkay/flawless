@@ -176,9 +176,10 @@ here at the start. An unanswered question never holds a step (below).
   config (a repo config's only after that yes; run it when the yes
   comes, before the step 2 lead) and the run `sandbox` (item 3), run
   `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha>` (Bash
-  timeout 600000). It applies only the files the branch adds since the
-  merge base, never the base branch's own unapplied ones, and never
-  undoes. Exit 0: the start message names what it applied, or nothing.
+  timeout 600000). It applies only the migration files the branch adds
+  since the merge base, in the working tree, committed or not
+  (`references/config.md`, `app.migrate`), never the base branch's own
+  unapplied ones, and never undoes. Exit 0: the start message names what it applied, or nothing.
   Exit 1: the `FAILED` file is a finding, the branch's own migration
   throwing (a deploy would fail too): every later lead gets it on its
   `MIGRATIONS:` line (lead-dispatch.md), step 3 audits it as a

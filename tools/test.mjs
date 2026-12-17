@@ -49,6 +49,8 @@ const SELF_TESTS = [
   { file: 'shared/scripts/stage-ledger.sh', flag: '--self-test' },
   { file: 'shared/scripts/tree-id.mjs', flag: '--self-test' },
   { file: 'shared/scripts/what-matters.mjs', flag: '--self-test' },
+  // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
+  { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
 ];
 
