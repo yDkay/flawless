@@ -381,6 +381,16 @@ const DEFECT_7 = DEFECT_5.replace('a start page that answered 500', 'a page that
   .replace('Defect 5:', 'Defect 7:')
   .replace("start: '/error.html',", "start: '/app.html',")
   .replace("run: async ({ page, check, expect }) => {\n", "run: async ({ page, step, check, expect }) => {\n    await step('Open the report', async () => { await page.goto('/error.html'); });\n");
+// Round 2: a defect that is the error page, in an old script with no allowStatus. While the app's ready page
+// works, the 500 is the page's own and the check that fails on it stays REPRODUCED; while the app is down
+// (the ready page fails too), it is NOT RUN.
+const DEFECT_10 = DEFECT_6.replace('Replay self-test: an error page that is the defect, listed in allowStatus, so its replay says REPRODUCED.', 'Replay self-test: an error page that is the defect, with no allowStatus: REPRODUCED while the app is up, NOT RUN while it is down.')
+  .replace('Defect 6:', 'Defect 10:')
+  .replace('\n  allowStatus: [500],', '');
+// A 404 the app chose (a removed record): a check that passes on it keeps its verdict, with a NOTE.
+const DEFECT_11 = DEFECT_2.replace('Replay self-test: a defect that does not happen on the demo page, so its replay says NOT REPRODUCED.', 'Replay self-test: a check that passes on a 404 the app chose, so its replay says NOT REPRODUCED with a NOTE.')
+  .replace('Defect 2: a task without a comma is dropped', 'Defect 11: a removed task still opens')
+  .replace(/  run: async[\s\S]*\n  },\n/, "  run: async ({ page, step, check, expect }) => {\n    await step('Open the removed task', async () => { await page.goto('/removed.html'); });\n    await check('The page says the task is gone', async () => {\n      await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 1000 });\n    });\n  },\n");
 
 function selftestPlaywright() {
   const flag = flagValue('playwright');
@@ -413,7 +423,13 @@ async function selftest() {
 
   const tmp = real(mkdtempSync(path.join(os.tmpdir(), 'qa-replay-selftest-')));
   const page = readFileSync(path.join(demo, 'app.html'));
+  // Round 2: appDown makes every page answer 503, as an app that is down; / is the ready page the runner
+  // looks at when a page answered an error.
+  let appDown = false;
   const server = http.createServer((req, res) => {
+    if (appDown) { res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Service Unavailable</h1></body></html>'); return; }
+    if (req.url.split('?')[0] === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
+    if (req.url.split('?')[0] === '/removed.html') { res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Not found</h1><p>This task was removed</p></main></body></html>'); return; }
     if (req.url.split('?')[0] === '/app.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
     // An app that failed (recheck R02): a generic error page, with no heading of the demo page on it.
     if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
@@ -484,6 +500,15 @@ async function selftest() {
       writeFileSync(path.join(repros, 'groups.json'), `${JSON.stringify(groups, null, 2)}\n`);
       await expectRun('replay group 4: a page the app answered 500 on is NOT RUN, never NOT REPRODUCED', command, ['group', '4'], { code: 3, has: ['answered 500', 'DEFECT 5: NOT RUN', 'DEFECT 7: NOT RUN', 'GROUP 4: 2 NOT RUN'] });
       await expectRun('replay 6: an error page listed in the script\'s allowStatus is judged', command, ['6'], { has: ['RESULT: REPRODUCED', 'DEFECT 6: REPRODUCED'] });
+      // Round 2: the ready page decides whether an error page is the app's own answer or the app being down.
+      writeFileSync(path.join(repros, 'defect-10.mjs'), DEFECT_10);
+      writeFileSync(path.join(repros, 'defect-11.mjs'), DEFECT_11);
+      await expectRun('replay 10: a page\'s own 500, with the app up, keeps a failed check\'s REPRODUCED', command, ['10'], { has: ['RESULT: REPRODUCED', 'answered 500', 'DEFECT 10: REPRODUCED'] });
+      await expectRun('replay 11: a check that passes on a 404 the app chose keeps NOT REPRODUCED, with a NOTE', command, ['11'], { has: ['RESULT: NOT REPRODUCED', 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404', 'DEFECT 11: NOT REPRODUCED'] });
+      appDown = true;
+      try {
+        await expectRun('replay 10 while the app is down is NOT RUN', command, ['10'], { code: 3, has: ['RESULT: NOT RUN', 'the app or this account is down', 'DEFECT 10: NOT RUN'] });
+      } finally { appDown = false; }
     }
     // refresh: a current copy is left alone; an older runner is replaced, and nothing else in repros/ changes.
     const replayJs = path.join(HERE, 'replay.mjs');
