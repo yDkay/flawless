@@ -22,6 +22,16 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/dashboard
 
 When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails. `check` refuses 401, 403 and any 5xx in the list: those mean the sign-in did not hold or the app failed, and no page that works answers them.
 
+## A clip or a replay says NOT RUN for an error page
+
+The clip runner never draws a verdict from a page the app failed on. When a page a clip judges answers 400 or more (one `app.ready.allowStatus` does not list), or the browser shows its own error page (the dev server stopped answering), the runner opens the ready page once to see whether the app is up:
+
+- `... and the ready page ... answered 503 too: the app or this account is down`: start the app again, or check it with `node <skill folder>/scripts/qa-config.mjs smoke`, then record or replay again. The script is not the problem.
+- `... answered 500 (the app failed), so nothing was judged`: the app is up, but this page failed and the check passed on it. Read the app's server log. When the error page is what the clip is about (the defect is "Save answers 500"), list the status in the clip script's `allowStatus`, for example `allowStatus: [500]`.
+- `... is the config's ready page and was not ready after <n> s`: the ready signal never showed. smoke shows why.
+
+A check that fails on a page's own error keeps its verdict, with the status in its `DETAIL`, and a check that passes on a refused or missing page (a 403, a 404) keeps its verdict with a `NOTE`. When your app answers 404 on routes it still serves, add `allowStatus: [404]` to `app.ready` (above), so neither smoke nor the clips read those pages as errors.
+
 ## The config fails `check`
 
 `check` lists each problem. `/flawless:setup` offers to fix a personal config, and copies it to a `.bak` file first. A config with a `models` key fails on purpose: delete the key, since every subagent runs on the session's model.

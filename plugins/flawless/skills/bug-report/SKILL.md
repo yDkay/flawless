@@ -162,6 +162,11 @@ From inside the checkout under test:
      it names two; with none, the round's own lines), round by round, back to a first
      pass, and read that sheet together with the round's own lines for
      the defect, as comment-formats.md 4.1 says.
+   - **A verdict judged on an error page**: a clip's or a replay's
+     result printed with `NOTE: check "<label>" passed on a page that <path> answered <status>`,
+     or a `DETAIL` that ends `| <path> answered <status> (...)`. The
+     verdict stands; the defect's text says it was judged on a page the
+     app answered <status>.
    - **A comment the record already holds** (its bug comment, or a
      round's round comment): comment-formats.md 4.1 says whether to
      rebuild it or hand over the round comment.

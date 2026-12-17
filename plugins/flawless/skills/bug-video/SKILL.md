@@ -446,7 +446,16 @@ Rules for the script:
   Bug mode says: it asserts the expected behaviour with a short timeout,
   and only a failing `expect()` in it is REPRODUCED; any other error
   there is a SCRIPT ERROR, a locator that matched two elements or does
-  not parse and a failing `expect()` the check caught among them. A result that disappears (a toast, a
+  not parse and a failing `expect()` the check caught among them. An
+  error `check()` raises stays the result even when the script catches
+  it, so never wrap `check()` in a `try`, and await every `check()`.
+  No verdict comes from a page the app failed on (clip-runner.md, The
+  page a check judges): when the Expected or the Actual is an error page
+  (a refused page, 403; a removed record, 404; a form post answered 400
+  or 422; the failing page, "Save answers 500"), list its status in
+  `allowStatus` (`allowStatus: [500]`), so the same script judges the
+  fix's working page too. Inside `toPass`, give the `expect()` a shorter
+  timeout of its own than the `toPass`. A result that disappears (a toast, a
   snackbar) is checked on a lasting sign of the same behavior (the
   record, the list, a status line), named in `expected` and in the
   check's label.
@@ -536,8 +545,9 @@ and `TRACE` come at the end, while `WARN` lines and some `NOTE` lines come
 before and as the steps run. An app that dies mid-run is a problem to report, not
 to fix.
 
-- **NOT RUN** (exit 3): something outside the script is missing. Give
-  the user the `DETAIL` line. For a failed sign-in, run
+- **NOT RUN** (exit 3): something outside the script is missing, or the
+  app answered a page with an error status or never got ready (section
+  7). Give the user the `DETAIL` line. For a failed sign-in, run
   `<cfg> smoke <user>` to show which part is down, with the Bash
   timeout at `app.ready.timeoutMs` (or that user's own
   `ready.timeoutMs`) plus 250000, at most 600000 (the loader stops a
@@ -723,6 +733,10 @@ On the result:
 | `NOT RUN`: no project config | Run from inside the checkout; else the user runs `/flawless:setup` |
 | `NOT RUN`: the project config is not valid (a non-local `app.baseURL`, a removed key, or another problem) | `<cfg> check` lists each problem; the user fixes it with `/flawless:setup` (a repo config is the team's) |
 | `NOT RUN`: sign-in failed | The app is down or the user id is wrong: `<cfg> health`, then `<cfg> smoke <user>` (with the Bash timeout section 3 gives) |
+| `NOT RUN`: the app or this account is down (`... and the ready page ... answered 503 too`) | A page answered an error and the app's ready page failed too: tell the user, who starts the app again (`<cfg> smoke <user>` shows which part is down); record again once it answers. Do not edit the script |
+| `NOT RUN`: a check passed on a page the app failed on (`<path> answered 500 (the app failed), so nothing was judged`, or the browser's own error page) | The app is up but that page failed: tell the user, with the `DETAIL` line. Only when the Expected or the Actual is that error page, list its status in the script's `allowStatus` |
+| `NOT RUN`: a page answered 401 in a signed-in clip (`a signed-in clip never judges a page that asks it to sign in`) | The sign-in did not hold: `<cfg> smoke <user>` shows why; record again once it holds. Only when the claim is that sign-in page, list 401 in the script's `allowStatus` |
+| `NOT RUN`: the start page is the config's ready page and was not ready | The ready signal never showed in the config's `timeoutMs`, or the loading text stayed: the app did not finish loading; `<cfg> smoke <user>` shows why. Set `ready: false` only when the defect is that page never getting ready |
 | `NOT RUN`: no Playwright that can record clips | The repo's Playwright is too old; the user sets `browser.playwright` or lets `/flawless:setup` install one into `~/qa/.runtime` |
 | `NOT RUN`: Chromium is not installed | The user runs the install command the line prints |
 | `NOT RUN`: ffmpeg not found | The user installs ffmpeg (macOS: `brew install ffmpeg`) |
