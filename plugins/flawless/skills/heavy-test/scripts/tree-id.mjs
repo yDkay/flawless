@@ -20,7 +20,8 @@
 // file such as app/logs/page.tsx still counts): a deny-list, so a new route of any framework counts
 // (a .md page, a .yaml route file, a template, a .sql migration). Paths named after the repo root are added to it and never
 // shrink it. Its output is `HEAD <sha>`, then `<hash> <path>` per path, sorted (a path that holds a
-// newline or starts with a double quote is written as a JSON string, so each line holds one path): the hash git would give
+// newline or a carriage return, or starts with a double quote, is written as a JSON string, so each line
+// holds one path, and compare names it the same way): the hash git would give
 // the file as it is now (`git hash-object --no-filters`, which writes nothing; for a link, the hash of the
 // path it holds, as git stores a link), `folder` for a folder, or `deleted`.
 //
@@ -99,9 +100,9 @@ function hashes(top, paths) {
     else if (kind === 'link') map.set(p, git(top, ['hash-object', '--stdin'], readlinkSync(abs)).trim());
     else map.set(p, kind || 'deleted');
   }
-  // --stdin-paths reads one path per line, and a line that starts with a double quote as a C-quoted one: such
-  // a name, or one with a newline, is hashed on its own.
-  const alone = (p) => p.includes('\n') || p.startsWith('"');
+  // --stdin-paths reads one path per line, drops a carriage return at its end, and reads a line that starts
+  // with a double quote as a C-quoted one: such a name, or one with a newline, is hashed on its own.
+  const alone = (p) => /[\n\r]/.test(p) || p.startsWith('"');
   const listed = files.filter((p) => !alone(p));
   const got = listed.length ? git(top, ['hash-object', '--no-filters', '--stdin-paths'], listed.join('\n') + '\n').trim().split('\n') : [];
   listed.forEach((p, i) => map.set(p, got[i]));
@@ -133,9 +134,9 @@ function snapshotPaths(top) {
     .map(({ path: p }) => p);
 }
 
-// One identity line per path: a name with a newline, or one that starts with a quote, is written as a JSON
-// string, so every line still holds one path.
-const encodePath = (p) => (p.includes('\n') || p.startsWith('"') ? JSON.stringify(p) : p);
+// One identity line per path: a name with a newline or a carriage return, or one that starts with a quote, is
+// written as a JSON string, so every line still holds one path. compare names such a path the same way.
+const encodePath = (p) => (/[\n\r]/.test(p) || p.startsWith('"') ? JSON.stringify(p) : p);
 // An identity written before that rule holds such a name as it is: what does not parse as a JSON string is read
 // as it is.
 const decodePath = (t) => {
@@ -164,11 +165,11 @@ export function compare(repo, identityText) {
   const added = snapshotPaths(top).filter((p) => !recorded.has(p));
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
-  for (const [p, h] of recorded) if (current.get(p) !== h) found.push([p, `changed: ${p}`]);
+  for (const [p, h] of recorded) if (current.get(p) !== h) found.push([p, `changed: ${encodePath(p)}`]);
   for (const p of added) {
     const gone = current.get(p) === 'deleted';
     const kind = status.get(p) === '??' ? 'new since' : gone ? 'deleted since' : 'edited since';
-    found.push([p, `${kind}: ${p}`]);
+    found.push([p, `${kind}: ${encodePath(p)}`]);
   }
   found.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return [...diffs, ...found.map(([, l]) => l)];
@@ -306,8 +307,14 @@ function selfTest() {
     const id7 = record(dir);
     expect('a name with a newline is recorded', compare(dir, id7), []);
     w('src/new\nline.js', 'export const n = 2;\n');
-    expect('and an edit to it counts', compare(dir, id7), ['changed: src/new\nline.js']);
+    expect('and an edit to it counts, named on one line', compare(dir, id7), ['changed: "src/new\\nline.js"']);
     unlinkSync(path.join(dir, 'src/new\nline.js'));
+    w('src/cr.js\r', 'export const r = 1;\n');
+    const idCr = record(dir);
+    expect('a name that ends in a carriage return is recorded', compare(dir, idCr), []);
+    w('src/cr.js\r', 'export const r = 2;\n');
+    expect('   and an edit to it counts', compare(dir, idCr), ['changed: "src/cr.js\\r"']);
+    unlinkSync(path.join(dir, 'src/cr.js\r'));
     // A name that starts with a quote is written as a JSON string too; one an older identity holds as it is
     // is still read as it is.
     w('"quoted".js', 'export const q = 1;\n');
