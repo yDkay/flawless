@@ -98,6 +98,9 @@ self_test() {
   other="$QA_HOME/shop/tickets/T-1/runs/run-other"; fill "$other"
   want "a name in another letter case keeps its zip, on any disk" 0 "deleted: $other/traces/item-2.zip" "$other" ITEM-1
   [ -f "$other/traces/item-1.zip" ] && st=0 || st=1; check "  and the zip is there" "$st"
+  : > "$other/traces/item-2.zip"
+  want "a name typed with .ZIP keeps its zip" 0 "deleted: $other/traces/item-2.zip" "$other" item-1.ZIP
+  [ -f "$other/traces/item-1.zip" ] && st=0 || st=1; check "  and that zip is there" "$st"
   nfc=$(printf 'item-jos\303\251'); nfd=$(printf 'item-jose\314\201')
   : > "$other/traces/$nfd.zip"; : > "$other/traces/item-2.zip"
   if [ -f "$other/traces/$nfc.zip" ]; then  # a disk that reads both forms of an accent as one name (a Mac's)
@@ -157,7 +160,8 @@ else
   # that tells ITEM-1 from item-1, such a name is far likelier a slip than a trace that never was.
   lower() { printf '%s\n' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
   for name in "$@"; do
-    name=${name##*/}; name=${name%.zip}
+    name=${name##*/}
+    case "$name" in *.[zZ][iI][pP]) name=${name%.*} ;; esac
     found=0
     for f in "$zips"/*.zip; do
       [ -f "$f" ] && [ "$f" -ef "$zips/$name.zip" ] || continue
