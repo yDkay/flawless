@@ -736,22 +736,23 @@ function browserCap(b) {
 // ---------- running things ----------
 
 // out and stdout keep the last 20,000 characters, for messages; stdoutCut says stdout lost its start.
-// keep: a test on each whole trimmed line of both streams; the lines it passes come back in full as kept,
-// never capped, so a result line (migrate's APPLIED, FAILED) cannot scroll out of the tail.
+// onLine: called with each whole trimmed line of both streams, never capped, so a result line (migrate's
+// APPLIED, FAILED) cannot scroll out of the tail.
 // onChild: called with the child process, whose own process group a caller may need to stop.
-function runShell(command, { cwd, timeoutMs, env, keep = null, onChild = null }) {
+// The time limit kills the command's process group. A process that left the group can still hold the output: 3 s
+// later the call ends without it (open: true), so the limit holds whatever the command started.
+function runShell(command, { cwd, timeoutMs, env, onLine = null, onChild = null }) {
   return new Promise((done) => {
     let out = '';
     let stdout = '';
     let stdoutCut = false;
     let timedOut = false;
-    const kept = [];
     const partial = { stdout: '', stderr: '' };
     const scan = (which, d) => {
-      if (!keep) return;
+      if (!onLine) return;
       const parts = (partial[which] + d).split('\n');
       partial[which] = parts.pop().slice(0, 4096);
-      for (const l of parts) if (keep(l.trim())) kept.push(l.trim());
+      for (const l of parts) onLine(l.trim());
     };
     const child = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     if (onChild) onChild(child);
@@ -760,10 +761,23 @@ function runShell(command, { cwd, timeoutMs, env, keep = null, onChild = null })
     const add = (d) => { out += d; if (out.length > 20000) out = out.slice(-20000); };
     child.stdout.on('data', (d) => { add(d); scan('stdout', d); stdout += d; if (stdout.length > 20000) { stdout = stdout.slice(-20000); stdoutCut = true; } });
     child.stderr.on('data', (d) => { add(d); scan('stderr', d); });
-    const flush = () => { if (keep) for (const w of ['stdout', 'stderr']) if (keep(partial[w].trim())) kept.push(partial[w].trim()); };
-    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); done({ code: 127, out: firstLine(e), stdout: '', stdoutCut, kept, timedOut }); });
-    child.on('close', (code) => { clearTimeout(timer); flush(); done({ code: timedOut ? 124 : code, out, stdout, stdoutCut, kept, timedOut }); });
+    let settled = false;
+    let grace = null;
+    const finish = (code, open = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      if (onLine) for (const l of Object.values(partial)) onLine(l.trim());
+      done({ code: timedOut ? 124 : code, out, stdout, stdoutCut, timedOut, open });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+      grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); child.unref(); finish(124, true); }, 3000);
+    }, timeoutMs);
+    child.on('error', (e) => { out = firstLine(e); stdout = ''; finish(127); });
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -1042,7 +1056,9 @@ async function cmdHealth(cfg, root) {
 // to the ones it names: a check in neither list (files the command builds, fresh or stale while the app
 // is down) decides nothing, and only has to pass at the end. The command gets its own process group and
 // outlives this call; the caller names it, and how to stop it, in its report. A start command that exits 0
-// (one that starts the pieces in the background) is waited on like any other.
+// (one that starts the pieces in the background) is waited on like any other. A process that leaves the
+// command's group (a container, a daemon, setsid) is out of sight: once nothing of the group runs, the UP line
+// says that no stop command is known, and a start that ran out of time records nothing.
 //
 // A partly up app is still never started over, and nothing is stopped. But when the first entry of
 // app.repairs whose checks (as a set) are exactly the failing checks exists, start applies that one repair
@@ -1064,8 +1080,9 @@ async function cmdHealth(cfg, root) {
 // down. A repair holds the lock the same way, through its command and its wait (repairPartly).
 //
 // A launched app that has not passed its checks yet is also recorded in <home>/.start.left (its group, the
-// leader's start time, when, the deadline and the command), until the start sees it up or exit. A start that
-// ran out of time leaves it, and so does one stopped by a signal. The next start that holds the lock reads
+// leader's start time, when, the deadline and the command), until the start sees it up or sees all of it end. A
+// start that ran out of time leaves it, and so do one stopped by a signal and one whose command exited non-zero
+// with a part of the app still in its group (EXITED, with that group's stop command). The next start that holds the lock reads
 // it first: while that group still runs (recordedGroup) it never launches a second copy. Every check down:
 // NOT STARTED with that group's stop command (exit 4). Every check up: UP already, with that stop command,
 // once (the record is claimed), since no run has named it yet.
@@ -1154,7 +1171,11 @@ async function startHeld(cfg, root, logFile, source, held) {
   const mine = starts ? before.filter((r) => starts.includes(r.name)) : before;
   const needs = starts && Array.isArray(rs.needs) ? rs.needs : null;
   const others = !starts ? [] : before.filter((r) => (needs ? needs.includes(r.name) : !starts.includes(r.name)));
-  if (mine.some((r) => r.ok)) return repairPartly(cfg, root, before, source, held);
+  if (mine.some((r) => r.ok)) {
+    const code = await repairPartly(cfg, root, before, source, held);
+    if (code !== 0 && left) console.log(`note: a start launched ${launched(left)}, which still runs; stop it with: kill -TERM -${left.pgid}`);
+    return code;
+  }
   if (others.some((r) => !r.ok)) { console.log(`NOT STARTED: ${down(others)} down, which the restart command needs and does not start (app.restart.${needs ? 'needs' : 'starts'}); nothing started`); return 4; }
   if (left) { console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(before)} down); stop it with: kill -TERM -${left.pgid}; nothing started`); return 4; }
   const command = (isPlainObject(rs) && rs.command) || cfg.app.start;
@@ -1166,12 +1187,13 @@ async function startHeld(cfg, root, logFile, source, held) {
   closeSync(fd);
   // Its own process group (detached), recorded before STARTED: a signal from here on leaves a lock that still
   // holds while the group runs (lockState), and a record the next start reads (readLeft).
+  let record = null;
   if (child.pid) {
     const at = new Date().toISOString();
     const until = Date.now() + timeoutMs + 60000;
     Object.assign(held.owner, { what: 'start', child: child.pid, until, at, command, lstart: null });
     writeLockOwner(held.lock, held.owner);
-    const record = { pgid: child.pid, host: os.hostname(), lstart: null, at, until, command };
+    record = { pgid: child.pid, host: os.hostname(), lstart: null, at, until, command };
     writeLeft(held.home, record);
     // ps takes a moment: both stand without the leader's start time (so only up to the deadline) until it is
     // known.
@@ -1188,14 +1210,25 @@ async function startHeld(cfg, root, logFile, source, held) {
   child.unref();
   console.log(`STARTED pid ${child.pid}: ${command} (log ${log})`);
   const lastLine = () => { try { return oneLine(readFileSync(log, 'utf8').trim().split('\n').pop()) || '(empty log)'; } catch { return '(no log)'; } };
+  // The command's own end is not its app's: what it left in its group is still the app this start launched. Its
+  // first process gone, the record names those processes, so a later start knows them past the deadline too.
+  const leftRunning = () => {
+    if (!stillRuns(child)) return false;
+    if (exited !== null && record) writeLeft(held.home, { ...record, members: (psGroup(child.pid) || {}).members || [] });
+    return true;
+  };
+  const stopLine = () => (leftRunning() ? `stop it with: kill -TERM -${child.pid}` : 'no stop command is known: what the command started left its process group (a container, a daemon)');
   const since = Date.now();
   for (;;) {
     await new Promise((r) => setTimeout(r, 5000));
     const secs = Math.round((Date.now() - since) / 1000);
-    if (exited !== null && exited !== 0) { dropLeft(held.home, child.pid); console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
+    const failed = exited !== null && exited !== 0;
+    const left = exited === null || leftRunning();
+    if (failed && !left) { dropLeft(held.home, child.pid); console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
     const now = await healthResults(cfg, root);
-    if (now.every((r) => r.ok)) { dropLeft(held.home, child.pid); console.log(`UP after ${secs} s; stop it with: kill -TERM -${child.pid}`); return 0; }
-    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down), left running; stop it with: kill -TERM -${child.pid}`); return 2; }
+    if (now.every((r) => r.ok)) { const stop = stopLine(); dropLeft(held.home, child.pid); console.log(`UP after ${secs} s; ${stop}`); return 0; }
+    if (failed) { console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}; what it started still runs in process group ${child.pid} without passing its health checks (${down(now)} down); stop it with: kill -TERM -${child.pid}`); return 2; }
+    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down)${left ? ', left running' : ''}; ${stopLine()}`); return 2; }
   }
 }
 
@@ -1417,6 +1450,16 @@ function pidAlive(pid, group = false) {
   try { process.kill(group ? -pid : pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; }
 }
 
+// Whether a command this process started, its first process or any it left in its process group, still runs. A
+// group of zombies does not (an init that reaps none keeps them). Once the first process has ended its id names
+// no group leader while the group lives, so a group with a leader then is a stranger's that took the id.
+function stillRuns(child) {
+  if (!child.pid || !pidAlive(child.pid, true)) return false;
+  const g = psGroup(child.pid);
+  if (!g) return true;
+  return g.alive && !((child.exitCode !== null || child.signalCode !== null) && g.leader !== null);
+}
+
 function lockOwner(lock) {
   try { return JSON.parse(readFileSync(path.join(lock, 'owner'), 'utf8')); } catch { return null; }
 }
@@ -1491,27 +1534,30 @@ function psGroup(pgid) {
 }
 
 // ps -A -o pgid=,pid=,stat=,lstart= output, for one group: alive when one of its processes is not a zombie
-// (stat Z), and leader, its leader's start time in ms (null when the leader is gone). null when no line of
-// the output parses at all.
+// (stat Z), leader, its leader's start time in ms (null when the leader is gone), and members, the pid and
+// start time of each process that is no zombie. null when no line of the output parses at all.
 function parsePs(out, pgid) {
   let parsed = false;
   let alive = false;
   let leader = null;
+  const members = [];
   for (const line of out.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*$/.exec(line);
     if (!m || !MONTHS.includes(m[4])) continue;
     parsed = true;
     if (Number(m[1]) !== pgid) continue;
-    if (!m[3].startsWith('Z')) alive = true;
-    if (Number(m[2]) === pgid) leader = Date.UTC(Number(m[9]), MONTHS.indexOf(m[4]), Number(m[5]), Number(m[6]), Number(m[7]), Number(m[8]));
+    const start = Date.UTC(Number(m[9]), MONTHS.indexOf(m[4]), Number(m[5]), Number(m[6]), Number(m[7]), Number(m[8]));
+    if (!m[3].startsWith('Z')) { alive = true; members.push({ pid: Number(m[2]), start }); }
+    if (Number(m[2]) === pgid) leader = start;
   }
-  return parsed ? { alive, leader } : null;
+  return parsed ? { alive, leader, members } : null;
 }
 
 // Whether the process group a record or a lock owner names still runs and is the one recorded: { pgid,
 // lstart, at, until }. With the leader's start time recorded and the leader there, they must agree (within
-// 2 s: Linux derives it from the boot time); with no start time to compare (the leader is gone, or ps could
-// not say), the group id alone is trusted only to the deadline. Never one from before this boot. probe gives
+// 2 s: Linux derives it from the boot time). With the leader gone, one process the record names as left in the
+// group (members) that still runs there says the same, since a group's id is not given out again while it has a
+// process. With nothing to compare, the group id alone is trusted only to the deadline. Never one from before this boot. probe gives
 // the readings (the self-test passes its own).
 function recordedGroup(rec, probe = {}) {
   const { group = psGroup, alive = (pg) => pidAlive(pg, true), uptime = os.uptime, now = Date.now } = probe;
@@ -1521,6 +1567,7 @@ function recordedGroup(rec, probe = {}) {
   const g = group(rec.pgid);
   if (!(g ? g.alive : alive(rec.pgid))) return false;
   if (g && g.leader !== null && Number.isFinite(rec.lstart)) return Math.abs(g.leader - rec.lstart) <= 2000;
+  if (g && Array.isArray(rec.members) && (g.members || []).some((x) => rec.members.some((m) => m.pid === x.pid && Math.abs(m.start - x.start) <= 2000))) return true;
   return Number.isFinite(rec.until) && now() <= rec.until;
 }
 
@@ -1683,14 +1730,14 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
     if (!p.names) { console.log(p.line); return p.code; }
     if (!p.names.length) { console.log('none pending'); return 0; }
     names = p.names;
-    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env, onChild: track, keep: (s) => {
-      if (s.startsWith('APPLIED ')) { sofar.applied.add(s.slice(8).trim()); return true; }
-      if (s.startsWith('FAILED ')) { const f = s.slice(7); const n = names.find((x) => f === x || f.startsWith(`${x}:`)); if (n) sofar.failed.add(n); return true; }
-      return false;
+    const kept = [];
+    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env, onChild: track, onLine: (s) => {
+      if (s.startsWith('APPLIED ')) { sofar.applied.add(s.slice(8).trim()); kept.push(s); }
+      if (s.startsWith('FAILED ')) { const f = s.slice(7); const n = names.find((x) => f === x || f.startsWith(`${x}:`)); if (n) sofar.failed.add(n); kept.push(s); }
     } });
     await settle();
-    const applied = new Set(r.kept.filter((s) => s.startsWith('APPLIED ')).map((s) => s.slice(8).trim()));
-    const failed = r.kept.filter((s) => s.startsWith('FAILED '));
+    const applied = new Set(kept.filter((s) => s.startsWith('APPLIED ')).map((s) => s.slice(8).trim()));
+    const failed = kept.filter((s) => s.startsWith('FAILED '));
     const when = new Date().toISOString();
     const at = head();
     const log = names.map((n) => {
@@ -2523,6 +2570,10 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     bgslow: { command: `echo run >> ${sh(startRuns)}; (sleep 8; touch ${sh(upA)} ${sh(upB)}; exec sleep 60) >/dev/null 2>&1 & exit 0`, timeoutMs: 2000 },
     race: { command: `echo run >> ${sh(startRuns)}; if mkdir ${sh(startPort)} 2>/dev/null; then sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60; else echo 'EADDRINUSE'; exit 1; fi`, timeoutMs: 20000 },
     some: { command: `sleep 1; touch ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'] },
+    // Exits with an error and leaves a part of the app in its group; hands the app to a process of its own session.
+    leaves: { command: `echo run >> ${sh(startRuns)}; sleep 60 >/dev/null 2>&1 & sleep 1; echo boom; exit 7`, timeoutMs: 20000 },
+    leavesup: { command: `(sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60) >/dev/null 2>&1 & exit 7`, timeoutMs: 20000 },
+    hands: { command: `${sh(process.execPath)} -e ${sh(`const c = require("child_process").spawn("sleep", ["8"], { detached: true, stdio: "ignore" }); c.unref(); for (const f of ${JSON.stringify([upA, upB])}) require("fs").writeFileSync(f, "")`)}`, timeoutMs: 20000 },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
     badneeds: { starts: ['b'], needs: ['b'] },
@@ -2673,6 +2724,11 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       unit('a record from before the last boot never counts', recordedGroup(rec, probe({ uptime: () => 0.5 })) === false, 'counted');
       unit('a leader start time 1.5 s off still matches', recordedGroup(rec, probe({ group: () => ({ alive: true, leader: at + 1500 }) })) === true, 'not counted');
       unit('a leader start time 2.5 s off is another process', recordedGroup(rec, probe({ group: () => ({ alive: true, leader: at + 2500 }) })) === false, 'counted');
+      const left = { ...rec, until: at + 500, members: [{ pid: 501, start: at + 1000 }] };
+      const orphans = (...members) => probe({ group: () => ({ alive: true, leader: null, members }) });
+      unit('with the leader gone and the deadline past, a process the record names as left counts', recordedGroup(left, orphans({ pid: 501, start: at + 2000 })) === true, 'not counted');
+      unit('   and another process, or that pid started at another time, does not', recordedGroup(left, orphans({ pid: 502, start: at + 1000 }, { pid: 501, start: at + 9000 })) === false, 'counted');
+      unit('ps lists the live processes of a group, each with its start time', JSON.stringify(mixed.members) === JSON.stringify([{ pid: 502, start: at }]), JSON.stringify(mixed.members));
       unit('a zombie-only group does not count', recordedGroup(rec, probe({ group: () => ({ alive: false, leader: at }) })) === false, 'counted');
       unit('with the leader gone, the group counts up to the deadline', recordedGroup(rec, probe({ group: () => ({ alive: true, leader: null }) })) === true && recordedGroup(rec, probe({ group: () => ({ alive: true, leader: null }), now: () => at + 61000 })) === false, 'wrong');
       unit('with no ps reading, kill and the deadline decide', recordedGroup(rec, probe({ group: () => null })) === true && recordedGroup(rec, probe({ group: () => null, alive: () => false })) === false, 'wrong');
@@ -2781,6 +2837,34 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const b = await spawnStart({ QA_SELFTEST_START: 'bgslow' }).done;
       check('a group whose leader exited still counts as the app a start launched', a.code === 2 && b.code === 4 && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${a.o} | ${b.o}`);
       stopGroup(`kill -TERM -${pid}`);
+    }
+    {
+      // A start command that exits with an error while a part of what it started runs on: that part is named with its
+      // stop command, and no second copy is launched beside it, its record's deadline past or not.
+      fresh();
+      const a = await spawnStart({ QA_SELFTEST_START: 'leaves' }).done;
+      const pid = startedPid(a.o);
+      check('a start whose command exits with an error names what it left running', a.code === 2 && /\nEXITED 7 after \d+ s: boom; what it started still runs in process group \d+ without passing its health checks \(a, b down\); stop it with: kill -TERM -\d+$/.test(a.o) && a.o.endsWith(`kill -TERM -${pid}`), `exit ${a.code}; ${a.o}`);
+      if (existsSync(leftFile)) writeFileSync(leftFile, JSON.stringify({ ...JSON.parse(readFileSync(leftFile, 'utf8')), until: Date.now() - 1000 }));
+      const b = await spawnStart({ QA_SELFTEST_START: 'leaves' }).done;
+      check('the next start launches no second copy beside it, past the deadline too', b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exit ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
+      writeFileSync(upA, '');
+      const c = await spawnStart({ QA_SELFTEST_START: 'leaves' }).done;
+      check('a start that finds the app partly up names it too', c.code === 4 && c.o.startsWith('PARTLY UP: b down') && c.o.endsWith(`kill -TERM -${pid}`) && startRunCount() === 1, `exit ${c.code}; ${c.o}`);
+      rmSync(upA, { force: true });
+      stopGroup(`kill -TERM -${pid}`);
+      await until(() => !pidAlive(Number(pid), true));
+      const d = await spawnStart({ QA_SELFTEST_START: 'dies' }).done;
+      check('once it is stopped, a start launches again', d.code === 2 && /STARTED pid/.test(d.o) && /EXITED 7 after \d+ s: broke$/.test(d.o) && !existsSync(leftFile), `exit ${d.code}; ${d.o}`);
+    }
+    {
+      fresh();
+      const a = await spawnStart({ QA_SELFTEST_START: 'leavesup' }).done;
+      check('a start whose command exits with an error but whose app comes up says UP, with its stop command', a.code === 0 && /UP after \d+ s; stop it with: kill -TERM -\d+$/.test(a.o), `exit ${a.code}; ${a.o}`);
+      stopGroup(a.o);
+      fresh();
+      const b = await spawnStart({ QA_SELFTEST_START: 'hands' }).done;
+      check('an app handed to a process outside the group comes up with no stop command, never a dead group\'s', b.code === 0 && /UP after \d+ s; no stop command is known: /.test(b.o) && !b.o.includes('kill -TERM'), `exit ${b.code}; ${b.o}`);
     }
     {
       // Stopped, and then its app exits without coming up: the next start sees that start end, and starts nothing.
