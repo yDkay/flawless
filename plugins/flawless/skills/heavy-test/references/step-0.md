@@ -50,12 +50,12 @@ for the config's tracker and code host kinds.
 2. **The base sha.** The base ref from item 1 (`base-ref.sh` fetched
    the base once), then `base-sha.mjs` on it (hosts.md, The base sha),
    with the flags and its exit as hosts.md reads them.
-   With the base uncertain (exit 3), the `BASE:` field says
-   `(base uncertain)` after its sha (with any other note of the field
-   inside the same parentheses, after a `; `), the migrations item below
-   does not run, and the start message carries its line. A fetch that fails is not a stop, and
-   neither is a local base: one line, the refs as they stand, migrations
-   only when `base-sha.mjs` exits 0, and, on `base-ref.sh`'s exit 3 or 4
+   With the base uncertain (exit 3, as a failed fetch may leave it), the
+   migrations item below does not run, the start message carries its
+   line, and the `BASE:` field says `(base uncertain)` after its sha
+   (with any other note of the field inside the same parentheses, after
+   a `; `). A fetch that fails is not a stop, and
+   neither is a local base: one line, the refs as they stand, and, on `base-ref.sh`'s exit 3 or 4
    or a local base, the step 1 dispatch's `BASE:` line reads
    `BASE: <base> at merge base <base sha> (fetch failed, base may be stale)`
    or, for a local base,
