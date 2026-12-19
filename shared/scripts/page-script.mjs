@@ -586,7 +586,7 @@ async function selfTest() {
       const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
       await new Promise((done) => setTimeout(done, 1500));
       waiting.kill('SIGTERM');
-      const how = await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 5000))]);
+      const how = await Promise.race([ended, new Promise((done) => { setTimeout(() => done('still running'), 5000).unref(); })]);
       waiting.kill('SIGKILL');
       expect('SIGTERM ends an add that waits for the lock', how, 'SIGTERM');
     }

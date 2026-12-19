@@ -720,7 +720,7 @@ async function selftestKit() {
     const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
     await new Promise((done) => setTimeout(done, 1500));
     waiting.kill('SIGTERM');
-    const how = await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 5000))]);
+    const how = await Promise.race([ended, new Promise((done) => { setTimeout(() => done('still running'), 5000).unref(); })]);
     waiting.kill('SIGKILL');
     check('SIGTERM ends a refresh that waits for the lock', how === 'SIGTERM', how);
     t = fresh(); unrecorded(t);
