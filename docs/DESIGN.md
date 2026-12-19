@@ -481,9 +481,12 @@ changing one.
   never stops setup (`kept-helpers.mjs warmup`, setup's step 7b). The
   map holds routes, and only the labels two different test users see
   alike and the repo's own source holds, since one user's screen can
-  show their own name and seed data is shared; it is never written into
-  the repository. A run goes to a mapped screen by its
-  route instead of exploring to find it; a screen the branch changes is
+  show their own name and seed data is shared. A route is held to the
+  same: the repo gives it, or two different users' navs link to it and
+  the repo's own source holds its path, since a customer both users see
+  in the side bar is shared, not the app's. The map never lands in a
+  repository, the project's or the one a linked `notes.md` leads to. A
+  run goes to a mapped screen by its route instead of exploring to find it; a screen the branch changes is
   read from the branch's code, which wins over the map.
 - **Clip and replay scripts paste the helpers they call, never import
   them.** Bug clips, pass clips and bugfix prompt replays call the kept
