@@ -508,10 +508,10 @@ function breakLock(lock) {
 }
 
 // Waits up to waitMs for a run that holds the lock and names itself, and 15 s for anything else in its place.
-// keep's 180 s is what its 600 s Bash call leaves over its own work at its caps: the sign-in (150 s), the ready
-// page (60 s), 10 checks of 20 s, and 10 s for the rest. Giving up throws a Usage whose why is the reason alone,
+// keep's 120 s is what its 600 s Bash call leaves over its own work at its caps: the sign-in (150 s), the ready
+// page (120 s by default), 10 checks of 20 s, and 10 s for the rest. Giving up throws a Usage whose why is the reason alone,
 // for the warm-up, where running keep again is no advice.
-function withLock(dir, fn, waitMs = 180000, oddMs = 15000) {
+function withLock(dir, fn, waitMs = 120000, oddMs = 15000) {
   const lock = path.join(dir, '.lock');
   const ownerFile = path.join(lock, 'owner');
   const token = `${process.pid}-${Date.now()}-${Math.random()}`;
@@ -1612,7 +1612,7 @@ export function warmup(opts = {}) {
           kept.push(k.name);
           out.push(`ok ${k.name}: ${r.said}`);
         } catch (e) {
-          if (e.code !== 'EEXIST') throw e;
+          if (e.code !== 'EEXIST') { fs.rmSync(path.join(library, `${k.name}.js`), { force: true }); throw e; } // no empty or cut file stays
           out.push(`left as it is ${k.name}: another run added one of that name`);
         }
       }
