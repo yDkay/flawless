@@ -41,6 +41,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
 import { guardRequest, homeInRepository, isLocalHost, keepLocal, QA_HOME, SANDBOX, SIGN_IN_ADDRESS } from './qa-config.mjs';
 
@@ -63,7 +64,9 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    catches it; an expect() left running that fails, or a runner call not awaited, is a SCRIPT ERROR; a check on
 //    a page that answered an error status is NOT RUN when the app's ready page fails too, or when it passed
 //    on a page the app failed on (5xx, the browser's error page); the ready page never getting ready is NOT RUN.
-const VERDICT_LOGIC = 3;
+// 4: a soft toPass is judged as a plain one and .not.toPass() is refused; an expect.poll() that never got a value
+//    and a .resolves whose promise rejected are a SCRIPT ERROR.
+const VERDICT_LOGIC = 4;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -139,25 +142,50 @@ process.on('uncaughtException', onLate);
 // tally.scope is the count in force when an assertion starts; check() gives each callback its own, so an
 // assertion left running by an earlier step never counts for it.
 function countingExpect(base, tally) {
-  const settle = (r) => {
+  // src: where a value that comes later comes from, an expect.poll()'s calls or a .resolves promise. When that gave no value (no call of
+  // the poll returned, the promise rejected), nothing was compared: the error is marked as no verdict (LAST_TRY), and
+  // an expect that held all the same (.resolves.not) throws what the promise or the call threw.
+  const settle = (r, src) => {
     const s = tally.scope;
     s.started += 1;
-    if (r && typeof r.then === 'function') return r.then((x) => { s.done += 1; return x; }, (e) => { s.done += 1; s.failed = (s.failed || 0) + 1; throw tagExpect(e); });
+    if (r && typeof r.then === 'function') return r.then((x) => {
+      s.done += 1;
+      if (src && !src.got) { s.failed = (s.failed || 0) + 1; throw tagExpect(src.broke?.error); }
+      return x;
+    }, (e) => {
+      s.done += 1;
+      s.failed = (s.failed || 0) + 1;
+      if (src && !src.got && e !== src.broke?.error) lastTryIs(e, src.broke);
+      throw tagExpect(e);
+    });
     s.done += 1;
     return r;
   };
-  const matchers = (m) => new Proxy(m, {
+  const matchers = (m, subject, src) => new Proxy(m, {
     get(t, p) {
       const v = Reflect.get(t, p, t);
-      if (p === 'not' || p === 'resolves' || p === 'rejects') return v && typeof v === 'object' ? matchers(v) : v;
+      if (p === 'resolves' && types.isPromise(subject) && !src) {
+        const from = { got: false, broke: null };
+        subject.then(() => { from.got = true; }, (error) => { from.broke = { error }; });
+        return matchers(v, subject, from);
+      }
+      if (p === 'not' || p === 'resolves' || p === 'rejects') return v && typeof v === 'object' ? matchers(v, subject, src) : v;
+      // expect(fn).toPass() and expect.soft(fn).toPass() never get here (retried, below). Any other form, such as
+      // .not.toPass(), holds as soon as its callback throws, whatever it threw.
+      if (p === 'toPass') return () => {
+        const s = tally.scope;
+        s.refused = 'use expect(fn).toPass() only: .not.toPass() holds as soon as its callback throws, on a typo or a click that timed out too. Put the negative inside the callback (await expect(x).not.toHaveText(...))';
+        throw new ScriptError(s.refused);
+      };
       if (typeof v !== 'function' || typeof p !== 'string' || !p.startsWith('to')) return v;
       return (...a) => {
         let r;
         try { r = v.apply(t, a); } catch (e) { const s = tally.scope; s.started += 1; s.done += 1; s.failed = (s.failed || 0) + 1; throw tagExpect(e); }
-        return settle(r);
+        return settle(r, src);
       };
     },
   });
+  const lastTryIs = (e, value) => { if (e && typeof e === 'object') { try { Object.defineProperty(e, LAST_TRY, { value, configurable: true }); } catch { /* a frozen error */ } } };
   // What a check asserted on is noted too (tally.scope.subjects, when the scope keeps one), so the clip
   // can point at the place the check looked.
   const note = (a) => { if (tally.scope.subjects) tally.scope.subjects.push(a[0]); };
@@ -184,6 +212,7 @@ function countingExpect(base, tally) {
       } finally {
         // A try still running after its toPass timed out must not reset the scope of what runs by then.
         if (tally.scope === t.scope) tally.scope = saved;
+        if (t.scope.refused) saved.refused = t.scope.refused;
       }
     };
     s.started += 1;
@@ -197,23 +226,30 @@ function countingExpect(base, tally) {
     }, (e) => {
       s.done += 1;
       s.failed = (s.failed || 0) + 1;
-      const t = last;
-      if (e && typeof e === 'object') {
-        try { Object.defineProperty(e, LAST_TRY, { value: t ? { error: t.error } : null, configurable: true }); } catch { /* a frozen error */ }
-      }
+      lastTryIs(e, last ? { error: last.error } : null);
       throw tagExpect(e);
     });
   };
-  const wrapped = (...a) => {
+  // expect() and expect.soft(), which is the same outside Playwright's test runner.
+  const retried = (make) => (...a) => {
     note(a);
-    const m = matchers(base(...a));
+    const m = matchers(make(...a), a[0]);
     if (typeof a[0] !== 'function') return m;
     return new Proxy(m, { get(t, p) { return p === 'toPass' ? toPass(a) : Reflect.get(t, p, t); } });
   };
+  // expect.poll(): whether a call of its callback returned a value, else what the last one threw.
+  const polled = (make) => (...a) => {
+    if (typeof a[0] !== 'function') return matchers(make(...a));
+    const src = { got: false, broke: null };
+    const call = async (...x) => { try { const v = await a[0](...x); src.got = true; return v; } catch (error) { src.broke = { error }; throw error; } };
+    return matchers(make(call, ...a.slice(1)), undefined, src);
+  };
+  const wrapped = retried(base);
   return new Proxy(wrapped, {
     get(_, p) {
       const v = Reflect.get(base, p, base);
-      if ((p === 'soft' || p === 'poll') && typeof v === 'function') return (...a) => { if (p === 'soft') note(a); return matchers(v.apply(base, a)); };
+      if (p === 'soft' && typeof v === 'function') return retried(v);
+      if (p === 'poll' && typeof v === 'function') return polled(v);
       if (p === 'configure' && typeof v === 'function') return (...a) => countingExpect(v.apply(base, a), tally);
       return typeof v === 'function' ? v.bind(base) : v;
     },
@@ -1203,7 +1239,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       };
       const notVerdict = (e) => {
         const t = lastTryOf(e);
-        if (t === null) return new ScriptError(`check "${label}": no try of expect(...).toPass() finished before its timeout, so nothing was compared: give the expect() inside a shorter timeout than the toPass`);
+        if (t === null) return new ScriptError(`check "${label}": no try of expect(...).toPass() (or call of expect.poll()) finished before its timeout, so nothing was compared: give what runs inside a shorter timeout`);
         if (t !== undefined) return notVerdict(t.error);
         const why = locatorProblem(e);
         if (!why) return new ScriptError(`check "${label}" broke without an expect() failing: ${firstLine(e?.message ?? e) || 'an error with no message'}`);
@@ -1227,10 +1263,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       // The outcome, before any page rule: 'passed', 'failed' (a real comparison failed: a verdict) or
       // 'broken' (no verdict), with the error.
       const outcomeOf = async () => {
-        try { await asserted(); return { outcome: 'passed' }; } catch (e) {
-          if (e instanceof ScriptError || e instanceof NotRun || !isVerdict(e)) return { outcome: 'broken', e };
-          return { outcome: 'failed', e };
-        }
+        let r = { outcome: 'passed' };
+        try { await asserted(); } catch (e) { r = { outcome: e instanceof ScriptError || e instanceof NotRun || !isVerdict(e) ? 'broken' : 'failed', e }; }
+        // A refused form stays refused when the check catches the refusal.
+        return own.refused ? { outcome: 'broken', e: new ScriptError(`check "${label}": ${own.refused}`) } : r;
       };
       const counted = () => { judged += 1; verdictsSoFar = judged; };
       // The check is judged: the log gets the result, when it came, and where the check looked.
@@ -1720,6 +1756,20 @@ async function selftestGuards({ replay }) {
       ['topass-slow', 'bug', "await check('Slow', async () => { await expect(async () => { await expect(page.locator('#never')).toBeVisible({ timeout: 3000 }); }).toPass({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a toPass no try of which finished is a script error', 'no try of expect'],
       ['topass-mismatch-bug', 'bug', "await check('Heading reads', async () => { await expect(async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 200 }); }).toPass({ timeout: 1000 }); });", 'REPRODUCED', 'a real mismatch in a toPass\'s last try is still a reproduction', 'Received: "New task"'],
       ['topass-ok-bug', 'bug', `await check('Heading shows', async () => { await expect(async () => { await expect(${heading}).toBeVisible({ timeout: 200 }); }).toPass({ timeout: 1000 }); });`, 'NOT_REPRODUCED', 'a toPass whose try asserted and passed is NOT REPRODUCED'],
+      // Every retry form is judged by its last finished try; .not.toPass(), which any throw makes hold, is refused.
+      ['soft-topass-empty', 'pass', "await check('Nothing', async () => { await expect.soft(async () => {}).toPass({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a soft toPass whose passing try asserted nothing is a script error', 'proves nothing'],
+      ['soft-topass-strict', 'bug', "await check('Two headings', async () => { await expect.soft(async () => { expect(await page.getByRole('heading').textContent({ timeout: 200 })).toBe('New task'); }).toPass({ timeout: 800 }); });", 'SCRIPT_ERROR', 'a strict mode violation inside a soft toPass is a script error, never REPRODUCED', 'locator.textContent'],
+      ['soft-topass-ok', 'pass', `await check('Heading shows', async () => { await expect.soft(async () => { await expect(${heading}).toBeVisible({ timeout: 200 }); }).toPass({ timeout: 1000 }); });`, 'VERIFIED', 'a soft toPass whose try asserted and passed is VERIFIED'],
+      ['not-topass', 'pass', "await check('Never', async () => { await expect(async () => { throw new TypeError('fixture'); }).not.toPass({ timeout: 300 }); });", 'SCRIPT_ERROR', '.not.toPass() is refused, never VERIFIED on a callback that threw', '.not.toPass()'],
+      ['not-topass-caught', 'pass', `await check('Never', async () => { try { await expect(async () => {}).not.toPass({ timeout: 300 }); } catch {} await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a refused .not.toPass() stays refused when the check catches it', '.not.toPass()'],
+      ['poll-no-value', 'bug', "await check('Two', async () => { await expect.poll(async () => { await page.waitForTimeout(1500); return 2; }, { timeout: 300 }).toBe(2); });", 'SCRIPT_ERROR', 'an expect.poll no call of which returned in time is a script error, never REPRODUCED', 'nothing was compared'],
+      ['not-topass-nested', 'pass', "await check('Never', async () => { await expect(async () => { try { await expect(async () => {}).not.toPass({ timeout: 100 }); } catch {} expect(1).toBe(1); }).toPass({ timeout: 800 }); });", 'SCRIPT_ERROR', 'a refused .not.toPass() inside a toPass stays refused', '.not.toPass()'],
+      ['not-topass-then-failing', 'bug', `await check('Never', async () => { try { await expect(async () => {}).not.toPass({ timeout: 100 }); } catch {} await expect(${heading}).toBeHidden({ timeout: 200 }); });`, 'SCRIPT_ERROR', 'a refused .not.toPass() is no reproduction when a later expect() fails', '.not.toPass()'],
+      ['poll-inner-expect', 'bug', `await check('Two', async () => { await expect.poll(async () => { await expect(${heading}).toBeHidden({ timeout: 200 }); return 2; }, { timeout: 600 }).toBe(2); });`, 'REPRODUCED', 'an expect() that failed inside an expect.poll is still a reproduction'],
+      ['poll-throws', 'bug', "await check('Two', async () => { await expect.poll(async () => { throw new TypeError('fixture'); }, { timeout: 300 }).toBe(2); });", 'SCRIPT_ERROR', 'an expect.poll whose callback throws is a script error', 'fixture'],
+      ['poll-mismatch', 'bug', "await check('Two', async () => { await expect.poll(() => page.getByRole('heading').count(), { timeout: 400 }).toBe(99); });", 'REPRODUCED', 'an expect.poll that compared a value is still a reproduction', 'Received'],
+      ['resolves-rejected', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading').textContent({ timeout: 200 })).resolves.toBe('New task'); });", 'SCRIPT_ERROR', 'a resolves on a call that failed is a script error, never REPRODUCED', 'strict mode violation'],
+      ['resolves-not-rejected', 'pass', "await check('Not it', async () => { await expect(page.getByRole('heading').textContent({ timeout: 200 })).resolves.not.toBe('Nothing like this'); });", 'SCRIPT_ERROR', 'a .resolves.not on a call that failed is a script error, never VERIFIED', 'strict mode violation'],
       // What the runner raised stays raised when the script catches it.
       ['caught-check-pass', 'pass', "try { await check('Nothing asserted', async () => {}); } catch {}", 'SCRIPT_ERROR', 'a check error the script caught is still a script error, never VERIFIED', 'ran no expect()'],
       ['caught-check-bug', 'bug', "try { await check('Two headings', async () => { await expect(page.getByRole('heading')).toHaveText('New task', { timeout: 500 }); }); } catch {}", 'SCRIPT_ERROR', 'a check error the script caught is still a script error, never REPRODUCED', 'strict mode violation'],
