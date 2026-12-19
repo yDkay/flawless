@@ -27,11 +27,12 @@
 //
 // "introduced": a cause line is an added or rewritten line of the diff. Whitespace-only changes do
 // not count, except a change of the leading whitespace in a file where indentation is syntax (Python, YAML, and
-// the like), on a line that is not blank and not inside a string. "unchanged
+// the like), on a line that is not blank and not inside a string, nor, in Python, inside brackets. "unchanged
 // since base": every cause line was already on the base, so the finding is pre-existing or exposed
 // (an old fault reached through a new path), and only that choice needs judgment; an "unchanged"
 // line notes a whitespace-only change on it, which is only ever re-indentation, or spacing between
-// the tokens of a code file (Python too) that changes no token. Any other whitespace-only change is "whitespace
+// the tokens of a code file that changes no token. Python's strings are read from the top of both versions, prefixes
+// included, and below one this reading cannot place every such change needs judgment. Any other whitespace-only change is "whitespace
 // changed" and needs judgment: spacing inside quoted text, a template or a pattern (after whatever
 // starts it, or between two slashes of the line), spacing that joins or splits words or operators,
 // indentation or trailing spaces inside a multi-line string (or below a lone backtick or triple quote that may
@@ -491,9 +492,9 @@ function editBetweenSlashes(head, base) {
 // `a & &b` and `a && b`, or `1 . 2` and `1.2`, are different tokens, while spacing between tokens is not.
 // An operator missing from this list could only make two spacings read the same; one that a language
 // lacks only splits differently, which sends the line to judgment.
-const OPS = ['>>>=', '...?', '<<=', '>>=', '**=', '...', '===', '!==', '>>>', '<=>', '??=', '&&=', '||=', '&^=', '->*', '?->', '..=', '..<', '==~', '?..',
+const OPS = ['>>>=', '...?', '<<=', '>>=', '**=', '...', '===', '!==', '>>>', '<=>', '??=', '&&=', '||=', '&^=', '//=', '->*', '?->', '..=', '..<', '==~', '?..',
   '->', '=>', '::', '++', '--', '&&', '||', '??', '?.', '?:', '?[', '!!', '**', '==', '!=', '<=', '>=', '<<', '>>', '<>', '<-', '..', '.*', '.=', '.@', '.&', '*.',
-  '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', ':=', '=~', '~/', '&^', '##', '//', '/*', '*/']
+  '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', ':=', '@=', '=~', '~/', '&^', '##', '//', '/*', '*/']
   .sort((a, b) => b.length - a.length).map((o) => o.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|');
 const TOKEN = new RegExp(`\\.?\\d(?:[eE][+-]?\\d|\\.(?!\\.)|\\w)*|[\\p{L}\\p{Nl}_$][\\p{L}\\p{N}\\p{Mn}\\p{Mc}\\p{Pc}_$]*|${OPS}|\\S`, 'gu');
 export const tokensOf = (t) => (code(t).match(TOKEN) || []).join('\u0000');
@@ -501,7 +502,7 @@ const quotedOf = (t) => (t.match(STRING) || []).join('\n');
 
 // The fence of a multi-line string that keeps its spacing, by file type: backtick templates and raw
 // strings, and triple quotes.
-const fenceOf = (f) => (BACKTICK_STRINGS.test(f) ? /(?<!\\)`/g : SINGLE_TRIPLE.test(f) ? /"""|'''/g : TRIPLE_STRINGS.test(f) ? /"""/g : PY_STRINGS.test(f) ? /"""|'''/g : null);
+const fenceOf = (f) => (BACKTICK_STRINGS.test(f) ? /(?<!\\)`/g : SINGLE_TRIPLE.test(f) ? /"""|'''/g : TRIPLE_STRINGS.test(f) ? /"""/g : null);
 
 // The lines a fence is counted on a second time: a backtick inside a comment, a quoted string or a pattern opens
 // no template, so those are blanked (jsCode keeps every line and column); elsewhere only comment lines are.
@@ -523,7 +524,42 @@ function stringOpen(f, lines, fenced, L) {
   return { atStart: n % 2 === 1, atEnd: (n + count(lines[L - 1])) % 2 === 1, unsure: n % 2 !== m % 2 };
 }
 
-// A quoted string continued with a backslash at its line's end (JS, C, CSS, Python): whether line L may start
+// Python's strings and comments, read from the top as Python does: a string with its prefix, its triple quotes before
+// single ones, and a backslash taking the next character, in a raw string too. PY_FIELDS is an f-string whose
+// braces all close before its end and hold only plain strings with no brace of their own: any other may hold its own
+// quote inside a brace (Python 3.12), so where it ends is not known.
+const PY_STRING = /#.*|(?:(?<!\w)[rbfut]{1,2})?(?:"""(?:[^\\]|\\[^])*?"""|'''(?:[^\\]|\\[^])*?'''|"(?!"")(?:[^"\\\n]|\\[^])*"|'(?!'')(?:[^'\\\n]|\\[^])*'|["'])/gi;
+const PY_FIELDS = /^(?:[^{}]|\{\{|\}\}|\{(?!\{)(?:[^{}'"\\#]|#(?![^]*\n)|'[^'{}\\]*'(?!')|"[^"{}\\]*"(?!")|\{[^{}'"\\#]*\})*\})*$/;
+// Each line of a Python file as what no formatting changes: `same`, its strings as written and the tokens between
+// them; `free`, whether its indentation says nothing (it starts inside brackets or after a backslash); `string`,
+// whether it starts inside a string; and `unsure`, from the first quote, f-string or bracket it cannot place.
+export function pyLines(text) {
+  const lines = [];
+  let depth = 0, unsure = false, last = '', i = 0;
+  const open = (string) => lines.push({ same: '', string, free: !string && (depth > 0 || /\\\r?$/.test(last)), unsure });
+  const put = (part, string) => part.split('\n').forEach((p, k) => {
+    if (k) open(string);
+    last = p.startsWith('#') ? '' : p;
+    const tokens = string ? [] : p.match(TOKEN) || [];
+    if (!string && !p.startsWith('#')) for (const c of tokens) { if (/^[([{]$/.test(c)) depth++; else if (/^[)\]}]$/.test(c)) depth--; }
+    if (depth < 0) unsure = true;
+    const line = lines[lines.length - 1];
+    line.unsure = unsure;
+    line.same += (string ? [`s${p.replace(/\r$/, '')}`] : tokens).map((x) => `${x}\u0000`).join('');
+  });
+  open(false);
+  for (const m of text.matchAll(PY_STRING)) {
+    put(text.slice(i, m.index), false);
+    const [, prefix, body] = /^(\w*)([^]*)$/.exec(m[0]);
+    if (/^["']$/.test(body) || (/[ft]/i.test(prefix) && !PY_FIELDS.test(body))) { unsure = true; i = m.index; break; }
+    put(m[0], body[0] !== '#');
+    i = m.index + m[0].length;
+  }
+  put(text.slice(i), unsure);
+  return lines;
+}
+
+// A quoted string continued with a backslash at its line's end (JS, C, CSS): whether line L may start
 // inside one (`continued`: the run of lines above it that each end in a backslash holds a quote), and whether it
 // may open or carry one into the next line (`continues`). A continued command or macro with a quote in it looks
 // the same; that only ever sends a line to judgment.
@@ -553,6 +589,12 @@ const trailOf = (t) => t.match(/\s*$/)[0];
 // inside that string's part of the line carries meaning, and the code between is judged on its own.
 export function whitespaceMeaning(f, head, base, open = {}) {
   if (head === base) return null;
+  if (open.py) {
+    const { h, b } = open.py;
+    if (h.unsure || b.unsure) return 'spacing below or beside a quote this helper cannot place';
+    if (h.same !== b.same) return 'spacing inside a string, or that joins or splits words or operators';
+    return trailOf(head) !== trailOf(base) && /\\$/.test(head.trimEnd()) ? 'trailing spaces after a line continuation' : null;
+  }
   if (open.unread) return 'spacing in a file with a multi-line string this helper does not read';
   if (open.unsure) return 'indentation or spacing that may be inside a multi-line string';
   if (open.continued) return 'indentation or spacing inside a string a backslash may continue';
@@ -575,11 +617,9 @@ export function whitespaceMeaning(f, head, base, open = {}) {
   if (!inner) return leadChanged && indentMeans(f) ? 'indentation in a file where it can carry meaning' : null;
   if (open.continues) return 'spacing in a line whose string a backslash may continue';
   if (quotedOf(head) !== quotedOf(base)) return 'spacing inside quoted text';
-  // Python's spacing between tokens is formatting too, and it has no pattern literals.
-  const py = PY_STRINGS.test(f);
-  if ((!TOKEN_CODE.test(f) && !py) || open.jsx) return 'spacing inside the line, in a file where it can carry meaning';
+  if (!TOKEN_CODE.test(f) || open.jsx) return 'spacing inside the line, in a file where it can carry meaning';
   if (TAG.test(head) || TAG.test(base)) return 'spacing in a line with markup, where it can carry meaning';
-  if (!py && (PATTERN_START.test(code(head)) || PATTERN_START.test(code(base)) || editBetweenSlashes(head, base))) return 'spacing in a line with a pattern literal';
+  if (PATTERN_START.test(code(head)) || PATTERN_START.test(code(base)) || editBetweenSlashes(head, base)) return 'spacing in a line with a pattern literal';
   if (/^\s*#\s*define\b/.test(head)) return 'spacing in a macro definition';
   if (tokensOf(head) !== tokensOf(base)) return 'spacing that joins or splits words or operators';
   return null;
@@ -864,7 +904,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       jsx: JS_FILE.test(f) && JSX_TAG.test(jsCode(text)),
       unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
     });
-    let fenced = null;
+    let fenced = null, pyHead = null, pyBase = null;
     const added = [];
     const wsMeaning = [];
     let firstBase = null, wsOnly = false;
@@ -875,6 +915,10 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       const was = rW.added ? null : baseLineOf(basePath, rW.baseLine);
       const now = lines[L - 1] || '';
       const open = !rW.added && rE.added ? (() => {
+        if (PY_STRINGS.test(f) && was !== null) {
+          const h = (pyHead ??= pyLines(text))[L - 1], b = (pyBase ??= pyLines(baseTextOf(basePath)))[rW.baseLine - 1];
+          return { py: { h, b }, atStart: h.string || b.string, unsure: h.unsure || b.unsure, continued: h.free && b.free };
+        }
         fenced ??= fenceLines(f, text);
         const h = backslashString(lines, L), b = was === null ? h : backslashString(baseText.get(basePath), rW.baseLine);
         return { ...stringOpen(f, lines, fenced, L), continued: h.continued || b.continued, continues: h.continues || b.continues };
@@ -973,6 +1017,23 @@ function selfTest() {
   for (const k of ['GIT_DIFF_OPTS', 'GIT_EXTERNAL_DIFF', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_WORK_TREE']) delete process.env[k];
   const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const w = (f, s) => { mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); writeFileSync(path.join(dir, f), s); };
+  const Q = '"""', same = 'unchanged since base';
+  const PY_ROWS = [ // file, base, head, line, result (judgment when null), name
+    ['py/json.py', `P = ${Q}{"status": "open"}${Q}\n`, `P = ${Q}{"status": " open"}${Q}\n`, 1, null, 'a quote inside a one-line triple-quoted string'],
+    ['py/sql.py', `run(${Q}UPDATE t SET note = "a b" WHERE id = 1${Q})\n`, `run(${Q}UPDATE t SET note = "a  b" WHERE id = 1${Q})\n`, 1, null, '   a longer run of spaces in it'],
+    ['py/ident.py', `run(${Q}SELECT "user" FROM t${Q})\n`, `run(${Q}SELECT "user " FROM t${Q})\n`, 1, null, '   a space at its end'],
+    ['py/nest.py', `S = ${Q}\nexec('''\nname = 'New York'\n''')\n${Q}\n`, `S = ${Q}\nexec('''\nname =   'New York'\n''')\n${Q}\n`, 3, null, "a ''' block inside a triple-quoted string"],
+    ['py/yaml.py', `S = ${Q}\ndoc: '''\nkey: value\n'''\n${Q}\n`, `S = ${Q}\ndoc: '''\nkey:   value\n'''\n${Q}\n`, 3, null, '   the same with no quote on the line'],
+    ['py/f312.py', 'v = f"{d["key"]}"\n', 'v = f"{d[" key"]}"\n', 1, null, "an f-string's own quote inside its braces"],
+    ['py/f312b.py', `v = f"{'}' + d["key"]}"\n`, `v = f"{'}' + d["k ey"]}"\n`, 1, null, '   past a brace in quotes'],
+    ['py/f312c.py', 'v = f"{\n  a} two words {b\n}"\n', 'v = f"{\n  a} two  words {b\n}"\n', 2, null, '   and a brace that runs past its line'],
+    ['py/bytes.py', "x = X(b'#' * 5)\n", "x = X(b '#' * 5)\n", 1, null, 'a prefix split from its string'],
+    ['py/fence.py', `def f():\n    ${Q}\n    doc\n    ${Q}\n`, `def f():\n    "" "\n    doc\n    ${Q}\n`, 2, null, 'a triple quote split in two'],
+    ['py/fmt.py', `x = f"{d['key']:>{w}}"+g(a,b) # don't\n`, `x = f"{d['key']:>{w}}" + g(a, b)  # don't\n`, 1, same, 'spacing beside an f-string with other quotes in its braces is formatting'],
+    ['py/doc.py', `def f(a,b): ${Q}it's "a" doc${Q}\n`, `def f(a, b):  ${Q}it's "a" doc${Q}\n`, 1, same, '   and beside a triple-quoted string'],
+    ['py/wrap.py', "x = f(a, # (\n      ')',\n      b)\n", "x = f(a, # (\n    ')',\n    b)\n", 3, same, 'indentation inside brackets is formatting'],
+    ['py/after.py', "if a: # \\\n    f(')')\n    g(a)\n", "if a: # \\\n    f(')')\ng(a)\n", 3, 'introduced', 'a dedent below brackets in quotes, and a comment that ends in a backslash, is introduced'],
+  ];
   let failed = 0;
   let round = '';
   const expect = (name, got, want) => {
@@ -1099,6 +1160,8 @@ function selfTest() {
     w('mail.txt', ['Hello', 'World', ''].join('\n'));
     w('src/page.html', ['<div>', '<p>a</p>', '</div>', ''].join('\n'));
     w('conf.yaml', ['key:   v', ''].join('\n'));
+    // Python strings whose value a space changes, read past other quotes, prefixes and f-string braces, and formatting beside them.
+    for (const [f, b] of PY_ROWS) w(f, b);
     // A .js file with markup in a string only: no JSX, so spacing between tokens is formatting.
     w('src/mail.js', ["export const body = 'Hello<br/>there';", "export const steps = ['registered','changeLocation'];", ''].join('\n'));
     // A submodule and a file that becomes a link.
@@ -1218,6 +1281,7 @@ function selfTest() {
     w('data/x.dat', blob(9, 'new'));
     for (let k = 0; k < 3; k++) w(`assets/n${k}.bin`, blob(k, 'added'));
     w('fmt.py', ['def f(a, b):', '    return a * 7 / 100 / b', 'x = "New  York"', 'def g():', '    q = \"\"\"', '    select 1', '    \"\"\"', ''].join('\n'));
+    for (const [f, , h] of PY_ROWS) w(f, h);
     w('src/cont.js', ['export const c = s.replace(/"/g, "New\\', ' York");', 'export const d = "a \\', '  b";', ''].join('\n'));
     w('src/cont.c', ['#define A(x) \\', '  foo(x)', 'char *c = "New\\', ' York";', ''].join('\n'));
     w('src/tick.ts', ['const r = 1; // a ` mark', 'const t = /[`]x/.test("`");', 'export const q = `', '  root', '`;', ''].join('\n'));
@@ -1251,6 +1315,7 @@ function selfTest() {
     expect('Python: spaces around operators, two divisions included, are formatting', one('fmt.py:2').result, 'unchanged since base');
     expect('Python: spacing inside a string needs judgment', one('fmt.py:3').result, wsJudge);
     expect('Python: indentation inside a triple-quoted string needs judgment', one('fmt.py:6').result, wsJudge);
+    for (const [f, , , L, want, name] of PY_ROWS) expect(`Python: ${name}`, one(`${f}:${L}`).result, want || wsJudge);
     expect('YAML: spacing after the key needs judgment, never an indentation change', one('conf.yaml:1').result, wsJudge);
     expect('indentation inside a string a backslash continues needs judgment, past a pattern with a quote', one('src/cont.js:2').result, wsJudge);
     expect('   and spacing before that backslash', one('src/cont.js:3').result, wsJudge);
