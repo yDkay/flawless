@@ -238,18 +238,22 @@ redirect the code host made to one of those would bypass the filter
 links are signed and expire: on `not read (HTTP error, a signed link ...)`,
 read the PR once more for a fresh link and fetch that. It deletes a
 file that is not `image/*` (an image), an HTML or text page (a video),
-a CLI file over 20 MB, and any failed fetch, so an error page is never
-read as media. A download goes to a temp file beside its file and
+a CLI file over 20 MB, a PNG, JPEG, WebP or MP4-family file that ends
+before its own format says it does, and any failed fetch or success
+status but 200 and 203 (206 is a part of a file), so neither an error
+page nor half a picture is read as media. A download goes to a temp file beside its file and
 replaces it only once it has passed every check, so a fetch that stops
-(an `ask`, an error, a wrong type, Ctrl-C) leaves an earlier copy as it
-was. A file is named after the link's last path part (a leading `.`
+(an `ask`, an error, a wrong type, Ctrl-C, which ends it at once)
+leaves an earlier copy as it was. A file is named after the link's last path part (a leading `.`
 becomes `-`); `media/.sources.json` records which link each name came
 from, so a fetch of the same link (signed again or not) replaces its
-file and another link of that name gets `-2`, `-3` ..., in a later call
-too, and in a call that runs at the same time (calls into one folder take
+file and another link of that name, in any letter case, gets `-2`,
+`-3` ..., in a later call too, and in a call that runs at the same time (calls into one folder take
 turns under `media/.fetch-media.lock`; one held for more than 45 s by a
 run that is still alive leaves that link `not read (could not save it:
-another run holds .fetch-media.lock ...)`, and a stale one is taken over). Each line it prints is `saved <file> ...`,
+another run holds .fetch-media.lock ...)`, and a stale one is taken over;
+`the lock <path> cannot be read (<why>)` is a file or folder in its
+place to remove when no other fetch runs). Each line it prints is `saved <file> ...`,
 `ask <host>: <link>`, `refused (<why>): <link>` or
 `not read (<why>): <link>`: a refused or not-read link is named as not
 read, with its link (a file the image check deleted goes under `NOTES`

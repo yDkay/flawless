@@ -78,10 +78,12 @@
 // Every download goes to a temp file of its own beside it, .<name>.part-<pid>-<random>, and is renamed
 // into place only once its status, the user's yes, its size and its type have all passed: until then a
 // file of that name already in the folder is not touched. A file from the CLI over 20 MB (images), a file
-// `file -b --mime-type` does not call image/* (images), an HTML or text page (videos), and any failed
-// fetch are deleted, so an error page is never read as media; only the temp file goes, and so it does on
-// Ctrl-C (SIGINT, SIGTERM or SIGHUP; exit 130, 143 or 129). A temp file a killed run left, whose process is
-// gone, is removed at the next start.
+// `file -b --mime-type` does not call image/* (images), an HTML or text page (videos), a success status
+// that carries no whole file (any but 200 and 203: 206 is a part of it), a PNG, JPEG, WebP or MP4-family file
+// that ends before its own format says it does (cutShort), and any failed fetch are deleted, so an error page
+// or half a picture is never read as media; only the temp file goes. A stop (SIGINT, SIGTERM or SIGHUP; exit
+// 130, 143 or 129) ends curl and the run at once, also one sent to this process alone, and nothing is saved
+// after it. A temp file a killed run left, whose process is gone, is removed at the next start.
 // The file name is the link's last path part with every character other than a letter, a digit, `.`, `_`
 // or `-` turned into `-`, a leading `.` too (so no download is ever named like .links.txt, .sources.json,
 // the lock or a temp file), at most 100 characters. The folder's .sources.json records which link each
@@ -90,8 +92,8 @@
 // fetch of that same link, signed again or not, replaces its file, and any other link, in this call or a
 // later one, gets the next free name, -2, -3 ... So does a name whose file is there with no record (saved by
 // an older version): it is never replaced. Runs into one folder at the same time take turns, under
-// .fetch-media.lock, to pick a name, rename into place and write .sources.json, so two links of one name
-// fetched at once are both kept.
+// .fetch-media.lock, to pick a name, rename into place and write .sources.json, so two links of one name, or
+// of names that differ only in letter case, fetched at once are both kept.
 //
 // It prints one line per link, in the order given, and exits 0 when it ran (whatever each link gave):
 //   saved <file> (<type>, <bytes> bytes)
@@ -106,7 +108,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import dns from 'node:dns';
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -471,8 +473,16 @@ function readSources(dir) {
   return {};
 }
 
+// Shot.png and shot.png are one file on most Macs' disks, and a name another run claimed may have no file yet:
+// a name another link holds in other letter case is not free. A link's own name stays its own on a disk that
+// tells the two apart.
 export function freeFor(dir, sources, key) {
-  return (name) => (sources[name] !== undefined ? sources[name] === key : !lexists(path.join(dir, name)));
+  const inode = (name) => { try { const s = lstatSync(path.join(dir, name)); return `${s.dev} ${s.ino}`; } catch { return null; } };
+  return (name) => {
+    const others = Object.keys(sources).filter((n) => n !== name && n.toLowerCase() === name.toLowerCase() && sources[n] !== key);
+    if (sources[name] !== undefined) return sources[name] === key && !others.some((n) => inode(n) !== null && inode(n) === inode(name));
+    return !others.length && !lexists(path.join(dir, name));
+  };
 }
 
 // Written whole to a temp file, then renamed, so a stop never leaves half a record.
@@ -491,26 +501,29 @@ function writeSources(dir, sources) {
 // and start; one whose pid is gone on this host, one that is empty or unreadable and more than 5 s old (a
 // kill between the open and the write), or one more than 2 minutes from now either way (by the file's time:
 // a clock ahead on another machine of a synced folder) is stale and taken over. A run waits up to 45 s for
-// it, then that link is not read (could not save it: another run holds .fetch-media.lock ...). The download
+// it, then that link is not read (could not save it: another run holds .fetch-media.lock ...). Only a lock
+// really taken away goes on at once: anything else in its place (a folder, a link to nowhere, a file it cannot
+// read or remove) is waited for like a held one, named in the line with why, and never deleted. The download
 // itself runs outside it, into its own temp file.
 const MEDIA_LOCK = '.fetch-media.lock';
 let lockHeld = null;
 const pidAlive = (pid) => { if (pid === process.pid) return true; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-async function withMediaLock(dir, fn) {
+async function withMediaLock(dir, fn, waitMs = 45000) {
   const file = path.join(dir, MEDIA_LOCK);
   const me = `${process.pid} ${os.hostname()} ${Date.now()}`;
-  const deadline = Date.now() + 45000;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try { writeFileSync(file, me, { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    let owner = '';
-    let age = 0;
-    try { owner = readFileSync(file, 'utf8'); age = Math.abs(Date.now() - statSync(file).mtimeMs); } catch { continue; }
-    const m = /^(\d+) (\S+) \d+$/.exec(owner.trim());
-    if (m ? (m[2] === os.hostname() && !pidAlive(Number(m[1]))) || age > 120000 : age > 5000) {
-      try { if (readFileSync(file, 'utf8') === owner) rmSync(file, { force: true }); } catch { /* taken meanwhile */ }
-      continue;
-    }
-    if (Date.now() > deadline) throw new Error(`another run holds ${MEDIA_LOCK} (${owner})`);
+    let owner = null;
+    let why = '';
+    try {
+      owner = readFileSync(file, 'utf8');
+      const age = Math.abs(Date.now() - statSync(file).mtimeMs);
+      const m = /^(\d+) (\S+) \d+$/.exec(owner.trim());
+      const stale = m ? (m[2] === os.hostname() && !pidAlive(Number(m[1]))) || age > 120000 : age > 5000;
+      if (stale && readFileSync(file, 'utf8') === owner) { rmSync(file); continue; }
+    } catch (e) { if (lexists(file)) why = e.code || e.message; } // nothing there: released or taken meanwhile
+    if (Date.now() > deadline) throw new Error(why ? `the lock ${file} cannot be ${owner === null ? 'read' : 'removed'} (${why}); when no other fetch runs, remove it` : `another run holds ${MEDIA_LOCK} (${owner ?? 'just released'})`);
     await new Promise((done) => setTimeout(done, 50));
   }
   lockHeld = { file, me };
@@ -522,11 +535,26 @@ function dropLock() {
   lockHeld = null;
 }
 
-// The temp file of the download in progress, removed by the signal handlers in main; and the signal that
-// stopped curl, when Ctrl-C reached it first (the run then ends there, as the handlers would end it).
+// What a stop must undo: the temp file of the download in progress, the curl or gh that writes it, and the
+// name claimed for it (a function that gives it back). And the signal that stopped curl, when Ctrl-C reached
+// it first (the run then ends there, as stopNow would end it).
 let partInFlight = null;
+let childInFlight = null;
+let claimInFlight = null;
 let stoppedBy = null;
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+// A stop ends the run at once, whatever curl still has to fetch, and nothing is saved after it. The claim goes
+// back only when the folder lock is free right now; one that stays is this link's name at its next fetch.
+function stopNow(code) {
+  if (childInFlight) childInFlight.kill('SIGKILL');
+  if (partInFlight) rmSync(partInFlight, { force: true });
+  try { if (claimInFlight) claimInFlight(); } catch { /* it stays */ }
+  dropLock();
+  process.exit(code);
+}
+// A signal that came during a synchronous step waits for the event loop: this lets its handler run. A short
+// timer, not an immediate: Node 20 and 22 run an immediate before the signal's callback.
+const letSignalsRun = () => new Promise((done) => setTimeout(done, 20));
 const PART = /^\..+\.part-(\d+)-[0-9a-f]+$/;
 
 // Temp files a run that was killed (SIGKILL) left behind: their process is gone.
@@ -570,12 +598,26 @@ function mimeOf(file) {
   return r.status === 0 ? r.stdout.trim() : 'unknown';
 }
 
+// curl beside the event loop, so a signal sent to this process alone is handled while it runs. Resolves
+// { error, status, signal, stdout }.
+function runCurl(args) {
+  return new Promise((done) => {
+    let stdout = '';
+    const child = spawn('curl', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    childInFlight = child;
+    const end = (r) => { if (childInFlight === child) childInFlight = null; done({ error: null, status: null, signal: null, ...r, stdout }); };
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.on('error', (error) => end({ error }));
+    child.on('close', (status, signal) => end({ status, signal }));
+  });
+}
+
 // One request: curl with no -L, so a redirect comes back as its status and the URL it names, and nothing
-// is sent to that URL. Returns { curl, code, location }.
-function hop(href, file, opts, secondsLeft, pin = []) {
+// is sent to that URL. Resolves { curl, code, location }.
+async function hop(href, file, opts, secondsLeft, pin = []) {
   // A video has no time or size cap, only a stall limit: under 1 byte a second for 60 s ends it.
   const caps = opts.video ? ['--speed-limit', '1', '--speed-time', '60'] : ['--max-time', String(secondsLeft), '--max-filesize', String(MAX_BYTES)];
-  const curl = spawnSync('curl', ['-q', '-fs', '--proto', '=https', '--globoff', '--connect-timeout', '30', ...caps, ...pin, '-w', '%{http_code}\\n%{redirect_url}', '-o', file, href], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  const curl = await runCurl(['-q', '-fs', '--proto', '=https', '--globoff', '--connect-timeout', '30', ...caps, ...pin, '-w', '%{http_code}\\n%{redirect_url}', '-o', file, href]);
   const [code = '', location = ''] = String(curl.stdout || '').split('\n');
   return { curl, code: code.trim(), location: location.trim() };
 }
@@ -590,9 +632,10 @@ async function viaCli(retry, file, opts, allow) {
     const r = await new Promise((done) => {
       let child;
       try { child = spawn(retry[0], retry[1], { cwd: opts.repo, stdio: ['ignore', fd, 'ignore'], env }); } catch (e) { return done({ status: null, error: e }); }
+      childInFlight = child;
       const timer = setTimeout(() => child.kill('SIGKILL'), opts.video ? 15 * 60000 : 60000); // 60 s, 15 minutes for a video
-      child.on('error', (e) => { clearTimeout(timer); done({ status: null, error: e }); });
-      child.on('close', (status) => { clearTimeout(timer); done({ status, error: null }); });
+      child.on('error', (e) => { if (childInFlight === child) childInFlight = null; clearTimeout(timer); done({ status: null, error: e }); });
+      child.on('close', (status) => { if (childInFlight === child) childInFlight = null; clearTimeout(timer); done({ status, error: null }); });
     });
     return { ...r, refused: [...guard.refused], notes: [...guard.notes] };
   } finally {
@@ -619,6 +662,12 @@ async function fetchOne(given, url, host, opts, taken, hosts, named = shown(give
     return `not read (could not save it: ${e.code || e.message}): ${named}`;
   }
   let file = path.join(opts.to, name);
+  const giveBack = () => {
+    const sources = readSources(opts.to);
+    if (sources[name] === key && !lexists(file)) { delete sources[name]; writeSources(opts.to, sources); }
+  };
+  // For a stop, which cannot wait for the lock: only when nobody holds it.
+  if (claimed) claimInFlight = () => { const l = path.join(opts.to, MEDIA_LOCK); const me = `${process.pid} ${os.hostname()} ${Date.now()}`; writeFileSync(l, me, { flag: 'wx' }); lockHeld = { file: l, me }; giveBack(); };
   const part = path.join(opts.to, `.${name}.part-${process.pid}-${randomBytes(4).toString('hex')}`);
   partInFlight = part;
   let type;
@@ -627,6 +676,7 @@ async function fetchOne(given, url, host, opts, taken, hosts, named = shown(give
     const got = await download(url, part, opts, hosts, named);
     if (typeof got === 'string') return got;
     type = got.type;
+    await letSignalsRun();
     await withMediaLock(opts.to, () => {
       // The name may have gone to another link meanwhile (a run of this link that stopped gave it back, and
       // another link claimed it): then the next free one.
@@ -645,14 +695,11 @@ async function fetchOne(given, url, host, opts, taken, hosts, named = shown(give
   } finally {
     rmSync(part, { force: true });
     partInFlight = null;
+    if (saved) claimInFlight = null;
     if (claimed && !saved) {
-      try {
-        await withMediaLock(opts.to, () => {
-          const sources = readSources(opts.to);
-          if (sources[name] === key && !lexists(file)) { delete sources[name]; writeSources(opts.to, sources); }
-        });
-      } catch { /* the claim stays: a later fetch of this link takes the name back */ }
+      try { await withMediaLock(opts.to, giveBack); } catch { /* the claim stays: a later fetch of this link takes the name back */ }
     }
+    claimInFlight = null;
   }
   return `saved ${file} (${type}, ${statSync(file).size} bytes)`;
 }
@@ -678,7 +725,7 @@ async function download(url, part, opts, hosts, link) {
       if (p.why && !(p.unresolved && userProxy(at, process.env, { curl: true }))) { rmSync(file, { force: true }); return `not read (${p.why}): ${link}`; }
       if (p.addresses) pin = ['--resolve', `${at}:443:${p.addresses.map((a) => (a.includes(':') ? `[${a}]` : a)).join(',')}`];
     }
-    h = hop(current.href, file, opts, left, pin);
+    h = await hop(current.href, file, opts, left, pin);
     if (h.curl.error || h.curl.status !== 0 || !/^3\d\d$/.test(h.code)) break;
     rmSync(file, { force: true });
     if (!h.location) return `not read (a redirect that names no link): ${link}`;
@@ -720,10 +767,75 @@ async function download(url, part, opts, hosts, link) {
     via = retry[0];
     if (!opts.video && statSync(file).size > MAX_BYTES) { rmSync(file, { force: true }); return `not read (over 20 MB): ${link}`; }
   }
+  // 206 (a part, though none was asked for), 202, 204 and the like carry no whole file.
+  if (via === 'curl' && h.code && h.code !== '200' && h.code !== '203') return `not read (HTTP ${h.code}, not a whole file): ${link}`;
   const type = mimeOf(file);
   const bad = opts.video ? /^text\//.test(type) : !/^image\//.test(type);
   if (bad) { rmSync(file, { force: true }); return `not read (${via} got ${type}, not ${opts.video ? 'a video' : 'an image'}): ${link}`; }
+  if (cutShort(file)) return `not read (${via} got ${type}, cut short: the file ends before its own format says it does): ${link}`;
   return { type };
+}
+
+// Whether a PNG, a JPEG, a WebP or a file of the MP4 family (MP4, MOV, HEIC, AVIF) ends before its own format
+// says it does: some servers send half a body with nothing that says so, and gh keeps its status to itself.
+// Only what the format makes certain counts: any other type, and any file that does not read as its format
+// all the way, is taken as whole. Never a GIF, since real ones often lack their last byte. It reads the headers
+// it walks, so the size of a video does not matter.
+const MP4_BOXES = new Set(['ftyp', 'moov', 'mdat', 'meta', 'free', 'skip', 'wide', 'uuid', 'udta', 'pnot', 'styp', 'sidx', 'ssix', 'moof', 'mfra', 'emsg', 'prft', 'pdin']);
+export function cutShort(file) {
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const at = (p, n) => { const b = Buffer.alloc(n); return b.subarray(0, readSync(fd, b, 0, n, p)); };
+    const head = at(0, 12);
+    const text = head.toString('latin1');
+    const MAX_STEPS = 200000;
+    if (text.startsWith('\x89PNG\r\n\x1a\n')) {
+      let p = 8;
+      for (let i = 0; i < MAX_STEPS; i++) {
+        if (p + 8 > size) return true; // no room for another chunk, and IEND has not come
+        const c = at(p, 8);
+        const type = c.toString('latin1', 4);
+        if (type === 'IEND') return false;
+        if (!/^[A-Za-z]{4}$/.test(type)) return false;
+        p += 12 + c.readUInt32BE(0);
+      }
+      return false;
+    }
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff && size <= MAX_BYTES) {
+      // Its segments up to the first scan (a thumbnail inside one is skipped with it), then an end marker.
+      const b = readFileSync(file);
+      let p = 2;
+      while (p + 4 <= size) {
+        if (b[p] !== 0xff) return false;
+        const m = b[p + 1];
+        if (m === 0xff) { p += 1; continue; }
+        if (m === 0xda) return b.indexOf(Buffer.from([0xff, 0xd9]), p) < 0;
+        if (m === 0xd9 || m === 0x00) return false;
+        if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { p += 2; continue; }
+        const n = b.readUInt16BE(p + 2);
+        if (n < 2) return false;
+        p += 2 + n;
+      }
+      return true;
+    }
+    // Its last byte may be padding some writers count and leave out.
+    if (text.startsWith('RIFF') && text.endsWith('WEBP')) return head.readUInt32LE(4) + 8 > size + 1;
+    if (text.slice(4, 8) === 'ftyp') {
+      let p = 0;
+      for (let i = 0; i < MAX_STEPS && p + 8 <= size; i++) {
+        const c = at(p, 16);
+        if (!MP4_BOXES.has(c.toString('latin1', 4, 8))) return false;
+        let n = c.readUInt32BE(0);
+        if (n === 0) return false; // to the end of the file
+        if (n === 1) { if (c.length < 16) return true; n = Number(c.readBigUInt64BE(8)); }
+        if (n < 8) return false;
+        p += n;
+      }
+      return p > size;
+    }
+    return false;
+  } finally { closeSync(fd); }
 }
 
 function parseArgs(argv) {
@@ -751,11 +863,9 @@ async function main(argv) {
   o.remote = got.status === 0 ? remoteHost(got.stdout) : null;
   const hosts = allowedHosts(o);
   mkdirSync(o.to, { recursive: true });
-  // A stop part way through a download removes its temp file and nothing else; the file of that name, if
-  // any, stays as it was.
-  for (const [sig, code] of Object.entries(SIGNAL_EXIT)) {
-    process.on(sig, () => { if (partInFlight) rmSync(partInFlight, { force: true }); dropLock(); process.exit(code); });
-  }
+  // A stop part way through a download ends curl, removes its temp file and nothing else; the file of that
+  // name, if any, stays as it was.
+  for (const [sig, code] of Object.entries(SIGNAL_EXIT)) process.on(sig, () => stopNow(code));
   dropStaleParts(o.to);
   recordUsable(o.to);
   const taken = new Set();
@@ -766,10 +876,8 @@ async function main(argv) {
     else if (c.verdict === 'ask') console.log(`ask ${c.host}: ${named.get(link)}`);
     else console.log(await fetchOne(link, c.url, c.host, o, taken, hosts, named.get(link)));
     if (stoppedBy && SIGNAL_EXIT[stoppedBy]) process.exit(SIGNAL_EXIT[stoppedBy]);
-    // A signal sent to this process alone while curl ran waits for the event loop: let it run its handler
-    // here, before the next link, rather than end the run as if it had finished. A short timer, not an
-    // immediate: Node 20 and 22 run an immediate before the signal's callback.
-    await new Promise((done) => setTimeout(done, 20));
+    // Before the next link, or the end, rather than end the run as if it had finished.
+    await letSignalsRun();
   }
 }
 
@@ -818,6 +926,33 @@ async function selfTest() {
   ok(fileName(new URL('https://github.com/b/shot%20one.png'), taken) === 'shot-one-2.png', 'the name: a second link of that name gets -2');
   ok(fileName(new URL('https://github.com/'), taken) === 'media', 'the name: no path part gives media');
   ok(fileName(new URL('https://github.com/x/..%2F..%2Fetc'), taken) === '-.-..-etc', 'the name: no slash survives, nor a leading dot');
+
+  // Where each format says its file ends: whole, then cut; what does not read as its format is taken as whole.
+  {
+    const d = mkdtempSync(path.join(os.tmpdir(), 'fetch-media-cut-'));
+    try {
+      const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+      const box = (type, size, n = u32(size + 8)) => Buffer.concat([n, Buffer.from(type), Buffer.alloc(size)]);
+      const pngOf = (size) => Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), box('IHDR', 13, u32(13)), Buffer.alloc(4), box('IDAT', size, u32(size)), Buffer.alloc(4), box('IEND', 0, u32(0)), Buffer.alloc(4)]);
+      const thumb = Buffer.from([0xff, 0xe1, 0x00, 0x08, 0xff, 0xd8, 0xff, 0xd9, 0x00, 0x00]); // an end marker inside a segment
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), thumb, Buffer.from([0xff, 0xda, 0x00, 0x02]), Buffer.alloc(200, 7), Buffer.from([0xff, 0xd9])]);
+      const riff = Buffer.concat([Buffer.from('RIFF'), Buffer.from([204, 0, 0, 0]), Buffer.from('WEBP'), Buffer.alloc(200)]);
+      const mp4 = Buffer.concat([box('ftyp', 12), box('moov', 40), box('mdat', 200)]);
+      const long = Buffer.concat([box('ftyp', 12), box('mdat', 8 + 100, u32(1))]);
+      long.writeBigUInt64BE(BigInt(16 + 100), 20 + 8);
+      const cut = (b) => { const f = path.join(d, 'x'); writeFileSync(f, b); return cutShort(f); };
+      for (const [name, whole] of [['PNG', pngOf(200)], ['JPEG', jpeg], ['WebP', riff], ['MP4', mp4], ['MP4 with a 64-bit size', long]]) {
+        const got = [whole.length, ...[0.3, 0.6, 0.95].map((x) => Math.floor(whole.length * x))].map((n) => cut(whole.subarray(0, n)));
+        ok(got.join() === 'false,true,true,true', `cut short: a ${name} whole, then cut at 30, 60 and 95 %`, got.join());
+        ok(!cut(Buffer.concat([whole, Buffer.from('more bytes after it')])), `cut short: a ${name} with bytes after its end is whole`);
+      }
+      const openEnd = Buffer.concat([box('ftyp', 12), box('mdat', 100, u32(0))]);
+      ok(!cut(openEnd.subarray(0, 60)), 'cut short: a box that runs to the end of the file says nothing');
+      ok(!cut(Buffer.concat([pngOf(20).subarray(0, 33), Buffer.from('not a chunk at all')])), 'cut short: a PNG that stops reading as one is taken as whole');
+      ok(!cut(Buffer.concat([box('ftyp', 12), u32(9999), Buffer.from('zzzz')])), 'cut short: so is an MP4 with a box nobody knows');
+      ok(!cut(Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1')) && !cut(Buffer.alloc(0)) && !cut(Buffer.from('<svg/>')), 'cut short: a GIF, an empty file and any other type are not judged');
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  }
 
   const r = retryCommand(new URL('https://raw.githubusercontent.com/o/r/main/docs/a.png'), 'raw.githubusercontent.com', { kind: 'github', remote: 'github.com' });
   ok(r && r[1][1] === 'repos/o/r/contents/docs/a.png?ref=main', 'retry: a raw link reads the contents API');
@@ -1026,7 +1161,8 @@ async function selfTest() {
     // and the redirect's own body written to the -o file, as curl 8 does. STANDIN, when set, overrides the
     // link: ask (a redirect to another host), 404, page, big (curl's exit 63, part of the body written), slow
     // (exit 28), loop, png2 (another PNG), hang (part of the body, then a wait), wait1 (the PNG after 1 s),
-    // wait2 (part of the body, 2 s, then the second PNG).
+    // wait2 (part of the body, 2 s, then the second PNG), or a status with the PNG (200, 203, 206), or the
+    // second PNG cut in half (half).
     writeFileSync(path.join(bin, 'curl'), `#!/bin/sh
 printf '%s\\n' "curl-first:$1" >> "${log}"
 for a in "$@"; do printf '%s\\n' "curl-arg:$a" >> "${log}"; done
@@ -1041,6 +1177,8 @@ if [ -n "$STANDIN" ]; then case "$STANDIN" in
   slow) head -c 1000 /dev/zero > "$out"; printf 200; exit 28;;
   loop) redir "$url";;
   png2) cp "${png2}" "$out";;
+  20[036]) cp "${png2}" "$out"; printf "$STANDIN";;
+  half) head -c 45 "${png2}" > "$out"; printf 200;;
   hang) head -c 500 /dev/zero > "$out"; printf '%s\\n' hang >> "${log}"; sleep 30;;
   wait1) sleep 1; cp "${png}" "$out"; printf 200;;
   wait2) head -c 500 /dev/zero > "$out"; printf '%s\\n' hang >> "${log}"; sleep 2; cp "${png2}" "$out"; printf 200;;
@@ -1220,6 +1358,17 @@ dns.promises.lookup = async (h) => {
       const line = keepIn(L1, [], { STANDIN: mode });
       ok(want.test(line) && same(shot, seed) && !parts().length, `keep: a fetch of the same link that stops (${mode}) leaves the saved file and no temp file`, `${line}; ${parts().join(', ')}`);
     }
+    // A success that carries no whole file, and a body cut short, leave it too; 200 and 203 replace it.
+    for (const [mode, want, extra] of [['206', /^not read \(HTTP 206, not a whole file\)/, []], ['206', /^not read \(HTTP 206, not a whole file\)/, ['--video']], ['half', /^not read \(curl got image\/png, cut short: /, []]]) {
+      const line = keepIn(L1, extra, { STANDIN: mode });
+      ok(want.test(line) && same(shot, seed) && !parts().length, `keep: a fetch of the same link that gives ${mode}${extra.length ? ' with --video' : ''} leaves the saved file`, line);
+    }
+    for (const mode of ['200', '203']) {
+      writeFileSync(shot, seed);
+      const line = keepIn(L1, [], { STANDIN: mode });
+      ok(savedAs(line) === shot && same(shot, readFileSync(png2)), `keep: a whole file with status ${mode} replaces it`, line);
+    }
+    writeFileSync(shot, seed);
     for (const [link, want] of [['https://private-user-images.githubusercontent.com/1/keep/sig.png', /^not read \(HTTP error, a signed link/], ['https://github.com/team/app/keep-cli-away/cli.png', /^not read \(gh was sent on to example\.org/]]) {
       const was = savedAs(keepIn(link));
       const before = was && bytes(was);
@@ -1258,17 +1407,26 @@ dns.promises.lookup = async (h) => {
       const code = await exited;
       ok(code === 130 && same(shot, before) && !parts().length, 'keep: Ctrl-C part way through leaves the saved file and no temp file, exit 130', `exit ${code}; ${parts().join(', ')}`);
     }
-    // SIGTERM to this process alone while curl runs: curl finishes, and the run then ends with 143.
-    {
+    // A signal to this process alone while curl runs (2 s here): the run ends at once, the saved file stays, no
+    // saved line is printed, and the name it claimed is free again.
+    for (const [sig, want, link] of [['SIGTERM', 143, L1], ['SIGINT', 130, L1], ['SIGHUP', 129, 'https://github.com/team/app/term/t.png']]) {
+      const before = bytes(shot);
       const f = path.join(t, 'keep-term.txt');
-      writeFileSync(f, 'https://github.com/team/app/term/t.png\n'); writeFileSync(log, '');
-      const child = spawn(process.execPath, ['--require', stub, me, '--links', f, '--to', keep, '--code-host', 'github', '--repo', repo], { env: { ...quiet, STANDIN: 'wait2', PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdio: 'ignore' });
+      writeFileSync(f, `${link}\n`); writeFileSync(log, '');
+      const child = spawn(process.execPath, ['--require', stub, me, '--links', f, '--to', keep, '--code-host', 'github', '--repo', repo], { env: { ...quiet, STANDIN: 'wait2', PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let said = '';
+      child.stdout.on('data', (d) => { said += d; });
       const started = Date.now();
       while (!readFileSync(log, 'utf8').includes('hang') && Date.now() - started < 15000) await new Promise((r) => setTimeout(r, 50));
       const exited = new Promise((r) => child.on('exit', (code) => r(code)));
-      child.kill('SIGTERM');
+      const at = Date.now();
+      child.kill(sig);
       const code = await exited;
-      ok(code === 143 && !parts().length, 'keep: SIGTERM to the run alone while curl runs ends it with 143, no temp file left', `exit ${code}; ${parts().join(', ')}`);
+      const ms = Date.now() - at;
+      ok(code === want && ms < 1500 && same(shot, before) && !/saved/.test(said) && !readSources(keep)['t.png'] && !existsSync(path.join(keep, 't.png')) && !existsSync(path.join(keep, MEDIA_LOCK)), `keep: ${sig} to the run alone while curl runs ends it at once with ${want}, nothing saved`, `exit ${code} after ${ms} ms; ${said.trim()}; ${Object.keys(readSources(keep)).join(', ')}`);
+      // The stand-in curl's own sleep outlives it, and then writes the temp file again.
+      await new Promise((r) => setTimeout(r, Math.max(0, 2300 - (Date.now() - at))));
+      for (const n of parts()) rmSync(path.join(keep, n), { force: true });
     }
     // The same link signed again replaces its file; links that differ in another query key are two links.
     line = keepIn('https://private-user-images.githubusercontent.com/1/keep/signed.png?jwt=one&X-Amz-Expires=300');
@@ -1318,6 +1476,47 @@ dns.promises.lookup = async (h) => {
       const t0 = Date.now();
       const got = keepIn(`https://github.com/team/app/lock${shift}/l.png`);
       ok(/^saved /.test(got) && Date.now() - t0 < 10000 && !existsSync(lock), `keep: ${name} is stale and taken over at once`, got);
+    }
+    // Two links whose names differ only in letter case, the first one claimed and still downloading: the second
+    // gets -2, on any disk; each link keeps its own name after that.
+    {
+      const d = path.join(t, 'case');
+      mkdirSync(d);
+      writeFileSync(path.join(d, '.sources.json'), JSON.stringify({ 'Shot.png': sourceKey('https://github.com/a/Shot.png') }));
+      const f = path.join(t, 'case.txt');
+      writeFileSync(f, 'https://github.com/b/shot.png\n');
+      const got = [0, 1].map(() => savedAs(runIn(f, [], {}, 'github', repo, d).stdout.trim()));
+      writeFileSync(f, 'https://github.com/a/Shot.png\n');
+      got.push(savedAs(runIn(f, [], {}, 'github', repo, d).stdout.trim()));
+      ok(got.join() === ['shot-2.png', 'shot-2.png', 'Shot.png'].map((n) => path.join(d, n)).join(), 'keep: a name another link claimed in other letter case is not free; each link keeps its own', got.join(' '));
+    }
+    // What is no lock, in the lock's place: waited for to the deadline with a pause, named with why, left
+    // there; and a signal ends the wait.
+    {
+      const odd = [['a folder', (l) => mkdirSync(l), 'cannot be read (EISDIR)'], ['a link to nowhere', (l) => symlinkSync(path.join(t, 'nowhere'), l), 'cannot be read (ENOENT)']];
+      if (!(process.getuid && process.getuid() === 0)) odd.push(['a file it cannot read', (l) => { writeFileSync(l, 'x'); chmodSync(l, 0); }, 'cannot be read (EACCES)'], ['a stale lock in a read-only folder', (l) => { writeFileSync(l, `${gone} ${os.hostname()} 1`); chmodSync(path.dirname(l), 0o555); }, 'cannot be removed (EACCES)']);
+      for (const [i, [name, put, want]] of odd.entries()) {
+        const d = path.join(t, `lock-${i}`);
+        mkdirSync(d);
+        const l = path.join(d, MEDIA_LOCK);
+        put(l);
+        const t0 = Date.now();
+        const cpu = process.cpuUsage();
+        let said = 'it ran';
+        try { await withMediaLock(d, () => {}, 600); } catch (e) { said = e.message; }
+        const spent = process.cpuUsage(cpu);
+        chmodSync(d, 0o755);
+        ok(said.includes(l) && said.includes(want) && Date.now() - t0 < 5000 && (spent.user + spent.system) / 1000 < 400 && lexists(l), `lock: ${name} in its place: given up at the deadline, named, not busy, left there`, `${said}; ${Date.now() - t0} ms`);
+      }
+      for (const [sig, want] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+        const child = spawn(process.execPath, ['--require', stub, me, '--links', path.join(t, 'race.txt'), '--to', path.join(t, 'lock-0'), '--code-host', 'github', '--repo', repo], { env: { ...quiet, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdio: 'ignore' });
+        const exited = new Promise((r) => child.on('exit', (code, signal) => r(signal || code)));
+        await new Promise((r) => setTimeout(r, 1500));
+        child.kill(sig);
+        const how = await Promise.race([exited, new Promise((r) => setTimeout(() => r('still running'), 5000))]);
+        child.kill('SIGKILL');
+        ok(how === want, `lock: ${sig} ends a run that waits for it`, how);
+      }
     }
     // A .sources.json that is a folder is moved aside, said on stderr, and the fetch goes on.
     {
