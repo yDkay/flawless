@@ -17,8 +17,9 @@
 //       each folder exists at that commit. Prints `PROBLEM <file>:<line>: <what>` lines, then
 //       `LINT: ok` or `LINT: <n> problems`.
 //   what-matters.mjs approve --home <project home> [--ref <sha>]
-//       Lints the draft, moves the page and notes it replaces into onboarding/replaced/<stamp>/,
-//       and moves the draft into place with `Approved <today>.` on its status line.
+//       Lints the draft, puts the page and notes it replaces into onboarding/replaced/<stamp>/,
+//       and moves the draft into place with `Approved <today>.` on its status line. The page keeps
+//       its mode, and a page that is a link stays one: the file it names is written.
 //   what-matters.mjs gain --home <project home>
 //       Adds up the `**Page tally:**` lines of the run records written since the page was
 //       approved, and counts the defects a re-test labelled as missed by an earlier pass.
@@ -30,7 +31,7 @@
 // Reads only, except `approve`, which writes under <project home> alone. Exit 0 ok, 1 a
 // problem (lint problems, a draft that does not pass, a failed case), 2 a usage error.
 // Needs Node 18 or newer and git.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, chmodSync, chownSync, copyFileSync, lstatSync, realpathSync, symlinkSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmSync, mkdtempSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -402,6 +403,21 @@ function cmdMatch(o) {
 
 // ---------- approve ----------
 
+// Writes the page whole: a new file renamed over the old one, which keeps its mode, its owner where the
+// system lets it, and its place when it is a link (the file it names is written).
+function rewrite(file, text) {
+  if (!existsSync(file)) { writeFileSync(file, text); return; }
+  const at = realpathSync(file);
+  const old = statSync(at);
+  const tmp = `${at}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode: 0o600 });
+    try { chownSync(tmp, old.uid, old.gid); } catch { /* not ours to give */ }
+    chmodSync(tmp, old.mode & 0o777);
+    renameSync(tmp, at);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+
 function cmdApprove(o) {
   const home = need(o, 'home');
   const draftDir = path.join(home, 'onboarding', 'draft');
@@ -419,11 +435,11 @@ function cmdApprove(o) {
   if (existsSync(livePage) || existsSync(liveAreas)) {
     replaced = path.join(home, 'onboarding', 'replaced', stamp());
     mkdirSync(replaced, { recursive: true });
-    if (existsSync(livePage)) renameSync(livePage, path.join(replaced, PAGE));
+    if (existsSync(livePage)) copyFileSync(livePage, path.join(replaced, PAGE));
     if (existsSync(liveAreas)) renameSync(liveAreas, path.join(replaced, 'areas'));
   }
   const text = readFileSync(draftPage, 'utf8').replace('Draft, not approved.', `Approved ${today()}.`);
-  writeFileSync(livePage, text);
+  rewrite(livePage, text);
   rmSync(draftPage);
   const draftAreas = path.join(draftDir, 'areas');
   if (existsSync(draftAreas)) renameSync(draftAreas, liveAreas);
@@ -632,7 +648,14 @@ ${body}
 
     // a second approval keeps what it replaced
     writeSet(draft, 'Draft, not approved.');
+    const livePage = path.join(home, PAGE);
+    const synced = path.join(tmp, 'synced', 'page.md');
+    put(synced, readFileSync(livePage, 'utf8'));
+    chmodSync(synced, 0o600);
+    rmSync(livePage);
+    symlinkSync(synced, livePage);
     r = run(['approve', '--home', home], repo);
+    ok('a page that is a link stays one, as private, with the new text in the file it names', lstatSync(livePage).isSymbolicLink() && (statSync(synced).mode & 0o777) === 0o600 && readFileSync(synced, 'utf8').includes(`Approved ${today()}.`) && readdirSync(path.dirname(synced)).length === 1, r.out);
     const kept = existsSync(path.join(home, 'onboarding', 'replaced')) ? readdirSync(path.join(home, 'onboarding', 'replaced')) : [];
     ok('a second approval keeps the replaced page', r.code === 0 && kept.length === 1 && existsSync(path.join(home, 'onboarding', 'replaced', kept[0], PAGE)) && existsSync(path.join(home, 'onboarding', 'replaced', kept[0], 'areas/invoices.md')), r.out);
 
