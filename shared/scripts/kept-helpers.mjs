@@ -88,12 +88,13 @@
 // to" names a page the map leaves out loses that part. Both counts go on the last line. The old file is copied to
 // notes.md.<stamp>.bak first. A --route the safety rules refuse gets a `route left out:` line. It
 // never stops setup: a last `Warm-up:` line says what it did, or `Warm-up: not done: <why>`; exit 0, 2 on
-// a usage error. It works in a folder of its own (--work, else a temporary one it deletes), with the
-// sign-in states deleted at its end.
+// a usage error. It works in a folder of its own: --work names one that is not there yet (it makes it, and
+// leaves it), else a temporary one it deletes. The sign-in states go in a temporary folder of their own,
+// deleted at its end, and within seconds when it is stopped (check and keep do the same).
 //
 // Writes only in the run folder and the library (and helpers/page-dropped/ beside it); warmup also writes
 // the notes file and its work folder.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -359,6 +360,7 @@ function runChecks(run, known, members, opts, label) {
   if (!members.length) return results;
   const browser = `helpers-${label}`;
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-helpers-'));
+  const letGo = removeIfStopped(stateDir);
   const stateFile = path.join(stateDir, 'state.json');
   try {
     const failed = (opts.login || realLogin)(opts.app.user, stateFile, opts.cwd);
@@ -414,6 +416,7 @@ function runChecks(run, known, members, opts, label) {
   } finally {
     pwCall(run, [`-s=${browser}`, 'close'], 30);
     fs.rmSync(stateDir, { recursive: true, force: true });
+    letGo();
   }
 }
 
@@ -492,10 +495,50 @@ function withLock(dir, fn) {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { /* gone */ } }
 }
 
+// The file a path leads to, links followed, also when that file is not there (yet).
+function linkEnd(file) {
+  let at = path.resolve(file);
+  for (let n = 0; n < 40; n++) {
+    let to;
+    try { to = fs.readlinkSync(at); } catch { break; }
+    // A relative link starts at the real folder it is in.
+    let dir = path.dirname(at);
+    try { dir = fs.realpathSync(dir); } catch { /* as written */ }
+    at = path.resolve(dir, to);
+  }
+  return at;
+}
+
+// Removes these folders when this process is gone, however it was stopped: the commands here wait in
+// spawnSync, where no signal handler runs. A shell of its own holds a pipe from this process and waits for
+// its end. A sign-in still running may write its state after that and makes the folder again, so the
+// shell looks for as long as one may take (realLogin). Returns what lets the shell go; call it once the
+// folders, the first of them above all, are removed.
+function removeIfStopped(...dirs) {
+  const sh = spawn('/bin/sh', ['-c', 'cat >/dev/null; [ -e "$1" ] || exit 0; n=0; while [ $n -lt 160 ]; do rm -rf "$@"; sleep 1; n=$((n + 1)); done', 'sh', ...dirs], { cwd: '/', detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  sh.on('error', () => {});
+  sh.stdin.on('error', () => {});
+  sh.unref();
+  sh.stdin.unref();
+  return () => sh.stdin.destroy();
+}
+
+// Written whole beside the file, then renamed over it, so a reader never sees half. The file keeps its
+// place and who may read it: a link stays a link (the file it names is written), and the new file gets the
+// old one's mode, and its owner and group where the system lets it.
 function writeAtomic(file, text) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
+  const at = linkEnd(file);
+  let old = null;
+  try { old = fs.statSync(at); } catch { /* a new file */ }
+  const tmp = `${at}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, old ? { mode: 0o600 } : {});
+    if (old) {
+      try { fs.chownSync(tmp, old.uid, old.gid); } catch { /* not ours to give */ }
+      fs.chmodSync(tmp, old.mode & 0o777);
+    }
+    fs.renameSync(tmp, at);
+  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 }
 
 // ---------- the commands ----------
@@ -1429,6 +1472,25 @@ function inRepo(file, root) {
   return mine !== null && common(from) === mine;
 }
 
+// Why the map may not be written to a notes file, or null. The map never lands in a repository: not in the
+// one under test (inRepo), nor, where the file really is (links followed), in any git work tree that does
+// not ignore it, or the .bak copy made beside its name.
+function notesStop(notes, root) {
+  if (!notes) return null;
+  const end = linkEnd(notes);
+  if (inRepo(notes, root) || inRepo(end, root)) return { line: `${notes} is in the repository (a repo config's notes.md)`, last: 'the notes are in the repository' };
+  if (end !== path.resolve(notes) && !fs.existsSync(path.dirname(end))) return { line: `${notes} links to ${end}, whose folder is not there`, last: 'the notes link leads nowhere' };
+  for (const f of [end, `${path.resolve(notes)}.${stampNow()}.bak`]) {
+    let dir = path.dirname(f);
+    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const top = git('rev-parse', '--show-toplevel');
+    if (top.status !== 0 || !top.stdout.trim()) continue;
+    if (git('check-ignore', '-q', '--', path.relative(dir, f)).status !== 0) return { line: `${notes} is in a git repository (${top.stdout.trim()}) that does not ignore ${f === end ? 'it' : 'its .bak copies'}`, last: 'the notes are in a repository' };
+  }
+  return null;
+}
+
 // What the merge did to old map lines, for the screens: and Warm-up: lines, or ''.
 const oldLines = (dropped, rewritten) => [
   dropped.length && `${plural(dropped.length, 'old map line')} left out (test data, or a page the app sent the ready page on to)`,
@@ -1452,12 +1514,12 @@ export function warmup(opts = {}) {
   const alone = !have.length;
   let top = opts.root;
   if (!top) { try { top = execFileSync('git', ['-C', opts.cwd || '.', 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { top = null; } }
-  const repoNotes = inRepo(notes, top);
-  const notWritten = `screens: not written: ${notes} is in the repository (a repo config's notes.md), and the map holds what the test users saw, so it stays out of tracked files`;
+  const stop = notesStop(notes, top);
+  const notWritten = stop && `screens: not written: ${stop.line}, and the map holds what the test users saw, so it stays out of tracked files`;
   if (opts.dryRun) {
     say(alone ? `warm-up: runs by itself: ${library} holds no helper yet` : `warm-up: offered: ${library} holds ${plural(have.length, 'helper')}, so it runs only on a yes (warmup --again)`);
     const n = screensIn(notes);
-    say(!notes ? 'screens: no notes.md, so there is no map to write' : repoNotes ? notWritten : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
+    say(!notes ? 'screens: no notes.md, so there is no map to write' : stop ? notWritten : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
     return lines;
   }
   if (!alone && !opts.again) {
@@ -1467,10 +1529,16 @@ export function warmup(opts = {}) {
   say(alone ? `warm-up: ${library} holds no helper yet, so the warm-up runs` : `warm-up: run again on a yes; ${library} holds ${plural(have.length, 'helper')}, which stay as they are`);
   const starters = readStarters(opts.starters || STARTERS);
   const work = opts.work ? path.resolve(opts.work) : fs.mkdtempSync(path.join(os.tmpdir(), 'kept-warmup-'));
-  const auth = path.join(work, '.auth');
+  // Made by one mkdir, so the folder is this run's alone: never one with files in it, nor one another warm-up uses.
+  if (opts.work && opts.newWork) {
+    try { fs.mkdirSync(path.dirname(work), { recursive: true }); fs.mkdirSync(work); } catch (e) { throw new Usage(e.code === 'EEXIST' ? `--work names ${opts.work}, which is there already: name a new folder, which the warm-up makes` : `--work: ${oneLine(e.message)}`); }
+  }
+  // The sign-in states go in a folder of this run's own, never under --work: what is deleted at the end is
+  // only what this run wrote.
+  const auth = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-warmup-auth-'));
+  const letGo = removeIfStopped(auth, ...(opts.work ? [] : [work]));
   const problems = [];
   try {
-    fs.mkdirSync(auth, { recursive: true });
     let info;
     try { info = opts.info || projectInfo(opts.cwd); } catch (e) { throw new Error(`the config could not be read: ${oneLine(e.stderr || e.message, 160)}`); }
     const root = top || opts.cwd;
@@ -1576,7 +1644,7 @@ export function warmup(opts = {}) {
     const dropped = [];
     const rewritten = [];
     if (!notes) screensLine = 'screens: no notes.md, so the map was not written';
-    else if (repoNotes) screensLine = notWritten;
+    else if (stop) screensLine = notWritten;
     else if (!entries.length) screensLine = `screens: none reached, so ${notes} was left as it was`;
     else {
       const intro = `Mapped by setup's warm-up on ${today()}${sha ? ` at ${sha}` : ''}, signed in as one test user of each role (${[...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))].join(', ')}), opening each route read only. Routes, and only the labels two test users see alike.`;
@@ -1590,13 +1658,14 @@ export function warmup(opts = {}) {
     }
     say(screensLine);
     const roleNames = [...new Set(roles.filter((r) => r.visits.length).map((r) => r.role))];
-    say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${repoNotes ? 'map not written (the notes are in the repository)' : `${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}${oldLines(dropped, rewritten)}`}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
+    say(`Warm-up: ${kept.length} of ${candidatesN} starter helpers kept${leftOut.length ? ` (left out: ${leftOut.join(', ')})` : ''}; ${stop ? `map not written (${stop.last})` : `${plural(entries.length, 'screen')} mapped${roleNames.length ? ` for ${roleNames.join(', ')}` : ''}${oldLines(dropped, rewritten)}`}${problems.length ? `; ${problems.join('; ')}` : ''}.`);
   } catch (e) {
     if (e instanceof Usage) throw e;
     say(`Warm-up: not done: ${oneLine(e.message, 240)}`);
   } finally {
     fs.rmSync(auth, { recursive: true, force: true });
     if (!opts.work) fs.rmSync(work, { recursive: true, force: true });
+    letGo();
   }
   return lines;
 }
@@ -1681,6 +1750,11 @@ async function selfTest() {
     write(path.join(odd, ODD[1]), 'two\n'); write(path.join(odd, ODD[2]), 'two\n'); write(path.join(odd, 'src/páginas/x.js'), 'new\n');
     write(path.join(odd, ODD[3]), 'two\n');
     expect('changed files with quotes, accents, tabs and spaces are named as they are', changedFiles(oddBase, null, odd).sort(), [...ODD, 'src/páginas/x.js'].sort());
+
+    // A rewrite keeps who may read a file, and a link stays a link.
+    write(path.join(tmp, 'wa', 'real.md'), 'one\n'); fs.chmodSync(path.join(tmp, 'wa', 'real.md'), 0o640); fs.symlinkSync(path.join(tmp, 'wa', 'real.md'), path.join(tmp, 'wa', 'link.md'));
+    writeAtomic(path.join(tmp, 'wa', 'link.md'), 'two\n');
+    expect('a rewrite keeps the mode, and writes the file a link names', [fs.readFileSync(path.join(tmp, 'wa', 'real.md'), 'utf8'), (fs.statSync(path.join(tmp, 'wa', 'real.md')).mode & 0o777).toString(8), fs.lstatSync(path.join(tmp, 'wa', 'link.md')).isSymbolicLink(), fs.readdirSync(path.join(tmp, 'wa')).length], ['two\n', '640', true, 2]);
 
     const library = path.join(tmp, 'home', 'helpers', 'page');
     const kept = (name, decl, check, touches = 'any page') => write(path.join(library, `${name}.js`), [
@@ -1996,12 +2070,15 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     };
     expect('warm-up: one user of each role, the default first', visitUsers(winfo).map((u) => `${u.role}:${u.id}`), ['member:member@test', 'admin:admin@test', 'viewer:viewer@test']);
     expect('warm-up: a second user of the default role, when the config lists one', [peerOf(winfo), peerOf({ ...winfo, list: winfo.list.filter((u) => u.id !== 'other@test') })], [{ id: 'other@test', role: 'member', peer: true }, null]);
-    const wlogin = (user, stateFile) => { if (user === 'viewer@test') return 'the sign-in as viewer@test failed (exit 2)'; fs.writeFileSync(stateFile, JSON.stringify({ user })); return null; };
+    const states = [];
+    const wlogin = (user, stateFile) => { states.push(stateFile); if (user === 'viewer@test') return 'the sign-in as viewer@test failed (exit 2)'; fs.writeFileSync(stateFile, JSON.stringify({ user })); return null; };
     const whome = path.join(tmp, 'whome');
     const wlib = path.join(whome, 'helpers', 'page');
     const wnotes = path.join(whome, 'notes.md');
     write(wnotes, '## Known failures\n\n## App quirks\n- A quirk.\n\n## Screens\n- `/team` Team: an old line.\n- `/old` Old: a line a person wrote.\n\n## Words\n- Use: team.\n');
     const wopts = { cwd: wrepo, root: wrepo, library: wlib, notes: wnotes, routes: ['reports', '/logout'], work: wwork, starters, info: winfo, login: wlogin };
+    fs.chmodSync(wnotes, 0o600);
+    write(path.join(wwork, '.auth', 'other.json'), 'a state of another run\n');
     const notesBefore = fs.readFileSync(wnotes, 'utf8');
     const dry = warmup({ ...wopts, dryRun: true });
     expect('warm-up: a dry run on an empty library says it runs by itself', dry[0], `warm-up: runs by itself: ${wlib} holds no helper yet`);
@@ -2035,8 +2112,36 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect("warm-up: a person's line for another route stays, the old line of a mapped route goes", [screens.includes('- `/old` Old: a line a person wrote.'), notesAfter.includes('an old line')], [true, false]);
     expect('warm-up: the other headings stay, in their order', notesAfter.split('\n').filter((x) => x.startsWith('## ')), ['## Known failures', '## App quirks', '## Screens', '## Words']);
     expect('warm-up: the old notes are copied first', fs.readdirSync(whome).filter((f) => /^notes\.md\.\d{8}-\d{6}\.bak$/.test(f)).length, 1);
-    expect('warm-up: no sign-in state is left', fs.existsSync(path.join(wwork, '.auth')), false);
+    expect('warm-up: no sign-in state of its own is left, and another run\'s stays', [states.length > 2, states.filter((f) => fs.existsSync(path.dirname(f))), fs.readdirSync(path.join(wwork, '.auth'))], [true, [], ['other.json']]);
+    expect('warm-up: a private notes file stays private', (fs.statSync(wnotes).mode & 0o777).toString(8), '600');
     expect('warm-up: the last line is for the summary', w1[w1.length - 1], /^Warm-up: 3 of 5 starter helpers kept \(left out: needsTable, usesNeeds\); 5 screens mapped for member, admin; viewer: /);
+
+    // --work names a new folder, made only when the warm-up runs.
+    const cli = (...args) => { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'warmup', '--library', wlib, '--notes', wnotes, ...args], { cwd: wrepo, encoding: 'utf8' }); return [r.status, r.stdout]; };
+    const inWork = () => fs.readdirSync(wwork, { recursive: true }).length;
+    const workBefore = inWork();
+    const taken = cli('--again', '--work', wwork);
+    expect('warm-up: a --work folder that is there is refused, nothing written in it', [taken[0], /is there already: name a new folder/.test(taken[1]), inWork() === workBefore], [2, true, true]);
+    expect('warm-up: one that is only offered makes no --work folder', [cli('--work', path.join(tmp, 'new-work'))[0], fs.existsSync(path.join(tmp, 'new-work'))], [0, false]);
+
+    // Stopped while a sign-in runs, even by a signal nothing can catch: the folder of the states goes, also when
+    // the sign-in left behind writes its state after that.
+    const stopTmp = path.join(tmp, 'stop-tmp');
+    fs.mkdirSync(stopTmp);
+    const late = path.join(tmp, 'late.mjs');
+    write(late, `import fs from 'node:fs'; import path from 'node:path'; import { spawn, spawnSync } from 'node:child_process'; import { pathToFileURL } from 'node:url';
+const m = await import(pathToFileURL(${JSON.stringify(fileURLToPath(import.meta.url))}).href);
+const login = (user, f) => { fs.writeFileSync(f, '{}'); spawn('/bin/sh', ['-c', 'sleep 2; mkdir -p "$(dirname "$1")"; echo late > "$1"; echo > "$2"', 'sh', f, ${JSON.stringify(path.join(tmp, 'late.done'))}], { detached: true, stdio: 'ignore' }).unref(); fs.writeFileSync(${JSON.stringify(path.join(tmp, 'late.at'))}, ''); spawnSync('sleep', ['30']); return null; };
+m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, library: ${JSON.stringify(path.join(tmp, 'late-lib'))}, notes: ${JSON.stringify(path.join(tmp, 'late-notes.md'))}, work: ${JSON.stringify(wwork)}, starters: ${JSON.stringify(starters)}, info: { baseURL: 'http://localhost:3000', def: 'a', ids: ['a'], list: [{ id: 'a', role: 'member' }], readyOf: () => ({ path: '/' }) }, login });
+`);
+    const until = async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return fn(); };
+    const held = spawn(process.execPath, [late], { env: { ...process.env, TMPDIR: stopTmp }, stdio: 'ignore' });
+    const reachedLogin = await until(() => fs.existsSync(path.join(tmp, 'late.at')), 20000);
+    const during = fs.readdirSync(stopTmp).length;
+    held.kill('SIGKILL');
+    const wroteLate = await until(() => fs.existsSync(path.join(tmp, 'late.done')), 20000);
+    await until(() => !fs.readdirSync(stopTmp).length, 10000);
+    expect('warm-up: stopped, it leaves no sign-in state behind', [reachedLogin, during, wroteLate, fs.readdirSync(stopTmp)], [true, 1, true, []]);
 
     // Run again: offered only, until --again; then nothing in the library is written over.
     const libBefore = fs.readdirSync(wlib).map((f) => fs.readFileSync(path.join(wlib, f), 'utf8')).join('');
@@ -2244,7 +2349,7 @@ if (isMain()) {
     } else if (cmd === 'warmup') {
       const f = flags(args);
       if (f.rest.length || f.user || f.base || f.sha) throw new Usage(usage);
-      console.log(warmup({ cwd: process.cwd(), library: f.library, notes: f.notes, routes: f.routes, work: f.work, again: f.again, dryRun: f.dryRun }).join('\n'));
+      console.log(warmup({ cwd: process.cwd(), library: f.library, notes: f.notes, routes: f.routes, work: f.work, newWork: true, again: f.again, dryRun: f.dryRun }).join('\n'));
     } else if (['check', 'candidates', 'keep'].includes(cmd)) {
       const f = flags(args);
       if (f.rest.length !== 1 || f.notes || f.routes || f.work || f.again || f.dryRun) throw new Usage(usage);
