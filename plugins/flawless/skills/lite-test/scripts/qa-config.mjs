@@ -1875,7 +1875,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     if (!held) {
       const group = lockGroup(lock);
       const o = lockOwner(lock);
-      console.log(group ? `UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds ${lock}; nothing applied; ${waitOrStop(group)}`
+      console.log(group ? `UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds ${lock} until ${localTime(statSync(lock, { throwIfNoEntry: false })?.mtimeMs + LOCK_STALE_MS)} at most; nothing applied; ${waitOrStop(group)}`
         : o && o.hold === true && o.what === 'apply' && !pidAlive(o.pid) ? `UNKNOWN a process the apply of an earlier migrate started outside its process group may still apply its migrations, so ${lock} stays until ${localTime(o.until)}; nothing applied`
           : `UNKNOWN another apply holds ${lock} (a second run on this project, or a lock left behind); nothing applied`);
       return 2;
@@ -3557,7 +3557,7 @@ done; exit 0
   {
     const code = await waited.done;
     const group = (/kill -TERM -(\d+)/.exec(waitLeft) || [])[1];
-    migCheck('a migrate that gives up on a lock an earlier apply\'s leftover keeps names its group and stop command', code === 2 && waited.o.startsWith(`UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds `) && waited.o.trim().endsWith(`stop it with: kill -TERM -${group}`), `exit ${code}; ${waited.o.trim()}`);
+    migCheck('a migrate that gives up on a lock an earlier apply\'s leftover keeps names its group, the same deadline and the stop command', code === 2 && waited.o.startsWith(`UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds `) && (/ until (.*) at most; nothing applied; /.exec(waited.o) || [])[1] === (/ until (.*) at most; /.exec(waitLeft) || [0, '-'])[1] && waited.o.trim().endsWith(`stop it with: kill -TERM -${group}`), `exit ${code}; ${waited.o.trim()}`);
     stopGroup(waitLeft);
     rmSync(waitHome, { recursive: true, force: true });
   }
