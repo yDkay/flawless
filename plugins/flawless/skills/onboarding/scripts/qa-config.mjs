@@ -1953,8 +1953,8 @@ function planTidy(ticket, given) {
     const head = (p) => p.slice(0, p.length - tail(p).length);
     if (head(a.to) !== head(to) || !a.from.endsWith(tail(a.to))) return false;
     try {
-      const x = lstatSync(path.join(ticket, a.from));
-      const y = lstatSync(path.join(ticket, `${a.from.slice(0, a.from.length - tail(a.to).length)}${tail(to)}`));
+      const x = lstatSync(path.join(ticket, a.from), { bigint: true });
+      const y = lstatSync(path.join(ticket, `${a.from.slice(0, a.from.length - tail(a.to).length)}${tail(to)}`), { bigint: true });
       return x.ino === y.ino && x.dev === y.dev;
     } catch { return false; }
   };

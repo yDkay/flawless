@@ -1230,8 +1230,6 @@ const safeText = (s) => { const t = clean(s); return t && t.length <= 60 && !/\d
 // A nav link's label, its count badge ("Inbox (3)", "Inbox3") taken off first.
 const safeLabel = (s) => safeText(clean(s).replace(/\s*\(?\d+\)?$/, ''));
 const reachedOk = (v, route) => !v.error && !v.skip && (v.status == null || v.status < 400) && normRoute(v.path || '') === route && !v.signIn && !(v.heading && ERROR_PAGE.test(v.heading));
-// Why a role does not reach a screen. A screen it is sent to is named only when the map vouches for that
-// route (mapRoutes) and it passes the route and data checks, so a user's own page never is.
 // Whether a user's visit failed for a route: the page gave no answer, the visit stopped before it, or the ready
 // page, whose nav gives the links, could not be read.
 const visitMissed = (r, route) => {
@@ -1240,6 +1238,8 @@ const visitMissed = (r, route) => {
   const mine = r.visits.filter((v) => normRoute(v.route) === route);
   return mine.length ? mine.every((v) => v.error) : !!r.lost;
 };
+// Why a role does not reach a screen. A screen it is sent to is named only when the map vouches for that
+// route (mapRoutes) and it passes the route and data checks, so a user's own page never is.
 const whyNot = (v, vouched = new Set()) => {
   if (v.error) return 'could not open it';
   if (v.signIn) return 'is sent to sign-in';
