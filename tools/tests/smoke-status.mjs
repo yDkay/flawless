@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // The ready page's own answer, in a real browser: the loader's smoke and lite-test's generated ready
 // scripts fail a ready page that answers 400 or more, even when it shows the ready signal, unless
-// ready.allowStatus names that status. And a sign-in that did not hold: smoke and login fail a ready page that
-// gives the user the sign-in page a signed-out visitor gets, and nothing else; the state login saves still works.
+// ready.allowStatus names that status.
 //
 //   node tools/tests/smoke-status.mjs --self-test
 //
@@ -12,6 +11,9 @@
 // ready scripts against the same app. HOME is a scratch folder too; Playwright's browser cache stays the
 // real one (PLAYWRIGHT_BROWSERS_PATH, else the platform's default under the real home). tools/test.mjs
 // runs it in the browser group.
+//
+// And a sign-in that did not hold: smoke and login fail a ready page that gives the user the sign-in page a
+// signed-out visitor gets, and nothing else; the state login saves still opens the app.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
