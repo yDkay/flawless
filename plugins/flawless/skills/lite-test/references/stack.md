@@ -202,10 +202,12 @@ a different app, with no error. Before any runtime claim after a gap (a
 pause answered later, a long subagent wait), and before the first case
 of every subagent, the served-code check runs. It has two parts.
 
-1. **Branch and sha**, always:
+1. **Branch, sha and working tree**, always:
    `git -C <repo root> branch --show-current` and
    `git -C <repo root> rev-parse --short HEAD` must equal the run's branch
-   and sha.
+   and sha, and `tree-id.mjs compare` must print `same`: no file edited
+   since `<run folder>/tree-id.txt` was recorded (exit 2: its line
+   says why; only the session records again, a file that is gone).
 2. **A branch-only marker**, when one can be had. Pick a file the branch
    changed and a string the branch added to it that the app serves (a
    new label, a new identifier in a client file, a new route). When
@@ -224,7 +226,7 @@ of every subagent, the served-code check runs. It has two parts.
 
 The run's session writes both parts as one command for the dispatches,
 for example
-`test "$(git -C '<repo root>' branch --show-current)" = '<branch>' && test "$(git -C '<repo root>' rev-parse --short HEAD)" = '<sha>' && (cd '<repo root>' && node '<skill>/scripts/qa-config.mjs' served '<file>' '<text>')`,
+`test "$(git -C '<repo root>' branch --show-current)" = '<branch>' && test "$(git -C '<repo root>' rev-parse --short HEAD)" = '<sha>' && (cd '<repo root>' && node '<skill>/scripts/qa-config.mjs' served '<file>' '<text>') && node '<skill>/scripts/tree-id.mjs' compare '<repo root>' '<run folder>/tree-id.txt'`,
 and runs it once itself before the first dispatch.
 
 With `app.servesWorkingTree` false (the app runs from a build or an
@@ -234,7 +236,26 @@ proven to be this branch".
 
 A failed check is `BRANCH CHANGED`: a subagent stops and returns it for
 the case it was on and every one after; the run's session tells the
-three cases apart (`SKILL.md`, step 4).
+cases apart (`SKILL.md`, step 4).
+
+**Edits during the run.** The run stops only for an edit that can change
+what the app does.
+
+- A file a tool or the app wrote (build output, a generated file or
+  schema dump, data the app saves), or that the app does not serve (docs,
+  tests, CI files), is no miss: read the change (`git diff HEAD -- <file>`,
+  or a new file itself). Whoever runs the check leaves it out and goes on:
+  `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
+  (or a folder the app alone fills, ending in `/`).
+- Any other edit, before a case has run: the session takes it in with no
+  pause (`tree-id.mjs renew '<repo root>' '<run folder>/tree-id.txt'`),
+  and the file joins the dirty files.
+- Later, it pauses, once a run: the user finishes the edits, uncommitted,
+  or puts them back, and says "continue". Files still named are taken in: marked
+  cases whose code they reach run again, and other marks' `## Cases`
+  lines add `tested before the edits to <files>`. From then on the tree
+  part is out of the command; `compare` runs once before step 6, for
+  the Run on line.
 
 ## Signing in
 

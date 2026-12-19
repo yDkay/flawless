@@ -155,7 +155,8 @@ with the dispatch's `HEAD:` sha, never the working tree, which another
 session may be changing. Base code is read at the merge base,
 `git show <base sha>:<file>` (`references/hosts.md`, The base sha),
 never the tip of the base branch. When the working tree is dirty in a
-file a citation needs, and that file differs from the recorded sha,
+file a citation needs, that file differs from the recorded sha, and no
+`skip` line of `<run folder>/tree-id.txt` covers it,
 what was served may not be what the sha shows. Then a subagent returns
 `BRANCH CHANGED` for that file and you note it the same way; the texts
 still cite the recorded sha, and the report names the file under
@@ -165,7 +166,8 @@ Reading code for a dirty start instead: check that the branch and the
 short HEAD are the recorded ones and that the tree matches its identity
 file (`tree-id.mjs compare`), then read the working tree, and a
 mismatch is the same `BRANCH CHANGED`. Before you return, run
-`tree-id.mjs compare` once more on a dirty run: files it names were
+`tree-id.mjs compare` once more, on a clean start too: what it says is
+left out goes on the Run on line, and other files it names were
 edited after the audit's last check, so the report names them
 under Blocked and the message's To do names them (6.2) (`Working tree edited after the audit: <files>`), never as
 tested.
@@ -1290,7 +1292,7 @@ the user must decide; everything below them is detail to look up:
 **Verdict:** <the verdict option's words>, <the counting clause (below)>.
 - <the bullets of phase 3's step 7 that apply, each one line>
 
-**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>, when your dispatch's `WORKING TREE:` reads `dirty` (section 3.3, The dirty files)><, PR head `<sha>` when the digest shows a different one>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when the PR's state is merged><, shared database kept read-only: the config does not set `data.sharedDatabase`, when the dispatch's write mode says so>
+**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>, when your dispatch's `WORKING TREE:` reads `dirty` (section 3.3, The dirty files)><, edits left out: <the paths `compare` gives>><, PR head `<sha>` when the digest shows a different one>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when the PR's state is merged><, shared database kept read-only: the config does not set `data.sharedDatabase`, when the dispatch's write mode says so>
 
 **On your behalf:** <one line, from your dispatch's `MIGRATIONS:` line, the run record's Data lines and the leads' NOTES: the migrations applied to <the database> and when< (<name> breaks other branches on a shared database until this one merges: tell the team)>; the columns and tables put back for a database newer than the branch (the `put back` part of that line); the app the run started, with its stop command (the `app started` part); the settings and roles changed and put back; the contacts made up for the users signed in as; the outside requests stood in for, with what that did not prove; any choice the run made by default where it could have asked. The line omitted when the run did none of these.>
 
@@ -1474,7 +1476,9 @@ the report of 6.1 and the files this phase wrote; nothing in it is new.
 - **To do** (10.3), from the report, each kind only when it applies:
   a ruling under "For you to rule on" whose other reading changes the
   verdict words, a defect, or a severity (item 1); the files a code
-  read found changed or that were edited after the audit (item 2); the
+  read found changed, that were edited after the audit, or that
+  `compare` gives as left-out `code:`, but not a schema dump the run's
+  own `migrate` wrote (item 2); the
   `It covers <t> of <N> items` line of a run under `none, most of the
   change could not be tested` (item 4); each `Resting on a product rule
   alone` and `Page disagrees` defect (item 5); with

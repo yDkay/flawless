@@ -197,13 +197,15 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   (when it exists and holds a `run-record.md`, the first of `-r2`, `-r3`,
   `-r4` and so on that holds none),
   written as an absolute path from here on, with its `agents/` folder,
-  `started` holding step 0's `<start time>`, and `pauses` holding only
-  the pauses that came before it, as `SKILL.md` step 0 makes a run
+  `started` holding step 0's `<start time>`, `pauses` holding only
+  the pauses that came before it, and the tree's `tree-id.txt`, as
+  `SKILL.md` step 0 makes a run
   folder, so `Took:` counts step 0 and R0 too;
   the round's files take the same name, or the next unused `-r<j>` in
   the ticket folder when R6 (The files) finds one of that name there. A
   restart at R0 later in this
-  retest keeps this folder, its `started`, and its `pauses`.
+  retest keeps this folder, its `started`, and its `pauses`, and renews
+  `tree-id.txt`.
 
 ## R1. The delta and the developer's notes
 
@@ -415,11 +417,13 @@ Otherwise go on in the same turn, without asking.
 ### `local-head`
 
 No git change: the checkout is the head under re-test. When `HEAD` is no
-longer `<head sha>` (a commit or a pull while the code check ran), the
+longer `<head sha>` (a commit or a pull while the code check ran), or
+the code was edited since R0 (`stack.md`, Edits during the run), the
 retest starts again at R0, so the browsers never test code the check did
 not read. That restart happens at most once: a head that moves again
 before any browser opens stops the retest with one line (the branch is
-still moving; run `/flawless:lite-test retest` once it settles).
+still moving; run `/flawless:lite-test retest` once it settles); an edit
+goes by that section.
 
 ### `remote-fast-forward`: the one git change lite makes
 
@@ -463,7 +467,9 @@ once, as for `local-head`. Then:
   fetch run, `base-ref.sh` and the base sha first, once more), since their commands may have moved
   `<remote>/<branch>` or `HEAD`.
 
-**After the merge,** `HEAD` is `<head sha>`, so R0's base sha, read
+**After the merge,** `renew` the tree's record when `compare` names only
+`HEAD moved`. `HEAD` is `<head sha>`, so
+R0's base sha, read
 from `<head sha>`, already counts a base the developer merged in: pass
 it to the dispatches below.
 
@@ -511,8 +517,8 @@ it to the dispatches below.
 Prepare the round folder: `node "<skill>/scripts/run-folder.mjs" "<round folder>"`
 (`browser.md`, The run folder). The served-code check is built again
 for this round (`stack.md`, Served code): the branch and `<head sha>`
-(never the record's sha, which the new commits replaced), and the
-marker of the record's `Served check:` line (its `## Cases` appendix)
+(never the record's sha, which the new commits replaced), the round
+folder's `tree-id.txt`, and the marker of the record's `Served check:` line (its `## Cases` appendix)
 when it still answers; when it does not (the new commits changed that
 file), a new marker, a string the delta added when there is one. Run
 it once yourself.
@@ -832,7 +838,7 @@ left out when empty:
 ````markdown
 **Verdict (suggested):** <the verdict option's words>, <the clause of R5: fixed, still happen, new, the names, the questions when above zero>.
 
-**Re-test of** `<branch>` at HEAD `<head sha>`<, fast-forwarded from `<old head>` / already there>, anchored on `<anchor>` (`<the record's file name>`<, as posted on the ticket <date>>), <TICKET>, PR <id> / no PR
+**Re-test of** `<branch>` at HEAD `<head sha>`<, fast-forwarded from `<old head>` / already there><, <files> edited during the round><, edits left out: <the paths `compare` gives>>, anchored on `<anchor>` (`<the record's file name>`<, as posted on the ticket <date>>), <TICKET>, PR <id> / no PR
 **Took:** <m> min of work<, plus <p> min waiting on you> (worked out as `SKILL.md` step 6 says, from the round folder's `started` and `pauses`)
 
 <the code-check message of R2, as printed>
@@ -874,7 +880,8 @@ nothing else:
 
 - **The verdict**: `**Verdict (suggested):**` and its clause, word for
   word.
-- **To do** (10.3): with `qa`, the untestable defects, which the round
+- **To do** (10.3): files edited or left out, as in a run (`output.md`
+  9.2, item 2); with `qa`, the untestable defects, which the round
   comment leaves out (item 9); each `Resting on a product rule alone`
   and `Page disagrees` defect (item 5); with a new defect, the
   suggested severities line (item 6); with `qa`, the chat drafts

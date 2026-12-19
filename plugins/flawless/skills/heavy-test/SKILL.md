@@ -541,7 +541,7 @@ RULE: do not end a turn while any STEP is PENDING, except to wait for your own s
 Right after each lead's dispatch goes out, write its lines (all but the
 first) to `heavy-test-dispatch.txt` next to the state file. After a
 compaction, those lines and the state file rebuild the next dispatch:
-re-read HEAD and WORKING TREE; set STEP, INPUTS, STACK, BLOCKED SO FAR,
+re-read HEAD, and WORKING TREE as lead-dispatch.md says; set STEP, INPUTS, STACK, BLOCKED SO FAR,
 USER, AGENTS FILE, and RESUME for the new lead; take OPTIONS, SWEEP,
 DATA WRITES, BROWSERS, MIGRATIONS, and RUN FOLDER from the state file; for step 2,
 apply lead-dispatch.md's run-folder rule; update PLAYWRIGHT CLI when

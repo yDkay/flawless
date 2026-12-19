@@ -307,12 +307,21 @@ export function checkScript(decls, members, app) {
     'const __khReady = async () => {',
     '  const t0 = Date.now();',
     '  const left = () => Math.max(1000, __khR.timeoutMs - (Date.now() - t0));',
-    "  const res = await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs });",
-    // An error page is no ready page: its helpers are not checked, rather than failed.
-    "  const status = res ? res.status() : null;",
-    "  if (status !== null && status >= 400 && !__khR.allowStatus.includes(status)) throw new Error('the ready page answered ' + status + ' at ' + page.url());",
-    "  if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
-    "  if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
+    // An error page is no ready page: its helpers are not checked, rather than failed. The last answer of a
+    // main-frame navigation counts too, as in smoke: the page can move on by itself to an error page.
+    '  let last = null;',
+    "  const onAnswer = (a) => { try { if (a.request().isNavigationRequest() && a.frame() === page.mainFrame()) last = a; } catch { /* a frame that is gone */ } };",
+    "  const failed = (a) => { if (a && a.status() >= 400 && !__khR.allowStatus.includes(a.status())) throw new Error('the ready page answered ' + a.status() + ' at ' + page.url()); };",
+    "  if (page.on) page.on('response', onAnswer);",
+    '  let missed = null;',
+    '  try {',
+    "    failed(await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs }));",
+    "    if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
+    "    if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
+    '  } catch (e) { missed = e; }',
+    "  if (page.off) page.off('response', onAnswer);",
+    '  failed(last);',
+    '  if (missed) throw missed;',
     '};',
     "const __khMsg = (e) => String((e && e.message) || e).split('\\n')[0].slice(0, 240);",
     `try { await __khReady(); } catch (e) { return ${JSON.stringify(MARK)} + JSON.stringify({ lost: 'the ready page did not load: ' + __khMsg(e) }); }`,
@@ -1144,11 +1153,16 @@ async function warmupVisit(page, C, routeOk, look) {
   const ready = async () => {
     const t = Date.now();
     const left = () => Math.max(1000, C.ready.timeoutMs - (Date.now() - t));
+    // The last answer of a main-frame navigation, as in smoke: the page can move on by itself to an error page.
+    let last = null;
+    const onAnswer = (a) => { try { if (a.request().isNavigationRequest() && a.frame() === page.mainFrame()) last = a; } catch (e) { /* a frame that is gone */ } };
+    if (page.on) page.on('response', onAnswer);
     const r = await page.goto(C.base + C.ready.path, { waitUntil: C.ready.waitFor || C.ready.goneText ? 'commit' : 'domcontentloaded', timeout: C.ready.timeoutMs });
     if (C.ready.waitFor) await page.locator(C.ready.waitFor).first().waitFor({ state: 'attached', timeout: left() });
     if (C.ready.goneText) await page.waitForFunction((x) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(x), C.ready.goneText, { timeout: left() });
     await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
-    return r ? r.status() : null;
+    if (page.off) page.off('response', onAnswer);
+    return last || r ? (last || r).status() : null;
   };
   const out = { visits: [] };
   let status;
@@ -1913,7 +1927,8 @@ async function selfTest() {
     // A fake Playwright CLI: it runs a run-code file in node with a page whose answers the test sets.
     const run = path.join(tmp, 'run');
     fs.mkdirSync(run);
-    const fakePw = (counts, status = null, dir = run) => {
+    // late: the status of a page the first one moves on to by itself, answered while the ready signal is awaited.
+    const fakePw = (counts, status = null, dir = run, late = null) => {
       write(path.join(dir, 'pw'), `#!/usr/bin/env node
 const fs = require('fs'); const vm = require('vm');
 const a = process.argv.slice(2); const i = a.indexOf('--filename');
@@ -1922,14 +1937,18 @@ if (i < 0) process.exit(0);
 if (fs.readFileSync(a[i + 1], 'utf8').includes('window.alert(')) process.exit(0);
 let url = 'http://localhost:3000/';
 const counts = ${JSON.stringify(counts)};
+let heard = null; const frame = {};
 const page = {
   url: () => url,
+  mainFrame: () => frame,
+  on: (what, fn) => { if (what === 'response') heard = fn; },
+  off: (what, fn) => { if (heard === fn) heard = null; },
   goto: async (u) => { url = u; return ${status === null ? 'undefined' : `{ status: () => ${status} }`}; },
   title: async () => 'Team Expenses',
   count: async (what) => (what in counts ? counts[what] : null),
   never: () => new Promise(() => {}),
   waitForTimeout: (ms) => new Promise((r) => setTimeout(r, 30)),
-  locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+  locator: () => ({ first: () => ({ waitFor: async () => { if (${late} && heard) heard({ status: () => ${late}, frame: () => frame, request: () => ({ isNavigationRequest: () => true }) }); } }) }),
   waitForFunction: async () => {},
 };
 const fn = vm.runInNewContext('(' + fs.readFileSync(a[i + 1], 'utf8') + ')', {});
@@ -1964,6 +1983,21 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       const el = check(errRun, opts);
       expect('check: on a ready page that answers 500, a helper is not checked', el.find((l) => /teamCount/.test(l)), /^not checked teamCount: the ready page did not load: the ready page answered 500 at /);
       expect('check: on a ready page that answers 500, no helper is off', el.some((l) => /^OFF (pageTitle|teamCount|homeCount)/.test(l)), false);
+      const lateRun = path.join(tmp, 'run-late-503');
+      fs.mkdirSync(lateRun);
+      fakePw({ team: 4 }, 200, lateRun, 503);
+      const ll = check(lateRun, opts);
+      expect('check: on a ready page that moves on by itself to a 503, a helper is not checked', ll.find((l) => /teamCount/.test(l)), /^not checked teamCount: the ready page did not load: the ready page answered 503 at /);
+      expect('check:    and no helper is off', ll.some((l) => /^OFF (pageTitle|teamCount|homeCount)/.test(l)), false);
+      // The screen map records the status of the page the browser shows, after the ready page moved on by itself.
+      const frame = {}; let heard = null;
+      const moved = {
+        url: () => 'http://localhost:3000/', mainFrame: () => frame, on: (w, fn) => { heard = fn; }, off: () => {},
+        goto: async () => ({ status: () => 200 }), evaluate: async () => ({ path: '/', links: [] }), waitForFunction: async () => {}, waitForLoadState: async () => {}, waitForTimeout: async () => {},
+        locator: () => ({ first: () => ({ waitFor: async () => { if (heard) heard({ status: () => 503, frame: () => frame, request: () => ({ isNavigationRequest: () => true }) }); } }) }),
+      };
+      const visit = visitScript({ mark: MARK, base: 'http://localhost:3000', ready: { path: '/', waitFor: 'main', goneText: null, timeoutMs: 5000 }, given: [], scan: [], follow: true, max: 1, budget: 60000, markers: [], attrs: [] });
+      expect('map: a ready page that moves on by itself to a 503 is recorded as one', parseResult(String(await vm.runInNewContext(`(${visit})`, {})(moved))).visits[0].status, 503);
       const allowRun = path.join(tmp, 'run-404-allowed');
       fs.mkdirSync(allowRun);
       fakePw({ team: 4 }, 404, allowRun);

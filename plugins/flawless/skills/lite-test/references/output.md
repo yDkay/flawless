@@ -49,7 +49,10 @@ Blocked or Not covered means the report's.
   comments as `REACHABLE: no` never move the verdict. The clause after
   the words counts, in this order: the filed defects by label ("1
   serious and 1 minor filed", or "no defect filed"), the cases ("6 of 9
-  cases passed"), then each ⬜ stated case ("case 4 blocked: the export
+  cases passed"), then each case that failed once and passed on its
+  re-run, with what the first run saw ("case 2 failed
+  once and passed on its re-run: the total stayed at 0"; at most three,
+  then "<n> more in the report"), then each ⬜ stated case ("case 4 blocked: the export
   email, with no mail on this stack, see Not covered"), then, only when
   above zero, the questions ("1 question for you"). Under
   `none, nothing could be tested`, the clause names why ("the stack
@@ -183,7 +186,8 @@ them:
 
 - **The source**: "the lite run", with today's date. The retest
   command of the last group's step 6 is `/flawless:lite-test retest`.
-- **The dirty files**: the uncommitted source files step 0 named, in
+- **The dirty files**: the uncommitted source files step 0 named or
+  the run took in, in
   every bugfix prompt (6.2, The dirty files); left out when
   the tree was clean.
 - **Steps**: from the re-run's step log, said so on the line ("from the
@@ -415,9 +419,9 @@ order; a section marked "left out when empty" is left out entirely,
 never written as "none". No chat message prints it.
 
 ````markdown
-**Verdict (suggested):** <the verdict option's words, or a none outcome of section 1>, <the clause of section 1: the filed defects by label, the cases passed, a blocked case on a stated behavior (under none, most of the change could not be tested: the blocked count and each cause), the questions when above zero>.
+**Verdict (suggested):** <the verdict option's words, or a none outcome of section 1>, <the clause of section 1: the filed defects by label, the cases passed, each failure seen once, a blocked case on a stated behavior (under none, most of the change could not be tested: the blocked count and each cause), the questions when above zero>.
 
-**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>>, <TICKET>< (child of <parent>)>, PR <id>< (already merged)>< (PR head `<sha>`, not checked out)> / no PR<; served code not proven to be this branch><. The branch moved to `<sha>` during the run: these results are for `<short sha>`; run /flawless:lite-test again, or /flawless:lite-test retest once defects are filed>
+**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>><, <files> edited during the run: cases <list> ran before that><, edits left out: <the paths `compare` gives>>, <TICKET>< (child of <parent>)>, PR <id>< (already merged)>< (PR head `<sha>`, not checked out)> / no PR<; served code not proven to be this branch><. The branch moved to `<sha>` during the run: these results are for `<short sha>`; run /flawless:lite-test again, or /flawless:lite-test retest once defects are filed>
 **Took:** <m> min of work<, plus <p> min waiting on you at <the pauses: the big-run stop, a stack fix>>
 **On your behalf:** <one line: the branch's migrations applied (<name> breaks other branches on a shared database until this one merges: tell the team); columns and tables put back for a database newer than the branch; the app the run started, with its stop command; settings and roles changed and put back; contacts made up for the users signed in as; outside requests stood in for, with what that did not prove; any choice made by default, such as the base. Omitted when the run did none of these.>
 
@@ -477,7 +481,9 @@ section 10, read in full now, filled from the report and nothing else:
 - **The verdict**: `**Verdict (suggested):**` and its clause, word for
   word as in the report.
 - **To do** (10.3), each kind only when it applies: the branch moved
-  during the run, from the Run on line (item 2); the `It covers <t> of
+  during the run, or files were edited (item 2: `<files> changed during
+  the run, and cases <list> ran before that.`), left-out `code:`
+  included, but not a schema dump the run's own `migrate` wrote; the `It covers <t> of
   <N> cases, and <u> of the <S> stated cases were not tested` line under `none, most of the change could not be tested`
   (item 4); each `Resting on a product rule alone` and `Page disagrees`
   defect (item 5); with a filed defect, the suggested severities line

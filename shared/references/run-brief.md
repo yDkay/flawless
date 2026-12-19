@@ -186,7 +186,8 @@ helper you send names that file as the first one to read.
   (local-qa.md, Data).
 - Write only in the run folder (your scripts, the run record, what the
   CLI writes there, a line of the stack flag, a new helper in `lib/`
-  through the builder's `add`) and your agents file at
+  through the builder's `add`, the identity file through
+  `tree-id.mjs skip`) and your agents file at
   the path your dispatch
   names, and never over a file an earlier dispatch wrote. Your Bash
   calls start at the repo root and only `<pw>` changes into the run
@@ -210,7 +211,7 @@ pair is not `none`). Log each check in the run record as its own line,
 `## served <ISO time>: ok` or `## served <ISO time>: missing`, appended
 with one `echo '<the line>' >> "<run folder>/run-record.md"` call: the
 session that sent you reads them to tell which items ran on the branch.
-On a miss (another branch or sha, or `served` exit 1), return
+On a miss (local-qa.md says what is none), return
 `NOT RUN: <items>: BRANCH CHANGED` for the item you were about to run
 and every one after it. Before the first item, also confirm the stack:
 `<loader> health` all `ok` (a `FAIL` line: Limits), then the user's
@@ -232,8 +233,9 @@ tree was clean or dirty when the run started.
   `git show <sha>:<path>` and `git diff <base sha>...<sha>`, never from
   the working tree. When the working tree is now dirty in a file you
   need and that file differs from `<sha>`
-  (`git diff --quiet <sha> -- <path>` exits 1), someone is changing the
-  code under the run: return `NOT RUN: <items>: BRANCH CHANGED` (an
+  (`git diff --quiet <sha> -- <path>` exits 1), and no `skip` line of
+  `<run folder>/tree-id.txt` covers it, return
+  `NOT RUN: <items>: BRANCH CHANGED` (an
   attribution dispatch returns only that line and its `FILE:` line).
 - **The run started dirty:** the app serves the working tree as it is.
   First check that `git branch --show-current` and

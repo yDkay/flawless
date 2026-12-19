@@ -151,8 +151,9 @@ function classify({ run, rerun, investigation = 'none', cond = 'none', second = 
   if (run === 'fail') {
     if (rerun === 'reproduced') return 'fail';
     if (rerun !== 'passed') return 'unchecked'; // the table's `not re-checked` row; step 0 for a stack down
-    if (investigation === 'condition' && cond === 'reproduced') return 'fail';
-    return 'flaky'; // the re-run ran and passed: with any investigation result, run or not
+    // A missed condition: the re-run that passed lacked what the failure needs, so only the re-run with it says.
+    if (investigation === 'condition') return cond === 'reproduced' ? 'fail' : cond === 'not-shows' ? 'flaky' : 'unchecked';
+    return 'flaky'; // the re-run ran and passed, and nothing says it lacked a condition
   }
   const ranPass = run === 'thin' || run === 'disputed';
   if (rerun === 'passed') return 'pass';
@@ -189,7 +190,9 @@ const EVENT_SCENARIOS = [
   { name: 'heavy: one stated ❌, its re-run passed, the investigation errored', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'not-run' }], row: 4 },
   { name: 'heavy: one stated ❌, its re-run passed, the investigation found no condition', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'other' }], row: 4 },
   { name: 'heavy: one stated ❌, a missed condition, the re-run with it reproduced a Serious', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'reproduced' }], defects: ['serious'], row: 1 },
-  { name: 'heavy: one stated ❌, a missed condition, its re-run errored', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-run' }], row: 4 },
+  { name: 'heavy: one stated ❌, a missed condition, its re-run errored', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-run' }], row: 2 },
+  { name: 'heavy: a stated ✅ and two ❌, a missed condition each, the re-runs with it errored', items: [{ stated: true, run: 'pass' }, { stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-run' }, { stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-run' }], row: 3 },
+  { name: 'heavy: one stated ❌, a missed condition, the re-run with it passed', items: [{ stated: true, run: 'fail', rerun: 'passed', investigation: 'condition', cond: 'not-shows' }], row: 4 },
   { name: 'heavy: one stated ❌, the stack down for the audit', items: [{ stated: true, run: 'fail', rerun: 'stack-down' }], row: 2 },
   { name: 'heavy: one stated ❌, its re-run left ⬜ (a denial)', items: [{ stated: true, run: 'fail', rerun: 'blocked' }], row: 2 },
   { name: 'heavy: a stated ⬜, the audit ❌ once, its second run errored', items: [{ stated: true, run: 'blocked', rerun: 'reproduced', second: 'not-run' }], row: 2 },
@@ -317,6 +320,7 @@ for (const e of combos) {
   const say = JSON.stringify(e);
   if (PASSED.includes(c) && !passSeen(e)) problems.push(`classify(${say}) gives '${c}', counted as passed, with no pass among its events`);
   if (c === 'flaky' && !(passSeen(e) && failSeen(e))) problems.push(`classify(${say}) gives 'flaky' without a fail and a pass, both seen`);
+  if (e.run === 'fail' && e.rerun === 'passed' && e.investigation === 'condition' && ['not-run', 'none'].includes(e.cond) && c !== 'unchecked') problems.push(`classify(${say}) gives '${c}': the only pass was seen without the condition the failure needs, so it is 'unchecked'`);
   if (e.run === 'fail' && ['not-run', 'stack-down', 'blocked'].includes(e.rerun) && c !== 'unchecked') problems.push(`classify(${say}) gives '${c}': a run ❌ whose re-check never ran is 'unchecked'`);
 }
 for (const e of combos.filter((x) => x.investigation === 'none' && x.cond === 'none' && x.second === 'none')) {
@@ -364,6 +368,9 @@ for (const s of EVENT_SCENARIOS) {
   };
   const onReturn = becomes && becomes.slice(becomes.indexOf('**On return**'));
   mustSay(`${HEAVY} step 3, On return`, onReturn, /for the blind re-run of a run ❌/, 'a run ❌ whose blind re-run ended in ⬜');
+  mustSay(`${HEAVY} step 3, On return`, onReturn, /⬜ for the re-run with a missed condition/, 'a run ❌ whose re-run with a missed condition never ran');
+  if (!rows.some((r) => (r[1] || '').startsWith('`not re-checked') && /missed condition/.test(r[0] || ''))) problems.push(`${HEAVY} step 3: no \`not re-checked\` row for a missed condition whose re-run never ran`);
+  if (!rows.some((r) => (r[1] || '').startsWith('`flaky') && /unless the missed-condition row below fits/.test(r[0] || ''))) problems.push(`${HEAVY} step 3: the first \`flaky\` row fits a missed condition whose re-run never ran`);
   if (becomes && /instead flaky/.test(flat(becomes))) problems.push(`${HEAVY} step 3: On return makes a re-check that never ran flaky`);
   const weigh = place(CLASSIFY_PLACES[1], text[HEAVY]) || '';
   const bulletOf = (start) => { const at = weigh.indexOf(start); if (at < 0) return null; const rest = weigh.slice(at + 2); const end = rest.search(/\n- \*\*/); return end < 0 ? weigh.slice(at) : weigh.slice(at, at + 2 + end); };
@@ -372,6 +379,7 @@ for (const s of EVENT_SCENARIOS) {
   const everyThin = bulletOf('- **Every thin ✅:**');
   for (const [n, b] of [['Every ❌', everyFail], ['Every ⬜', everyBlocked], ['Every thin ✅', everyThin]]) if (b === null) problems.push(`${HEAVY} step 3: the ${n} bullet is gone`);
   mustSay(`${HEAVY} step 3, Every ❌`, everyFail, /re-run never ran|re-check never ran|re-run could not run/, 'a run ❌ whose re-run never ran');
+  mustSay(`${HEAVY} step 3, Every ❌`, everyFail, /re-run with the condition that never ran/, 'a run ❌ whose re-run with a missed condition never ran');
   mustSay(`${HEAVY} step 3, Every ⬜`, everyBlocked, /second run that could not run|second run could not run/, 'a ⬜ the audit failed once with a second run that could not run');
   mustSay(`${HEAVY} step 3, Every thin ✅`, everyThin, /re-run never ran|re-run could not run/, 'a thin ✅ whose re-run never ran');
   // A disputed ✅ or a ⬜ that the audit failed once, with a second run that could not run, takes the audit's
@@ -397,6 +405,11 @@ for (const s of EVENT_SCENARIOS) {
   const liteBlocked = place(CLASSIFY_PLACES[4], text[LITE_SKILL]);
   if (liteBlocked && !/the case stays ⬜/.test(liteBlocked)) problems.push(`${LITE_SKILL} step 5: a re-run ⬜ no longer leaves the case ⬜ (classifyLite() says untested)`);
   const litePassed = place(CLASSIFY_PLACES[3], text[LITE_SKILL]);
+  // A case that failed once and passed on its re-run can be the only reason the verdict is not the plain pass
+  // word, and the clause is the only part of lite's final message that can say so.
+  const liteClause = (flat(text[LITE]).match(/The clause after the words counts, in this order:(.*?)When the reader changes a label/) || [])[1] || '';
+  if (!/each case that failed once and passed on its re-run, with what the first run saw/.test(liteClause)) problems.push(`${LITE} 1: the verdict's clause no longer names a case that failed once and passed on its re-run, with what the first run saw`);
+  if (!/\*\*Verdict \(suggested\):\*\* <[^\n]*each failure seen once/.test(text[LITE])) problems.push(`${LITE} 9.1: the Verdict line no longer lists each failure seen once`);
   if (litePassed && !/Failed once, passed on re-run/.test(litePassed)) problems.push(`${LITE_SKILL} step 5: a re-run ✅ no longer goes under "Failed once, passed on re-run" (classifyLite() says flaky)`);
 }
 

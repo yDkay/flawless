@@ -43,7 +43,8 @@
     "heavy-test"
   ],
   "scripts/tree-id.mjs": [
-    "heavy-test"
+    "heavy-test",
+    "lite-test"
   ],
   "references/lead-brief.md": [
     "heavy-test"

@@ -192,8 +192,8 @@ ${dbRead.trim()} "$sql" "$@"
 // The ready page: app.ready, or a users.list entry's own ready (its keys replace app.ready's).
 // It waits the way the loader's smoke check does: one deadline for the whole page, `commit`
 // when there is a signal to wait for, the selector attached, the text gone from the body, and a
-// ready page that answers 400 or more is a failure (so signin.sh exits 2), unless ready.allowStatus
-// names that status.
+// ready page that answers 400 or more, at once or after the page moved on by itself, is a failure (so
+// signin.sh exits 2), unless ready.allowStatus names that status.
 // The base and the ready path are parsed here, where URL exists (the CLI's run-code has none):
 // the origin as the browser spells it (a lowercase host, no default port) and the paths without
 // a trailing slash, so the page's URL is matched as the loader's smoke check matches it.
@@ -216,13 +216,23 @@ function readyScript(r) {
   const r = ${JSON.stringify(spec)};
   const t0 = Date.now();
   const left = () => Math.max(1000, r.timeoutMs - (Date.now() - t0));
-  const response = await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs });
-  // The main document's own answer after redirects (none for a same-document navigation): an error
-  // page can carry the ready signal, so a 4xx or 5xx is a failed ready page, as in the smoke check.
-  const status = response ? response.status() : null;
-  if (status !== null && status >= 400 && !r.allowStatus.includes(status)) throw new Error('the ready page answered ' + status + ' at ' + page.url());
-  if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
-  if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
+  // An error page can carry the ready signal, so a 4xx or 5xx is a failed ready page. The last answer of a
+  // main-frame navigation counts too, as in smoke: a page can move on by itself (a reload, location.replace)
+  // to an error page. It is read whether the signal came or not, so the error names the status.
+  let last = null;
+  const onAnswer = (a) => { try { if (a.request().isNavigationRequest() && a.frame() === page.mainFrame()) last = a; } catch { /* a frame that is gone */ } };
+  const failed = (a) => { if (a && a.status() >= 400 && !r.allowStatus.includes(a.status())) throw new Error('the ready page answered ' + a.status() + ' at ' + a.url()); };
+  page.on('response', onAnswer);
+  try {
+    let missed = null;
+    try {
+      failed(await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs }));
+      if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
+      if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
+    } catch (e) { missed = e; }
+    failed(last);
+    if (missed) throw missed;
+  } finally { page.off('response', onAnswer); }
   const url = page.url();
   // The page's path under the base, without query, hash or trailing slash, or null off the base.
   const origin = ${JSON.stringify(origin)};

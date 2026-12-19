@@ -90,9 +90,8 @@ never implied.
   `git diff <base sha>...<sha>`, and the base's through
   `git show <base sha>:<path>`, never from the working tree, so a branch
   switch in another terminal cannot change what you read. When
-  `git status --porcelain` shows a file you need modified and
-  `git diff <sha> -- <path>` is not empty, the app no longer serves what
-  was tested: return only `NOT RUN: BRANCH CHANGED` and your `FILE:`
+  `git diff <sha> -- <path>` is not empty for a file you need, and no
+  `skip` line of `<run folder>/tree-id.txt` covers it, return only `NOT RUN: BRANCH CHANGED` and your `FILE:`
   line." When your dispatch's `WORKING TREE:` reads `dirty` (the run
   served uncommitted changes), the sentence instead reads: "First check
   that `git branch --show-current` and `git rev-parse --short HEAD` in
@@ -215,7 +214,8 @@ and has no `(seen by the ground check)` X line
 on the list (the page broke after step 2 had started) gets one now,
 added as an audit-born X line in that form, its `Expected` and `Log:`
 lines from the lines `alerts.log` holds for it; it takes its re-run
-whatever step 3's rule for sightings says. That X line is re-run as
+whatever step 3's rule for sightings says. The ready page's X line, this
+one or the run's own `(seen by the ground check)`, is re-run by you, as
 `<loader> smoke <user>` from the repo root, twice, never in a browser:
 the same `answered <status>` both times reproduces it, and step 4
 attributes it as any ❌, from the code its `Log:` line names.
@@ -253,10 +253,10 @@ digest's header blocker, `Base may be stale (git fetch failed)` or
 If the digest is this run's and its `HEAD:` line is older than
 `Run on:`, the run re-verified the checklist and the verdicts stand; a
 digest with no `HEAD:` line is the same case. Only commits after
-`Run on:` make verdicts stale, and, on a dirty run, edits to the working
-tree after its identity file was written
+`Run on:` make verdicts stale, and, on every run, clean start or dirty,
+edits to the working tree after its identity file was written
 (`node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <run folder>/tree-id.txt`
-exits 1 and names the files). Then: say so in one line under `NOTES`.
+exits 1 and names the files; local-qa.md says which are none). Then: say so in one line under `NOTES`.
 Send a fresh subagent to read what changed between the code the run
 tested and the code now, and name the items whose code paths it
 touches. For commits it reads the diff between the two trees,
@@ -269,16 +269,16 @@ fails, the history was rewritten: say so in the `NOTES` line. When the
 merge base with `<remote>/<base>` moved too (the base was merged in, or
 the branch was rebased onto a newer base), the new merge base is
 `<base sha>` for every later dispatch and attribution, and the `NOTES`
-line names both. For a dirty tree's edits it reads the files `compare`
+line names both. For edits in the tree it reads the files `compare`
 named, as they are now. Its dispatch gives the path of
 `<run folder>/checklist.md` and the agents file `agents/audit-stale.md`;
 it returns `TOUCHED: <item ids>` with one clause each, or
 `TOUCHED: none`. Those items run again (below); they are not audited.
-After a dirty tree's edits, once the touched items are known, write a
-new identity file (`tree-id.mjs record`, no files named) and keep the
-old one as `tree-id-<n>.txt`.
+After either, once the touched items are known, write a new identity
+file (`tree-id.mjs renew <repo root> <identity file>`); after edits the
+run is a dirty one from here on, whatever your `WORKING TREE:` line says.
 
-- When the local HEAD moved: leave STEP 2 at DONE and re-run only the
+- When the local HEAD moved, or the tree was edited: leave STEP 2 at DONE and re-run only the
   touched items by the subset rule of `phase-2-run.md` (its section 1),
   through its step 3's dispatch: run subagents in mode `run`, in the
   original run folder and wrapper, appending to the same run record
@@ -489,8 +489,9 @@ is `not re-checked`, never flaky:
 
 | Kind | Sub-line | The verdict | Where the user sees it |
 |---|---|---|---|
-| A run ❌ whose audit re-run ran and did not show it, after its one investigation | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (passed); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
+| A run ❌ whose audit re-run ran and did not show it, after its one investigation, unless the missed-condition row below fits | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (passed); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
 | A run ❌ whose audit re-run never ran (it ended ⬜, or in an error or a code after its retries) | `not re-checked: <the code, error or ⬜ reason>; failed in the run (<the run's got, from the verdict list>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
+| A run ❌ whose blind re-run passed without a missed condition, and whose re-run with that condition never ran | `not re-checked: the re-run with <the condition> did not run (<the code, error or ⬜ reason>); failed in the run (<the run's got, from the verdict list>), passed without the condition` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
 | A ⬜, thin ✅, or disputed ✅ that showed once of two (its second run ran) | `flaky: failed in one of the audit's two runs from reset (<what it saw>)` | at least "with notes" | a ruling |
 | A ⬜, or a disputed ✅ (step 6's code check and the audit's run both say it fails), that the audit failed once and whose second run could not run | `not re-checked: second run <the error>; failed in the audit's first run (<what it saw>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
 | A thin ✅ the audit failed once whose second run could not run | `flaky: passed in the run, failed in the audit's first run (<what it saw>); second run not run (<the error>)` | at least "with notes" | a ruling |
@@ -524,7 +525,7 @@ re-dispatched as SKILL.md's "Subagent returns" says, and its items are
 ⬜ only when the last try fails too. A `NOT RUN` code is mapped first:
 `STACK DOWN` by the lead brief's "Stack down mid-step" (the orchestrator
 repairs while you wait; `STATUS: stack` only when that wait ends with
-no repair); `BRANCH CHANGED` to `HOLD (branch changed)`, `CLI MISSING` to
+no repair); `BRANCH CHANGED` as phase 2's codes say, `CLI MISSING` to
 `HOLD (Playwright CLI missing)`, `CHROMIUM MISSING` to
 `HOLD (Chromium build missing)`, and `ERROR no usable config` to
 `HOLD (config unusable)`, each raised for STEP 3 with the steps phase 2
@@ -551,9 +552,7 @@ marks with `not re-checked: ready page <status> for <user>` (and its
 `(account)` or migration), as step 0 says for such an entry: none is
 re-run into that page, and an X line is filed only where step 0 files
 one. An investigation, or a re-run with a missed condition, that meets
-that page after a blind re-run that passed ends in ⬜ for the
-investigation, below: the item is flaky. Any other `ERROR <what>` gets one re-dispatch, then
-⬜. An investigation and its
+that page ends in ⬜, below. Any other `ERROR <what>` gets one re-dispatch, then ⬜. An investigation and its
 re-run with a missed condition follow the same rules. A re-dispatch of
 either (after a stack repair, an error, a missing field) is the same
 dispatch again, never a second investigation. Where those rules end in
@@ -562,22 +561,23 @@ it keeps its ❌ with the table's `not re-checked` row, never flaky and
 never ⬜, and gets no investigation (there is no second record to
 compare). The failure the run saw stays in front of the user, as a
 ruling and under Blocked, and never counts as a pass nobody saw. Where
-they end in ⬜ for the investigation, or for its re-run with a missed
-condition, after a blind re-run that ran and did not show the failure,
-the item is flaky by the table's first row, with `investigation: not
-run (<the code or error>)` or, for the re-run with the condition, the
-investigation's reason. Where they end in ⬜ for the second run of a
-`REPEAT ON FAIL` item (its block's `- Second run: not run (<the
+they end in ⬜ for the investigation, after a blind re-run that ran and
+did not show the failure, the item is flaky by the table's first row,
+with `investigation: not run (<the code or error>)`. Where they end in
+⬜ for the re-run with a missed condition, the item keeps its ❌ with the
+table's `not re-checked` row for that. Where they end in
+⬜ for the second run of a `REPEAT ON FAIL` item (its block's `- Second run: not run (<the
 error>)`), the item takes the table's row for a second run that could
 not run.
 
 **Branch changed.** The subagents log each served-code check in
 `run-record.md` as `## served <ISO time>: ok` or `missing`. When the
-user answers a `HOLD (branch changed)`, every item whose `At:` is after
+user answers a `HOLD (branch changed)`, or the miss was gone when you
+looked, every item whose `At:` is after
 the last passing check before the miss runs again, not only the missing
 ones; with parallel groups, one HOLD covers them all. When the answer
 is a pull and your `HEAD:` (or the RESUME) now names a newer sha of the
-same branch, or a dirty tree whose `tree-id.mjs compare` still names
+same branch, or `tree-id.mjs compare` still names
 edited files, step 1's stale guard runs again against that code first.
 Code verdicts already returned need no re-run: they were read at the
 recorded sha.
@@ -621,9 +621,11 @@ Then weigh each item's line:
     `agents/audit-steplog-<n>-cond.md`. A ❌ there is the second
     reproduction (with the run's fail) and goes to step 4. Any other
     answer (the blind re-run ran and passed), or a re-run with the
-    condition that does not reproduce either, makes the item **flaky**
-    by the table's first row, the
-    investigation's reason and evidence added to its flaky line. There
+    condition that ran and does not reproduce either, makes the item
+    **flaky** by the table's first row, the investigation's reason and
+    evidence added to its flaky line. A re-run with the condition that
+    never ran (its weak ⬜ fought once, as above) leaves the item
+    `not re-checked`: the pass was seen without what the failure needs. There
     is never a second investigation. A run ❌, a run-born X line, and a
     pre-existing entry get one; an item only the audit failed does not,
     since it has no run record to compare.
@@ -1223,9 +1225,9 @@ what that table's terms are in a full run:
   are not items.
 - **Untested.** An item that ends ⬜, and a ❌ that keeps
   `not re-checked` (step 0, for a stack that is down; step 3, for a
-  re-check that never ran, a ⬜ or a disputed ✅ that the audit failed
-  once and whose second run could not run included, which take the
-  audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
+  re-check that never ran: the blind re-run, the re-run with a missed
+  condition, or the second run of a ⬜ or a disputed ✅ that the audit
+  failed once, which take the audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
   count as tested.
 - **Passed.** An item that ends ✅, with `not re-checked` or without,
   and a `flaky` item (one a run saw pass). A ❌ that keeps

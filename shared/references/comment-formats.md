@@ -1870,7 +1870,8 @@ listing things the record should hold.
 1. **A ruling can change a comment**: `Answer the questions at the end before you paste: an answer can change the bug comment.`
 2. **The code moved**: the branch moved during the run, or files were
    edited after the audit: what the results are for, and the step
-   (`These results are for <sha>: the branch moved to <sha>. Run /flawless:lite-test retest before you paste.`).
+   (`These results are for <sha>: the branch moved to <sha>. Run /flawless:lite-test retest before you paste.`);
+   for code left out of the check: `<files> changed during the run: check that the change does not touch the app.`
 3. **The claims were not checked** (the report-claims check ended `not
    checked` or `second check not run`): `The comments were not checked against the run's evidence: read each claim before you paste.`
 4. **Little was tested** (under `none, most of the change could not be tested`): `The pass comment covers <t> of <N> <items / cases>, and <u> of the <S> stated ones were not tested: most of the change was not tested.` With no stated item, the part after the first comma is left out. Row 3 of 2.2 may fire on the stated count alone, so the stated count is always given when there are stated items.

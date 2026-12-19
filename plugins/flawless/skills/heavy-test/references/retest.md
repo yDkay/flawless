@@ -260,7 +260,7 @@ points it says, as part of a step.
 **A restart at step 0** is the one backward move, taken when the head
 moved while the round was under way (with `local-head`, a commit in
 another session; with `remote-fast-forward`, a push, or a fetch or pull
-that brought one in). Set every STEP from 0 to the one in progress back
+that brought one in), or someone edited the code (step 2). Set every STEP from 0 to the one in progress back
 to PENDING in one call (`state.sh <state file> pending 0,1`; from step 2
 on, `pending 0,1,2` or `pending 0,1,2,3`). Record the new head
 (`state.sh <state file> field HEAD <sha>`). Keep the open list (a newly
@@ -902,9 +902,10 @@ its agents on the same model. At most 20 at once (SKILL.md). First
 pick the `<retest folder>` (the paths paragraph at the top of this
 file: the next free suffix when the plain folder exists), unless the
 state file's `RUN FOLDER:` already names a folder for this `<head sha>`:
-a round resumed after a compaction keeps that one, and a restart on a
-new head picks again. Record it with `field 'RUN FOLDER'` and make its
-`agents/` (`mkdir -p`). Each dispatch passes
+a round resumed after a compaction keeps that one, and a restart picks
+again. Record it with `field 'RUN FOLDER'` and make its
+`agents/` (`mkdir -p`), with the tree's identity in it,
+`<retest folder>/tree-id.txt` (step-0.md item 1). Each dispatch passes
 absolute paths and names its agents file,
 `<retest folder>/agents/retest-fixcheck-<n>.md` (`<n>` the defect's
 number), `retest-scope.md`, or `retest-regressions.md`, and states
@@ -1197,20 +1198,24 @@ the remote. Once `git rev-parse --short HEAD` is `<head sha>`, flip STEP
 **The head is still the one checked.** First, always, and again whenever
 a HOLD of this step resumes: `git branch --show-current` must still be
 the branch under re-test, and `git rev-parse --short HEAD` must still be
-the state file's `HEAD:`. Another branch is `HOLD (branch changed)` on
+the state file's `HEAD:`, and `tree-id.mjs compare` must name no edit
+(local-qa.md, The served code); after step 1's fast-forward, when it
+names only `HEAD moved`, `renew` the file. Another branch is `HOLD (branch changed)` on
 STEP 2, with the user's step (check the branch back out, with
 `remote-fast-forward` the commands of step 1). Another sha on this
-branch means the checkout moved since the code check read it: the round
+branch, or an edit, means the checkout moved since the code check read it: the round
 restarts at step 0, so no runtime claim lands on code the code check did
 not read.
 
 **Mapping `BRANCH CHANGED`.** A subagent of this round (attribution, the
 premise check or the gate, the claims check) that returns
-`NOT RUN: BRANCH CHANGED` gets the check above. Another branch is the
+`NOT RUN: BRANCH CHANGED` gets the check above. It passes: send it
+again. Another branch is the
 HOLD above; another sha is the restart. The same branch and sha (a file
 the round served changed in the working tree) is `HOLD (branch changed)`
 on the step in progress, naming the file, with the user's step (finish
-the edit, or put it back, and say "continue"). On their answer the
+the edit, or put it back, and say "continue"). On their answer an edit
+they kept is the restart too; else the
 subagent is re-dispatched, fresh, once the served code is right; when
 the answer is a pull or a commit, the new sha is the restart (State
 file), never a loop on `BRANCH CHANGED`.
@@ -1591,7 +1596,7 @@ Its code reads follow `references/run-brief.md`, Reading code, with
 `<head sha>` as the recorded sha: at the sha when the tree was clean
 (`git show <head sha>:<path>`, `git diff <base sha>...<head sha>`),
 returning `NOT RUN: BRANCH CHANGED` when a file it needs is now dirty
-and differs from the sha. With a dirty start, it checks the branch and
+and differs from the sha, with no `skip` line that covers it. With a dirty start, it checks the branch and
 the sha first, then reads the working tree for the dirty files. Before
 any judgment it finds the cause file:line and runs the attribution
 helper twice on it:
@@ -2038,7 +2043,7 @@ In this shape, every section in this order:
 ````markdown
 **Round verdict:** <the verdict option's words, step 3>, <the reason in one clause, then the count of confirmed or essential questions open and the count of the record's questions still unanswered, each only when above zero>.
 
-**Run on:** `<branch>` at HEAD `<head sha>`<, working tree dirty: <files>, served but not in the delta>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when it is><, shared database kept read-only: the config does not set `data.sharedDatabase`, when step 0's write mode says so>
+**Run on:** `<branch>` at HEAD `<head sha>`<, working tree dirty: <files>, served but not in the delta><, edits left out: <the paths `tree-id.mjs compare` gives>>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when it is><, shared database kept read-only: the config does not set `data.sharedDatabase`, when step 0's write mode says so>
 **Re-test of:** anchor `<sha>` (<argument / argument, over the record's `<sha>` / record, `report-<sha>.md` / record, the <bug / pass / round> comment of <date> / timestamps>), delta <N> commits, <F> files, +<a> -<b> (or `interdiff`) / delta none, no commit since `<anchor>` on `<remote>/<branch>` <(on `<branch>` with local-head), when the commit list is empty>
 **Scope judgment:** FIX, <one clause>. / REWORK, <strongest signal>; re-tested, as recommended. / REWORK, re-tested on your call over a full-run recommendation.
 **Fix chain:** <one line per group, as comment-formats.md 6.7 shapes it: what the chain claimed, its replay, and what this round found; with no set, one line per fix commit; with neither, one line: no fix chain on disk, and why no replay ran>

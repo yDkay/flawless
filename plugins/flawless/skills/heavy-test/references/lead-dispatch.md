@@ -30,7 +30,7 @@ STEP: <n> (digest, run, audit, or report)
 SKILL DIR: <skill dir, absolute>
 SWEEP: on or off
 AUDIENCE: dev or qa; OPTIONS: <every option of references/audience.md as key=value, comma-separated>; DATA WRITES: <the state file's DATA WRITES line as it is when you send this lead: read-only, sandbox, or read-only (shared database: the config does not set data.sharedDatabase)>
-REPO: <repo root>; BRANCH: <branch>; HEAD: <short sha now>; REMOTE: <remote>; BASE: <base> at merge base <base sha>< (base uncertain)>; WORKING TREE: clean or dirty, by step-0.md item 1's test, read when you send this lead; dirty adds `(identity <run folder>/tree-id.txt)`
+REPO: <repo root>; BRANCH: <branch>; HEAD: <short sha now>; REMOTE: <remote>; BASE: <base> at merge base <base sha>< (base uncertain)>; WORKING TREE: clean or dirty, by step-0.md item 1's test on the files `<run folder>/tree-id.txt` lists (no `skip` line), never off the tree, then `(identity <run folder>/tree-id.txt)`
 TICKET: <TICKET>< (child of <parent>)>< (ticket <id> found at step 1)>; TRACKER: <kind>, connected or not connected, or none; CODE HOST: <kind>, connected or not connected, or none
 PR: #<number> <url> (<open, merged, or closed>), or none; ARGUMENT: <the skill's argument, or none>
 PROJECT HOME: <project home>; NOTES: <notes path>; CONFIG: <config path>; PAGE: <the what-matters page's path> (match: <the saved match output's path>), or none
@@ -51,8 +51,8 @@ first send its lead (a new folder when commits landed after step 1);
 steps 3 and 4 use step 2's; a re-dispatch keeps its step's folder. A run
 never reuses a folder an earlier run made: a new folder is
 `runs/run-<sha>/`, else the first of `-2`, `-3`, ... that does not
-exist. `mkdir -p` it and its `agents/` before the dispatch (on a dirty
-run, with its own `tree-id.txt`: step-0.md item 1), and write it
+exist. `mkdir -p` it and its `agents/` before the dispatch (with its own
+`tree-id.txt`: step-0.md item 1), and write it
 to the state file (`state.sh <state file> field 'RUN FOLDER' <path>`).
 The inputs: step 2 gets the digest; step 3 the digest and the verdict
 list; step 4 the digest, the audited list, and the sheets, never the raw
