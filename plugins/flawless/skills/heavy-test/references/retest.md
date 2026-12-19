@@ -103,7 +103,7 @@ take it from the state file, never from the sha. `<pw>` is its wrapper,
   essential.
 - **Git is read-only, with one exception.** Never check out, stash,
   rebase, reset, pull, or merge, on this branch or any other. The one
-  write is `git merge --ff-only <remote>/<branch>` with
+  write is `git merge --ff-only refs/remotes/<remote>/<branch>` with
   `retestHead=remote-fast-forward`, made by this session at the end of
   step 1, never forced and never by a subagent. Fetches: `local-head`
   fetches the base once at step 0 (`base-ref.sh`, `references/step-0.md`
@@ -332,13 +332,13 @@ never asked mid-round.
   `git fetch --prune <remote>` runs first, before item 1's `base-ref.sh`
   (every branch, so the branch's remote head is current and branches
   deleted on the remote are gone), and `<head sha>` is
-  `git rev-parse --short <remote>/<branch>`.
+  `git rev-parse --short refs/remotes/<remote>/<branch>`.
   A branch with no `<remote>/<branch>` (never pushed, or deleted on the
   remote) is re-tested as `local-head` would: `<head sha>` is `HEAD`,
   nothing is fast-forwarded, and the step-0 message and the final
   message say the remote branch was not found. When the fetch fails, note when the branch's
   remote ref last moved
-  (`git reflog show --date=relative <remote>/<branch> | head -1`): the
+  (`git reflog show --date=relative refs/remotes/<remote>/<branch> | head -1`): the
   step-0 message and the final message both carry the failure and that
   time, since the author may have pushed after it. Every read below uses
   `<head sha>`, never a moving ref, so a push while the code check is
@@ -772,7 +772,7 @@ worked. When it failed, an empty delta most likely means the push never
 reached this clone. Hold STEP 0 with `fetch failed, delta empty`, ask
 the user to run `git fetch --prune <remote>` in their own terminal
 (where the SSH agent usually holds the identity this session lacks), and
-record `git rev-parse <remote>/<branch>` as it stands in that message.
+record `git rev-parse refs/remotes/<remote>/<branch>` as it stands in that message.
 When they answer, read the ref again: moved means a restart at step 0;
 unchanged, with the user saying their fetch ran, means the local ref is
 current: resume and carry on as if the fetch had worked. Either way
@@ -1147,16 +1147,16 @@ is the `abandon` of State file, with the command handed over there.
 
 **Fast-forward the checkout** (`remote-fast-forward` only), once the
 round is going ahead. First, always, and again whenever a HOLD of this
-step resumes, compare `git rev-parse --short <remote>/<branch>` with the
+step resumes, compare `git rev-parse --short refs/remotes/<remote>/<branch>` with the
 state file's `HEAD:`. A different sha means the head moved (the user's
 pull or fetch brought what this session could not, the author pushed, or
 a fetch ran in the user's editor or terminal while the wave was out):
 the round restarts at step 0, so the fast-forward never lands on a head
 the code check did not read. Then `git branch --show-current` must be
 the branch under re-test. If it is, and
-`git merge-base --is-ancestor HEAD <remote>/<branch>` succeeds with
-`git rev-list --count HEAD..<remote>/<branch>` above zero, run
-`git merge --ff-only <remote>/<branch>` (never a pull: its second fetch
+`git merge-base --is-ancestor HEAD refs/remotes/<remote>/<branch>` succeeds with
+`git rev-list --count HEAD..refs/remotes/<remote>/<branch>` above zero, run
+`git merge --ff-only refs/remotes/<remote>/<branch>` (never a pull: its second fetch
 could move the head past what the code check read).
 
 - **Another branch** (the user switched while the wave was out): hold
@@ -1166,12 +1166,12 @@ could move the head past what the code check read).
   the head's history) tells the two cases apart. When the remote history
   was rewritten (the anchor is not in `<head sha>`'s history), hold
   STEP 1 with `branch rewritten on the remote`, with
-  `git fetch <remote> && git reset --hard <remote>/<branch>`, to run
+  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, to run
   only after they confirm nothing local is worth keeping. When the
   remote history was not rewritten, the local branch carries unpushed
   commits: hold STEP 1 with `unpushed local commits`, listing
-  `git log <remote>/<branch>..HEAD --oneline` with the one safe pair,
-  `git branch <branch>-local && git reset --hard <remote>/<branch>` (the
+  `git log refs/remotes/<remote>/<branch>..HEAD --oneline` with the one safe pair,
+  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>` (the
   commits stay on the side branch), and never the bare reset. If they
   push the commits instead, the head has moved: restart at step 0.
 - **The merge refuses** because a locally modified file is one it would
@@ -1180,7 +1180,7 @@ could move the head past what the code check read).
   names. Hand them the exact commands, their call and never yours:
   `git stash` (the edit is kept and comes back with `git stash pop`
   after the merge) or `git checkout -- <file>` (the edit is dropped),
-  then `git merge --ff-only <remote>/<branch>`. On resume, compare the
+  then `git merge --ff-only refs/remotes/<remote>/<branch>`. On resume, compare the
   heads again and, when HEAD is still behind, run the merge yourself.
 
 The commands handed over in these HOLDs keep their `git pull --ff-only`

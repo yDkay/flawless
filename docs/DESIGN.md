@@ -123,7 +123,12 @@ changing one.
   it introduced would read as already on the base. When git alone
   cannot tell the branch's commits from base work it merged in (it
   landed by a fast-forward), the base is uncertain: no migration is
-  applied on its own, and no blame is definite.
+  applied on its own, and no blame is definite. The same holds when the
+  base could not be fetched and HEAD holds all of it as it stands here,
+  since HEAD may then hold newer base work; when HEAD lacks its tip, the
+  branch left the base before it, and an offline run stays certain. The
+  user's own `git fetch` settles it: `scripts/base-ref.sh` trusts a ref
+  the repo's last fetch brought, since nothing newer came in after it.
   Before any model judges blame, the attribution helper
   (`scripts/attribute.mjs`) says whether each cause line sits in a hunk
   this branch changed (`introduced`) or was already on the base
@@ -132,7 +137,10 @@ changing one.
   helper is refused. A whitespace-only edit counts as unchanged only when
   it is re-indentation or spacing between code tokens; spacing inside
   quoted text, a pattern, markup or styles goes to judgment, since
-  `"not approved"` and `"notapproved"` are different values. The helper
+  `"not approved"` and `"notapproved"` are different values. Where
+  indentation is syntax, only a change of the indentation itself is the
+  branch's. A file git does not track yet is read as it would be once
+  staged, so a rename blames the same lines before and after `git add`. The helper
   pins how git diffs (algorithm, context, textconv, binary detection),
   so a user's git config cannot change a verdict. Blame used to move by tiebreak votes; the
   helper settles most such cases without a vote.
@@ -688,7 +696,7 @@ blind re-runs, the audit, and every rule above.
 
 Each rule has one home; a copy of it elsewhere drifts. The base ref (the
 remote base branch, else the remote's default, else the local base
-branch with a stale note): `scripts/base-ref.sh`. The stack checks
+branch) and whether it is confirmed: `scripts/base-ref.sh`. The stack checks
 and repairs: `references/stack.md`. The runtime knowledge every browser
 subagent reads: `references/local-qa.md`. The browser and the run
 record: the browser section of `references/phase-2-run.md` and

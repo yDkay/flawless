@@ -61,10 +61,15 @@ sh "<skill dir>/scripts/base-ref.sh" <remote> <base>
 It fetches the base once and prints the base ref: `<remote>/<base>`;
 else the remote's default branch; else the local `<base>` when the repo
 has no remote or the remote has neither. From here on `<base>` is that
-ref without its `<remote>/`. A fetch that fails, the remote's default
+ref without its `<remote>/` (and without the `remotes/` or `heads/` in
+front, which it prints when a tag or a branch here has the same short
+name). A fetch that fails, the remote's default
 standing in for a base the remote lacks, or a local base prints one
-line on stderr, and the ref stands (after a failed fetch or as a local
-base, it may be stale). Exit 2 means
+line on stderr, and the ref stands. Two exits are no stop, and only
+change how `base-sha.mjs` below is called: 3, the ref is not confirmed
+(the fetch failed, or a local base stands in for a remote one), so it
+may be stale: `--stale`; 4, the fetch failed and the remote's default
+stands in for a base not here: `--guess`. Exit 2 means
 nothing resolves: say so in one line and stop the run before the state
 file, since there is nothing to compare against. When the code host is
 not connected and the config's base is used, step 0 says so in one line
@@ -74,15 +79,17 @@ config names no code host, so the config's base is used`.
 
 ### The base sha: attribution always reads the merge base
 
-With the base ref `base-ref.sh` printed (when it noted a failed fetch
-or a local base, carry the header line `Base may be stale` into the
+With the base ref `base-ref.sh` printed (when it exited 3 or 4, or
+noted a local base, carry the header line `Base may be stale` into the
 digest), the base sha is what
 
 ```bash
-node "<skill dir>/scripts/base-sha.mjs" <base ref> [--first <the PR's first commit>]
+node "<skill dir>/scripts/base-sha.mjs" <base ref> [--first <the PR's first commit>] [--stale | --guess]
 ```
 
-prints (`--head <sha>` in place of `HEAD` where a step names another
+with `--stale` or `--guess` as `base-ref.sh`'s exit says (and `--first`
+then for an open PR too, when the code host can be read: it can settle
+the base), prints (`--head <sha>` in place of `HEAD` where a step names another
 head): the merge base of `<base ref>` and `HEAD` while the branch is not
 merged (read with `--all`: a criss-cross as exit 0 and 3 say below).
 It is the commit the diff is measured from and the base code every
@@ -105,8 +112,8 @@ base branch after the PR merged, a stacked branch, or a `git pull` on
 the branch after the tested head), it cannot tell which one is the PR's
 and exits 3 (below), with the outermost one's base. Only
 when `HEAD` is on the base's own line (a fast-forward, or the merge
-commit itself checked out) does it need `--first`, the PR's first
-commit, read for a merged PR only:
+commit itself checked out), or with `--stale` or `--guess`, does it need
+`--first`, the PR's first commit:
 
 | Kind | First commit of the PR |
 |---|---|
@@ -126,7 +133,10 @@ Its exit code decides:
   the branch have two or more equally good merge bases that were not
   joined the same way on both sides (a criss-cross, where each side
   merged the other's earlier work: `git merge-base --all` lists them, and
-  the line names them), so no rule tells its own commits from the base's.
+  the line names them), so no rule tells its own commits from the base's;
+  or the base could not be fetched and `HEAD` holds all of it as it
+  stands here, so `HEAD` may hold newer base work too (the line then
+  gives the user's way out, a fetch in their own terminal).
   The sha it prints is a guess: one that may be older than the true base,
   never inside the branch, or with a criss-cross git's own pick of the
   merge bases, where work of either side may read as the other's. Carry

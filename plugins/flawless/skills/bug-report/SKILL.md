@@ -225,7 +225,8 @@ Then hold each defect to this bar (the first two are comment-formats.md
   remote's default branch, else the local `<base>`, with a stderr line
   for a failed fetch or a fallback (step 5). Exit 2 means there is
   nothing to compare against, so no defect is checked against the base
-  (step 5). Otherwise read the same code at the base sha: the
+  (step 5). Exit 3 (the ref may be stale) gives `base-sha.mjs` below
+  `--stale`, and exit 4 (the default stands in, unfetched) `--guess`. Then read the same code at the base sha: the
   `merge base <sha>` a bugfix prompt's header names when item 1 above gave the
   base (the one the run blamed against), else what
   `node "${CLAUDE_SKILL_DIR}/scripts/base-sha.mjs" <base ref> --head <anchor sha>`

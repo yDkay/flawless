@@ -67,7 +67,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   re-test.
 - **The head under re-test**, fixed once here. `local-head`: `<head sha>`
   is `git rev-parse --short HEAD`. `remote-fast-forward`: `<head sha>`
-  is `git rev-parse --short <remote>/<branch>`; a branch with no
+  is `git rev-parse --short refs/remotes/<remote>/<branch>`; a branch with no
   `<remote>/<branch>` stops, asking the user to check out the branch the
   developer pushed. Every read below uses that sha, never the ref again,
   so a push while the code check is out cannot change what it reads.
@@ -79,7 +79,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved
-  (`git reflog show --date=relative <remote>/<branch> | head -1`), since
+  (`git reflog show --date=relative refs/remotes/<remote>/<branch> | head -1`), since
   the developer may have pushed after it. R1 and R2 say when this
   pauses the run.
 - **The record** is the newest lite record for this ticket on this
@@ -421,7 +421,7 @@ still moving; run `/flawless:lite-test retest` once it settles).
 
 ### `remote-fast-forward`: the one git change lite makes
 
-First compare `git rev-parse --short <remote>/<branch>` with
+First compare `git rev-parse --short refs/remotes/<remote>/<branch>` with
 `<head sha>`: a different sha means the head moved (a fetch in the user's
 terminal, a new push), and the retest starts again at R0, so the
 fast-forward never lands on a head the code check did not read; at most
@@ -441,11 +441,11 @@ once, as for `local-head`. Then:
 - When `--is-ancestor` fails, R0's anchor check tells the two cases
   apart: the history was rewritten (the anchor is not in `<head sha>`'s
   history): pause with
-  `git fetch <remote> && git reset --hard <remote>/<branch>`, for the
+  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, for the
   user to run only after they confirm nothing local is worth keeping;
   otherwise the local branch carries unpushed commits: pause listing
   `git log <head sha>..HEAD --oneline` with
-  `git branch <branch>-local && git reset --hard <remote>/<branch>`,
+  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>`,
   never the bare reset. Never force anything yourself.
 - When the merge refuses because a locally modified file is one it would
   change: pause with git's message, the file names, and the user's two

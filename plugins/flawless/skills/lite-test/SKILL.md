@@ -379,7 +379,9 @@ file is never re-attached.
    Then `sh "<skill>/scripts/base-ref.sh" <remote> <that branch>` prints
    the base ref, and `<base>` is that ref without its `<remote>/`. Each
    line it prints on stderr goes on the checklist message as it reads;
-   exit 2 stops with its line. A dirty tree is served as it is: name its
+   exit 3 (not confirmed: it may be stale) and 4 (the remote's default
+   stands in for a base not here) go on, with `--stale` and `--guess` in
+   item 4; exit 2 stops with its line. A dirty tree is served as it is: name its
    real source files, modified or untracked (not lockfiles, logs, build
    output, generated files, or binaries), on the checklist message and
    the Run on line. With the base branch itself checked out, there is
@@ -387,7 +389,8 @@ file is never re-attached.
 4. **The base sha**,
    `node "<skill>/scripts/base-sha.mjs" <remote>/<base>`, with
    `--first <the PR's first commit>` for a merged PR (`tracker.md` says
-   how to read it): the commit the diff is measured from and the base
+   how to read it), and with `--stale` or `--guess`, and `--first` for an
+   open PR too, after item 3's exit 3 or 4: the commit the diff is measured from and the base
    code every blame reads (`git show <base sha>:<file>`), never the tip
    of `<remote>/<base>`, which holds the branch's own code once the PR
    is merged. It prints the merge base of `<remote>/<base>` and HEAD
@@ -397,7 +400,8 @@ file is never re-attached.
    the checklist message. Exit 3, **base uncertain** (the branch merged
    its base in, then landed by a fast-forward; or it came in through two
    merges or more; or the base and the branch have equally good merge
-   bases not joined the same way on both sides, a criss-cross): the
+   bases not joined the same way on both sides, a criss-cross; or the
+   base could not be fetched and HEAD holds all of it): the
    printed sha is a guess; its line goes on the checklist message, item 8's
    migrations do not run (the cases that need one are ⬜
    with `migration <name> not applied: base uncertain`), and every
@@ -413,7 +417,9 @@ file is never re-attached.
    its own remote copy, and any name with no `<remote>/<x>` ref
    (`git rev-parse -q --verify 'refs/remotes/<remote>/<x>'` fails, as
    for a branch deleted after its merge). For each one left, run
-   `node "<skill>/scripts/base-sha.mjs" '<remote>/<x>'` (never a bare
+   `sh "<skill>/scripts/base-ref.sh" <remote> '<x>'`, which fetches it, then
+   `node "<skill>/scripts/base-sha.mjs" '<the ref it printed>'`, with
+   `--stale` after its exit 3 (never a bare
    `git merge-base`, which takes one of a criss-cross's merge bases by
    date and does not see a merged branch); an exit 4 or 2 leaves `<x>`
    out. Count `git rev-list --count <its sha>..HEAD` and take the fewest
@@ -654,7 +660,8 @@ diff is named under Not covered.
 
 **Migrations and seeds.** The files the working tree adds since the
 merge base, committed or not (`git diff --no-renames --name-only --diff-filter=A <base sha>`
-plus `git ls-files --others --exclude-standard`, the scope
+plus `git ls-files --others --exclude-standard`, never a file the base
+holds, the scope
 `references/config.md` gives the migrations a branch adds under
 `app.migrate`), show the migrations and seeds the branch adds. A case that needs a migration the stack
 does not apply on its own and step 0 item 8 did not apply is ⬜ as
