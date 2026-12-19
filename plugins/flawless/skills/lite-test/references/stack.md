@@ -429,7 +429,11 @@ line. A line that quotes the apply's own words (`after it said "FAILED
 migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
 `SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
 `migrate` again only once the branch is back. Any other exit (64, or a
-signal's) is handled as exit 2.
+signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
+it with: kill -TERM -<pid>` says part of an apply still runs: that is the
+user's step, never a command of yours and no defect of the branch. Give
+them the line at once, and run `migrate` again only when they say it
+ended; until then exit 2's cases are ⬜ with it.
 Exit 3 or 4 (no `app.migrate`, or writes not allowed): the cases that
 need it are ⬜ with `migration <name> not applied`. With the base
 uncertain (`SKILL.md` step 0 item 4), it does not run, since the base

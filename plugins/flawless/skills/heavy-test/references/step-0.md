@@ -197,7 +197,11 @@ here at the start. An unanswered question never holds a step (below).
   miss (`references/local-qa.md`, The served code): act on it as that
   section says, and run `migrate` again only once the branch is back,
   with the sha recorded then. Any other exit (64, or a signal's) is not
-  the branch's either: the same as exit 2.
+  the branch's either: the same as exit 2. With exit 1 or 2, a line that
+  ends `stop it with: kill -TERM -<pid>` says part of an apply still
+  runs: that is the user's step, never a command of yours and no defect
+  of the branch. Give them the line at once, and run `migrate` again only
+  when they say it ended; until then exit 2's items are ⬜ with it.
   Exit 3 (no `app.migrate`) or 4 (writes not allowed): nothing is
   applied; a migration the branch adds that the stack has not applied
   leaves the items that need it ⬜, said once in the start message.

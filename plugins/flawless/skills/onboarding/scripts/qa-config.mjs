@@ -1697,8 +1697,8 @@ function migrationsNamed(names, text) {
   const plain = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
   const words = subject.match(/[\w./-]+/g) || [];
   for (const [k, word] of words.entries()) {
-    // A bare number in mid-sentence (after 3 tries) is no version.
-    if (/^\d+$/.test(word) && k > 0 && k < words.length - 1) continue;
+    // A bare number in a sentence (2 jobs, exit code 1) is no version, but for "apply 7" and the like.
+    if (/^\d+$/.test(word) && words.length > 1 && !/^(?:apply|migration|version)$/i.test(words[k - 1] || '')) continue;
     const its = word.split('/').pop();
     const like = names.filter((n) => {
       const last = n.split('/').pop();
@@ -1724,12 +1724,11 @@ function migrationsNamed(names, text) {
 // A command has ended when its output closed and its process group is gone, not when its first process exits: a
 // launcher can leave the worker that applies behind. A migrate stopped by SIGINT, SIGTERM or SIGHUP stops that
 // group and logs the names it was applying as interrupted; one stopped before apply runs never starts it. The lock is
-// released once the apply ended, or applied all it was given. What else an apply leaves running may be its worker
-// or only a helper (a tunnel, a proxy), and nothing here can tell. After a FAILED the apply is over by contract, so
-// what it left is stopped, like a stopped migrate's, and the lock is free: a worker its launcher gave up on never
-// applies beside the next migrate, and a helper blocks none. With no FAILED it may well be applying: the lock stays,
-// for as long as the group runs (lockState), or to a deadline when what still runs left the group, and a migrate
-// that waits for it names the group.
+// released once the apply ended, or applied all it was given. What else an apply leaves running, after a FAILED
+// too, may be its worker (a launcher can give up on one that still applies) or only a helper (a tunnel, a proxy), and
+// nothing here can tell. So it is left alone, since a kill could cut a migration in half, and the lock stays, while
+// the group runs (lockState) and 30 minutes at most, or to a deadline when what still runs left the group. This
+// call says so at once, and so does a migrate that waits for it, each with the group's stop command.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
 // not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
 // a name twice, or more than it keeps), or the checkout is not, or did not stay, the run's: never the branch's.
@@ -1829,24 +1828,23 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
   // Keeps the lock for a process of the apply that no kill reaches, for the apply's own time limit.
   const applyMs = Math.min(m.timeoutMs || 300000, 300000);
   const holdLock = () => { keepLock = true; Object.assign(owner, { what: 'apply', hold: true, until: Date.now() + applyMs }); writeLockOwner(lock, owner); };
-  // Stops what the last command still runs in its group. A process outside it that holds the output is seen once the
-  // group is gone: the lock is held for it at once, so a kill of migrate itself meanwhile does not free it.
-  const stopChild = async () => {
-    for (const [kill, ms] of [['SIGTERM', 3000], ['SIGKILL', 2000]]) {
-      if (!running()) return;
-      if (stillRuns(child)) try { process.kill(-child.pid, kill); } catch { /* gone */ }
-      for (const end = Date.now() + ms; running() && Date.now() < end;) {
-        await new Promise((r) => setTimeout(r, 100));
-        if (held && names && !keepLock && open && !stillRuns(child)) holdLock();
-      }
-    }
-  };
+  // For what only a person can tell, a worker or a helper: never stopped by a migrate that was not stopped itself.
+  const waitOrStop = (group) => `wait until it ends, or, when it is only a helper (a tunnel, a proxy) and applies nothing, stop it with: kill -TERM -${group}`;
   let stopped = null;
   const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
   const onStop = async (sig) => {
     if (stopped) return;
     stopped = sig;
-    await stopChild();
+    for (const [kill, ms] of [['SIGTERM', 3000], ['SIGKILL', 2000]]) {
+      if (!running()) break;
+      if (stillRuns(child)) try { process.kill(-child.pid, kill); } catch { /* gone */ }
+      for (const end = Date.now() + ms; running() && Date.now() < end;) {
+        await new Promise((r) => setTimeout(r, 100));
+        // A process outside the group that holds the output is seen once the group is gone: the lock is held for it
+        // at once, so a kill of migrate itself meanwhile does not free it.
+        if (held && names && !keepLock && open && !stillRuns(child)) holdLock();
+      }
+    }
     const over = !names || !running();
     if (held && names) {
       const when = new Date().toISOString();
@@ -1877,7 +1875,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     if (!held) {
       const group = lockGroup(lock);
       const o = lockOwner(lock);
-      console.log(group ? `UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds ${lock}; nothing applied; wait until it ends, or, when it is only a helper (a tunnel, a proxy) and applies nothing, stop it with: kill -TERM -${group}`
+      console.log(group ? `UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds ${lock}; nothing applied; ${waitOrStop(group)}`
         : o && o.hold === true && o.what === 'apply' && !pidAlive(o.pid) ? `UNKNOWN a process the apply of an earlier migrate started outside its process group may still apply its migrations, so ${lock} stays until ${localTime(o.until)}; nothing applied`
           : `UNKNOWN another apply holds ${lock} (a second run on this project, or a lock left behind); nothing applied`);
       return 2;
@@ -1896,15 +1894,12 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     await settle();
     const missing = names.filter((n) => !said.applied.has(n));
     const did = r.code === 0 && !missing.length;
+    // All applied with exit 0: a FAILED line that does not start with the name is a remark (to warm a cache after it).
+    if (did) for (const [n, all] of [...said.failed]) if (!all.some((l) => wordAt(l.slice(7).trim(), n, /[^\s:]/) === 0)) { said.failed.delete(n); for (const l of all) said.stray.add(l); }
     let still = '';
-    let ended = '';
-    if (said.failed.size && !did && !r.open && running()) {
-      ended = `note: the apply command left processes running in its group (${child.pid}) after FAILED; they were stopped`;
-      await stopChild();
-      await settle();
-    }
-    if (r.open) { holdLock(); still = `; a process the apply command started outside its process group still runs and may still apply them, so the lock stays until ${localTime(owner.until)}`; }
-    else if (!did && running()) { keepLock = true; ended = ''; still = `; what the apply command started still runs in process group ${child.pid} and may still apply them, so the lock stays while it does`; }
+    if (r.open) { holdLock(); still = `a process the apply command started outside its process group still runs and may still apply them, so the lock stays until ${localTime(owner.until)}`; }
+    else if (!did && running()) { keepLock = true; still = `part of the apply command still runs in process group ${child.pid} and may still be applying, so the lock stays while it does, until ${localTime(statSync(lock).mtimeMs + LOCK_STALE_MS)} at most; ${waitOrStop(child.pid)}`; }
+    const andStill = still && `; ${still}`;
     const gone = missing.length || said.failed.size ? moved() : null;
     const state = (n) => { const o = outcome(n); return o === 'failed' && gone ? 'unknown' : o || 'not applied'; };
     const why = (n) => { const f = said.failed.has(n) ? said.failed.get(n)[0].slice(7).trim() : ''; return f && `\t${oneLine(f.startsWith(n) ? f.slice(n.length).replace(/^[\s:]+/, '') : f)}`; };
@@ -1913,20 +1908,20 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     for (const n of names) if (outcome(n) === 'applied') console.log(`APPLIED ${n}`);
     for (const n of [...said.extra].slice(0, 5)) console.log(`note: the apply command also printed APPLIED ${oneLine(n, 120)}, a migration it was not given`);
     const stray = [...said.stray];
-    for (const l of stray.slice(0, 5)) console.log(`note: the apply command also printed ${JSON.stringify(oneLine(l))}, which ${l.startsWith('FAILED') ? 'names no migration it was given' : 'is not APPLIED and a name as it was given'}`);
+    for (const l of stray.slice(0, 5)) console.log(`note: the apply command also printed ${JSON.stringify(oneLine(l))}, which ${!l.startsWith('FAILED') ? 'is not APPLIED and a name as it was given' : did ? 'is no failure of a migration it was given: it applied them all' : 'names no migration it was given'}`);
     if (stray.length > 5) console.log(`note: and ${stray.length - 5} more such lines`);
-    if (gone) { console.log(`${gone}, so what apply said of ${names.filter((n) => outcome(n) !== 'applied').join(', ')} proves nothing about the run's branch: ${oneLine(r.out) || '(no output)'}${still}; ${back}`); return 2; }
+    if (gone) { console.log(`${gone}, so what apply said of ${names.filter((n) => outcome(n) !== 'applied').join(', ')} proves nothing about the run's branch: ${oneLine(r.out) || '(no output)'}; ${back}${andStill}`); return 2; }
     const failed = names.filter((n) => outcome(n) === 'failed');
     for (const l of new Set(failed.flatMap((n) => said.failed.get(n)))) console.log(l);
-    if (ended) console.log(ended);
+    if (failed.length && still) console.log(`note: ${still}`);
     const unsure = names.filter(both);
-    if (unsure.length) console.log(`UNKNOWN the apply command printed both APPLIED and FAILED for ${unsure.join(', ')} (${said.failed.get(unsure[0])[0]})${failed.length ? '' : still}; the next migrate reads from the database which holds`);
-    if (failed.length) { if (still) console.log(`note: the apply command did not end${still}`); return 1; }
+    if (unsure.length) console.log(`UNKNOWN the apply command printed both APPLIED and FAILED for ${unsure.join(', ')} (${said.failed.get(unsure[0])[0]}); the next migrate reads from the database which holds${failed.length ? '' : andStill}`);
+    if (failed.length) return 1;
     if (unsure.length) return 2;
     if (did) return 0;
     // Its own FAILED about a name nobody gave it may still be the branch's: the line says so, for whoever reads it.
     const unnamed = stray.filter((l) => l.startsWith('FAILED'));
-    console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.length} not applied (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''})${unnamed.length ? `, after it said ${JSON.stringify(oneLine(unnamed[unnamed.length - 1]))} of no migration it was given` : ''}: ${oneLine(r.out) || '(no output)'}${still}`);
+    console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.length} not applied (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''})${unnamed.length ? `, after it said ${JSON.stringify(oneLine(unnamed[unnamed.length - 1]))} of no migration it was given` : ''}: ${oneLine(r.out) || '(no output)'}${andStill}`);
     return 2;
   } finally {
     if (!stopped) {
@@ -3306,6 +3301,7 @@ done; exit 0
   applySays('an APPLIED line for a name it was not given is shown and logged', 'did "$1"; did "$2"; echo "APPLIED 010_held.sql"', 0, ['note: the apply command also printed APPLIED 010_held.sql, a migration it was not given'], ['applied 001_a.sql', 'applied 002_b.sql', 'applied, not asked for 010_held.sql']);
   applySays('a failure named by its path is still a failure', 'did "$1"; echo "FAILED db/migrate/$2:3: boom"; exit 1', 1, ['FAILED db/migrate/002_b.sql:3: boom'], ['applied 001_a.sql', 'failed 002_b.sql db/migrate/002_b.sql:3: boom']);
   applySays('a failure in other words, quoted and coloured, is still a failure', `did "$1"; printf '\\033[31mFAILED to apply \\033[1m"%s"\\033[0m: boom\\n' "$2"; exit 1`, 1, ['\nFAILED to apply "002_b.sql": boom'], ['applied 001_a.sql', 'failed 002_b.sql to apply "002_b.sql": boom']);
+  applySays('a FAILED remark after everything was applied is a note', 'did "$1"; did "$2"; echo "FAILED to warm the cache after $1"', 0, ['APPLIED 001_a.sql', 'APPLIED 002_b.sql', 'note: the apply command also printed "FAILED to warm the cache after 001_a.sql", which is no failure of a migration it was given'], ['applied 001_a.sql', 'applied 002_b.sql']);
   applySays('a failure that names no given migration is quoted in the UNKNOWN line', 'echo "FAILED the schema step: syntax error"; for i in 1 2 3 4 5 6; do echo "trace $i"; done; exit 1', 2, ['UNKNOWN the apply command exited 1 with 2 not applied (001_a.sql, 002_b.sql), after it said "FAILED the schema step: syntax error" of no migration it was given: '], ['not applied 001_a.sql', 'not applied 002_b.sql']);
   {
     const names = ['001_a.sql', '20260101_add_users.rb', 'svc/0002_b.sql', '001_a.sql.x', '003_a.sql', '003_b.sql', '7_x.sql', 'V2', 'V9__c.sql'];
@@ -3314,7 +3310,7 @@ done; exit 0
       '001_a.sql, boom': '001_a.sql', '001_a.sql(12): boom': '001_a.sql', '001_a.sql:12: boom': '001_a.sql', '001_a.sql:boom': '001_a.sql', 'to apply 001_a.sql: boom': '001_a.sql', 'migration 001_a.sql after 003_a.sql: boom': '001_a.sql',
       'db/migrate/001_a.sql: boom': '001_a.sql', '0002_b.sql boom': 'svc/0002_b.sql', '0002_b: boom': 'svc/0002_b.sql', '20260101: boom': '20260101_add_users.rb', 'AddUsers: boom': '20260101_add_users.rb', 'V2__add.sql: boom': 'V2', '9: boom': 'V9__c.sql', 'V9: boom': 'V9__c.sql', 'to apply 7: boom': '7_x.sql',
       '003: two files share version 003': '003_a.sql 003_b.sql',
-      'job-17: mail': '', 'job-17: cannot read 001_a.sql': '', ': boom': '', '7 of 9 migrations': '', 'after 7 tries: no answer': '', 'old001_a.sql: boom': '', 'old_001_a.sql: boom': '', 'add: boom': '',
+      'job-17: mail': '', 'job-17: cannot read 001_a.sql': '', ': boom': '', '7 of 9 migrations': '', 'after 7 tries: no answer': '', 'with exit code 7: x': '', '7 jobs: x': '', 'migration 7: boom': '7_x.sql', '7: boom': '7_x.sql', 'old001_a.sql: boom': '', 'old_001_a.sql: boom': '', 'add: boom': '',
     };
     const got = Object.fromEntries(Object.keys(want).map((t) => [t, migrationsNamed(names, t).join(' ')]));
     const wrong = Object.keys(want).filter((t) => got[t] !== want[t]);
@@ -3335,6 +3331,18 @@ done; exit 0
   put(workSh, `echo "start $$" >> ${sh(workLog)}; sleep 2; touch ${appliedDir}/"$1"; echo "end $$" >> ${sh(workLog)}; echo "APPLIED $1"\n`);
   const works = () => (existsSync(workLog) ? readFileSync(workLog, 'utf8').trim().split('\n').filter(Boolean) : []);
   const workSteps = () => works().map((l) => l.split(' ')[0]).join(' ');
+  // A migrate that gives up on such a lock, in a project of its own: its 60 s run beside the cases below.
+  const waitHome = path.join(qaHome, 'wait');
+  const waitCo = path.join(tmp, 'wait-co');
+  mkdirSync(waitCo);
+  g(waitCo, 'init', '-q'); g(waitCo, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  put(path.join(waitHome, 'qa.config.mjs'), `export default { project: 'wait', match: { path: ${JSON.stringify(waitCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: 'echo 001_a.sql', apply: 'f() { sleep 600 >/dev/null 2>&1 & echo "FAILED $1: boom"; exit 1; }; f' } }, data: { belowUiWrites: 'sandbox' }, login: null };\n`);
+  const waitBase = (g(waitCo, 'rev-parse', 'HEAD').stdout || '').trim();
+  const waitLeft = run('an apply fails and leaves a helper', ['migrate', waitBase], { cwd: waitCo, runs: 'home', code: 1, has: ['FAILED 001_a.sql: boom', 'stop it with: kill -TERM -'] });
+  const waiter = spawn(process.execPath, [self, 'migrate', waitBase], { cwd: waitCo, env: { ...base, QA_HOME: qaHome } });
+  const waited = { o: '' };
+  waiter.stdout.on('data', (d) => { waited.o += d; });
+  waited.done = new Promise((ok) => waiter.on('close', ok));
   const ownSession = `${sh(process.execPath)} -e ${sh(`require("child_process").spawn("sh", [${JSON.stringify(workSh)}, process.argv[1]], { detached: true, stdio: "inherit" }).unref()`)}`;
   const leaving = { group: `f() { sh ${sh(workSh)} "$1" & exit 0; }; f`, own: ownSession, quiet: `f() { sh ${sh(workSh)} "$1" >/dev/null 2>&1 & exit 0; }; f` };
   const workReset = () => { migReset('001_a.sql'); rmSync(workLog, { force: true }); };
@@ -3365,23 +3373,28 @@ done; exit 0
     const extra = { QA_SELFTEST_MIG_APPLY: leaving.quiet };
     const a = await migSpawn(extra).done;
     const b = await migSpawn(extra).done;
-    migCheck('a migrate right after one whose apply left its worker running waits for it and applies nothing twice', a.code === 2 && /still runs in process group \d+ and may still apply them, so the lock stays while it does/.test(a.o()) && b.code === 0 && b.o() === 'none pending' && workSteps() === 'start end', `exits ${a.code}, ${b.code}; ${workSteps()}; ${a.o()} | ${b.o()}`);
+    migCheck('a migrate right after one whose apply left its worker running waits for it and applies nothing twice', a.code === 2 && /part of the apply command still runs in process group \d+ and may still be applying, so the lock stays while it does, until .* at most; wait until it ends, or, .*stop it with: kill -TERM -\d+$/.test(a.o()) && b.code === 0 && b.o() === 'none pending' && workSteps() === 'start end', `exits ${a.code}, ${b.code}; ${workSteps()}; ${a.o()} | ${b.o()}`);
     workReset();
     const t0 = Date.now();
     const c = await migSpawn({ QA_SELFTEST_MIG_APPLY: `${did}; f() { sleep 20 >/dev/null 2>&1 & did "$1"; }; f` }).done;
     migCheck('an apply that applied everything frees the lock, whatever it left running', c.code === 0 && !existsSync(migLock) && Date.now() - t0 < 15000, `exit ${c.code}; lock ${existsSync(migLock) ? 'left' : 'gone'}; ${c.o()}`);
   }
   {
-    // FAILED ends an apply by contract: a helper it left does not block the next migrate, and a worker its launcher
-    // gave up on does not apply beside it.
+    // After a FAILED too, what the apply left may be a worker its launcher gave up on: it is left alone, named at
+    // once, and holds the lock, so nothing applies beside it.
     workReset();
     const a = await migSpawn({ QA_SELFTEST_MIG_APPLY: `f() { sleep 30 >/dev/null 2>&1 & echo $! > ${sh(workLog)}; echo "FAILED $1: boom"; exit 1; }; f` }).done;
     const helper = Number(readFileSync(workLog, 'utf8'));
-    migCheck('a FAILED apply that left a helper running stops it and frees the lock', a.code === 1 && a.o().startsWith('FAILED 001_a.sql: boom\nnote: the apply command left processes running in its group (') && !pidAlive(helper) && !existsSync(migLock), `exit ${a.code}; helper ${pidAlive(helper) ? 'running' : 'gone'}; lock ${existsSync(migLock) ? 'left' : 'gone'}; ${a.o()}`);
+    const group = Number((/kill -TERM -(\d+)$/.exec(a.o()) || [])[1]);
+    migCheck('a FAILED apply that left something running leaves it, names it at once and keeps the lock', a.code === 1 && a.o().startsWith('FAILED 001_a.sql: boom\nnote: part of the apply command still runs in process group ') && pidAlive(helper) && group > 1 && pidAlive(group, true) && lockState(migLock) === 'held', `exit ${a.code}; helper ${pidAlive(helper) ? 'running' : 'gone'}; lock ${existsSync(migLock) ? 'left' : 'gone'}; ${a.o()}`);
+    stopGroup(a.o());
+    const end = Date.now() + 5000;
+    while (pidAlive(helper) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+    migCheck('   and its stop command frees the lock', lockState(migLock) !== 'held', lockState(migLock));
     workReset();
     const b = await migSpawn({ QA_SELFTEST_MIG_APPLY: `f() { sh ${sh(workSh)} "$1" >/dev/null 2>&1 & sleep 0.5; echo "FAILED $1: no answer in time"; exit 1; }; f` }).done;
     const c = await migSpawn({ QA_SELFTEST_MIG_APPLY: `sh ${sh(workSh)}` }).done;
-    migCheck('a worker its launcher gave up on with FAILED never applies beside the next migrate', b.code === 1 && c.code === 0 && workSteps() === 'start start end', `exits ${b.code}, ${c.code}; ${workSteps()}; ${b.o()} | ${c.o()}`);
+    migCheck('a worker its launcher gave up on with FAILED never applies beside the next migrate', b.code === 1 && c.code === 0 && c.o() === 'none pending' && workSteps() === 'start end', `exits ${b.code}, ${c.code}; ${workSteps()}; ${b.o()} | ${c.o()}`);
   }
   {
     // Whose lock it is, once the migrate that took it is gone: named for the one that waits.
@@ -3460,10 +3473,11 @@ done; exit 0
       for (const d of [recorded, n]) rmSync(d, { recursive: true, force: true });
       mkdirSync(recorded);
       gc('checkout', '-q', on);
-      run(name, ['migrate', at, ...args], { cwd: co, runs: 'home', extra: { QA_SELFTEST_AT: when, QA_SELFTEST_DO: then }, code, has });
+      const o = run(name, ['migrate', at, ...args], { cwd: co, runs: 'home', extra: { QA_SELFTEST_AT: when, QA_SELFTEST_DO: then }, code, has });
       const got = readdirSync(recorded).sort().join(' ');
       migCheck(`${name}: what was applied`, got === applied, `applied ${got || 'nothing'}; want ${applied || 'nothing'}`);
       gc('checkout', '-q', 'feature');
+      return o;
     };
     const switched = ['UNKNOWN the checkout moved while migrate ran: it was feature at ', 'nothing applied'];
     moves('migrate applies the run\'s branch with its commit as --head', { args: ['--head', head], code: 0, has: ['APPLIED 002_feature.sql'], applied: '002_feature.sql' });
@@ -3504,6 +3518,9 @@ done; exit 0
       const code = await done;
       migCheck('a stop between the second read and the apply starts no apply', existsSync(inGit) && code === 143 && !readdirSync(recorded).length && o.trim() === 'UNKNOWN migrate was stopped by SIGTERM; the lock is released', `exit ${code}; applied ${readdirSync(recorded).join(' ') || 'nothing'}; ${o.trim()}`);
     }
+    // The same with a helper left: the line that says the checkout moved names it too.
+    stopGroup(moves('a helper left by an apply the checkout moved under is named', { when: 'apply', then: 'git checkout -q other; sleep 60 &', has: ['UNKNOWN the checkout moved while migrate ran: ', 'part of the apply command still runs in process group ', 'stop it with: kill -TERM -'], applied: '002_feature.sql' }));
+    rmSync(path.join(home, '.migrate.lock'), { recursive: true, force: true });
     for (const bad of [['--head'], ['--head', 'feature'], ['--head', '--dry-run']]) run(`migrate ${bad.join(' ')} is a usage error`, ['migrate', at, ...bad], { cwd: co, runs: '', code: 64, has: ['usage: qa-config.mjs migrate <base sha> [--head <sha>] [--dry-run]'] });
     rmSync(home, { recursive: true, force: true });
   }
@@ -3535,6 +3552,14 @@ done; exit 0
     const o = run('   and says none pending when nothing else is left', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending', 'note: left out 001_base.sql'] });
     migCheck('   with one note', o.split('note: left out').length === 2, o.trim());
     rmSync(home, { recursive: true, force: true });
+  }
+
+  {
+    const code = await waited.done;
+    const group = (/kill -TERM -(\d+)/.exec(waitLeft) || [])[1];
+    migCheck('a migrate that gives up on a lock an earlier apply\'s leftover keeps names its group and stop command', code === 2 && waited.o.startsWith(`UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds `) && waited.o.trim().endsWith(`stop it with: kill -TERM -${group}`), `exit ${code}; ${waited.o.trim()}`);
+    stopGroup(waitLeft);
+    rmSync(waitHome, { recursive: true, force: true });
   }
 
   // The request guard follows redirects itself and checks each hop before it is sent. A stand-in for
