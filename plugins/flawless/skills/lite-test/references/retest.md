@@ -203,8 +203,8 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   the round's files take the same name, or the next unused `-r<j>` in
   the ticket folder when R6 (The files) finds one of that name there. A
   restart at R0 later in this
-  retest keeps this folder, its `started`, and its `pauses`, and records
-  the tree again.
+  retest keeps this folder, its `started`, and its `pauses`, and renews
+  `tree-id.txt`.
 
 ## R1. The delta and the developer's notes
 
@@ -416,13 +416,12 @@ Otherwise go on in the same turn, without asking.
 
 No git change: the checkout is the head under re-test. When `HEAD` is no
 longer `<head sha>` (a commit or a pull while the code check ran), or
-`tree-id.mjs compare` names a file someone edited since R0 (`stack.md`,
-Served code), the
+the code was edited since R0 (`stack.md`, Edits during the run), the
 retest starts again at R0, so the browsers never test code the check did
 not read. That restart happens at most once: a head that moves again
 before any browser opens stops the retest with one line (the branch is
-still moving; run `/flawless:lite-test retest` once it settles), while
-edits alone go by `stack.md`'s Files edited during the run.
+still moving; run `/flawless:lite-test retest` once it settles); an edit
+goes by that section.
 
 ### `remote-fast-forward`: the one git change lite makes
 
@@ -465,7 +464,8 @@ once, as for `local-head`. Then:
   again from the head compare above, since their commands may have moved
   `<remote>/<branch>` or `HEAD`.
 
-**After the merge,** record the tree again. `HEAD` is `<head sha>`, so
+**After the merge,** `renew` the tree's record when `compare` names only
+`HEAD moved`. `HEAD` is `<head sha>`, so
 R0's base sha, read
 from `<head sha>`, already counts a base the developer merged in: pass
 it to the dispatches below.

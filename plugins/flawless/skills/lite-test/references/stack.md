@@ -205,13 +205,9 @@ of every subagent, the served-code check runs. It has two parts.
 1. **Branch, sha and working tree**, always:
    `git -C <repo root> branch --show-current` and
    `git -C <repo root> rev-parse --short HEAD` must equal the run's branch
-   and sha, and `tree-id.mjs compare` must print `same` against
-   `<run folder>/tree-id.txt`, what the tree held when the run folder was
-   made. It names each source file edited, added or deleted since,
-   committed or not (never a lockfile, a log, an ignored file or a
-   database). Its exit 2 (no identity file, a git error) is a miss too:
-   the session reads its `tree-id:` line, records the tree again when the
-   file is gone, and checks again.
+   and sha, and `tree-id.mjs compare` must print `same`: no file edited
+   since `<run folder>/tree-id.txt` was recorded (exit 2: record it
+   again, then check).
 2. **A branch-only marker**, when one can be had. Pick a file the branch
    changed and a string the branch added to it that the app serves (a
    new label, a new identifier in a client file, a new route). When
@@ -240,27 +236,26 @@ proven to be this branch".
 
 A failed check is `BRANCH CHANGED`: a subagent stops and returns it for
 the case it was on and every one after; the run's session tells the
-four cases apart (`SKILL.md`, step 4).
+cases apart (`SKILL.md`, step 4).
 
-**Files edited during the run**, on the run's own branch and sha:
+**Edits during the run.** The run stops only for an edit that can change
+what the app does.
 
-- A tool or the app wrote them, not a person (build output, a generated
-  file, a data file the app saves to; `git diff -- <file>` shows which):
-  no new code. `node '<skill>/scripts/tree-id.mjs' skip '<run folder>/tree-id.txt' '<path>' ...`
-  leaves them out of every later check, one line under the report's
-  Blocked names them, and the cases not run go out again, with no pause.
-- Any other file, before a case has run: no pause. Take the edits in
-  (below), and read them as step 3 reads the dirty files.
-- Any other file, later: pause, once a run. Name the files, and ask the
-  user to put them back, or to say "go on" with the edits. After a
-  "go on", a later edit never pauses: take it in.
-
-To take edits in: keep the identity file as `tree-id-<n>.txt`, record it
-again (`SKILL.md` step 0 item 12), and add the files to the dirty files
-of every later dispatch and of the Run on line. Every case already
-marked whose code the edits reach runs again, once a run, with the cases
-step 4 sends again; any other mark stands, and its `## Cases` line adds
-`tested before the edits to <files>`.
+- A file a tool or the app wrote (build output, a generated file or
+  schema dump, data the app saves), or that the app does not serve (docs,
+  tests, CI files), is no miss. Read the change (`git diff HEAD -- <file>`,
+  or a new file itself). Whoever runs the check leaves it out and goes on:
+  `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
+  (a folder, ending in `/`, when more will come there).
+- Any other edit, before a case has run: the session takes it in with no
+  pause (`tree-id.mjs renew '<repo root>' '<run folder>/tree-id.txt'`),
+  and the file joins the dirty files.
+- Later, it pauses, once a run: the user finishes the named edits or puts
+  them back, and says "continue". Files still named are taken in: marked
+  cases whose code they reach run again, and other marks' `## Cases`
+  lines add `tested before the edits to <files>`. From then on the tree
+  part is out of the command; `compare` runs once more before step 6, for
+  the Run on line.
 
 ## Signing in
 

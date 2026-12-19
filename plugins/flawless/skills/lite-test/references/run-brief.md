@@ -155,8 +155,8 @@ names them and does not repeat them.
 
 Before your first case, and before any case that starts more than ten
 minutes after your last check, run the served-code check your dispatch
-gives (the branch, the sha and the working tree, plus the marker when
-there is one).
+gives (the branch, the sha and the tree, plus the marker when there is
+one; `stack.md` says which edits are no miss).
 Log each check in the run record as its own line,
 `## served <time>: ok` or `## served <time>: missing`, with one
 `echo '<the line>' >> "<run folder>/run-record.md"` call. A miss returns

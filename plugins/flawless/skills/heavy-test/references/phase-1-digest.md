@@ -148,13 +148,11 @@ before the digest began: return `STATUS: hold` with the reason
 `BRANCH CHANGED` rule words it. HEAD moving on the same branch is no
 hold for a clean tree: you read at `<sha>`, and step 8 notes the move.
 With a dirty tree, a moved HEAD is a hold, by that same rule, since the
-dirty files sit on top of whatever HEAD is now, and so is a tree that no
-longer matches its identity file (the one your `WORKING TREE:` line
-names): `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
-exits 1 and names the files edited since the run started.
+dirty files sit on top of whatever HEAD is now. An edit made while you
+work is no hold: step 2 checks the checklist against it.
 
-When your dispatch says `WORKING TREE: dirty`, check the branch, HEAD
-and the identity file as step 4's rule says, then run
+When your dispatch says `WORKING TREE: dirty`, check the branch and HEAD
+as step 4's rule says, then run
 `git -C <repo root> status --short`. Source files changed there
 (modified, staged, or untracked `??`; not lockfiles, not build output)
 are what the app serves right now, so they are part of the change under
@@ -367,8 +365,7 @@ file of step 1: it is in scope as it stands in the working tree. A
 subagent that needs one first checks that
 `git -C <repo root> branch --show-current` and
 `git -C <repo root> rev-parse --short HEAD` still give the recorded
-branch and `<sha>`, and that `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
-prints `same`, then reads that file from the working tree
+branch and `<sha>`, then reads that file from the working tree
 (`<repo root>/<file>`), and on a mismatch stops and returns
 `BRANCH CHANGED: <what it saw>` in place of its fields. Every other file
 it reads at `<sha>`. On a `BRANCH CHANGED` return, send nothing new and
@@ -378,8 +375,7 @@ gives the user two choices: check out the recorded branch again, so
 HEAD is `<sha>` with their uncommitted edits as they were, and say
 "continue"; or say "abandon" to drop this run and start `/flawless:heavy-test` again
 on what is checked out now. When your `RESUME:` brings their answer, a
-checkout that gives the recorded branch and `<sha>` back (and the
-dirty files as the identity file has them) gets the
+checkout that gives the recorded branch and `<sha>` back gets the
 subagent re-dispatched with `-r<j>`; anything else is the same HOLD
 again, with what you now see, since this run's digest is the digest of
 `<sha>`.

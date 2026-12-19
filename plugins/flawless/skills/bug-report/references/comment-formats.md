@@ -1870,7 +1870,7 @@ listing things the record should hold.
 
 1. **A ruling can change a comment**: `Answer the questions at the end before you paste: an answer can change the bug comment.`
 2. **The code moved**: the branch moved during the run, or files were
-   edited after the audit (in lite-test, during the run): what the results are for, and the step
+   edited after the audit: what the results are for, and the step
    (`These results are for <sha>: the branch moved to <sha>. Run /flawless:lite-test retest before you paste.`).
 3. **The claims were not checked** (the report-claims check ended `not
    checked` or `second check not run`): `The comments were not checked against the run's evidence: read each claim before you paste.`

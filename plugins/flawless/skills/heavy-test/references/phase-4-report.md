@@ -165,8 +165,8 @@ Reading code for a dirty start instead: check that the branch and the
 short HEAD are the recorded ones and that the tree matches its identity
 file (`tree-id.mjs compare`), then read the working tree, and a
 mismatch is the same `BRANCH CHANGED`. Before you return, run
-`tree-id.mjs compare` once more, on a clean start too: files it names
-(those a tool wrote aside: local-qa.md, The served code) were
+`tree-id.mjs compare` once more, on a clean start too: what it says is
+left out goes on the Run on line, and other files it names were
 edited after the audit's last check, so the report names them
 under Blocked and the message's To do names them (6.2) (`Working tree edited after the audit: <files>`), never as
 tested.
@@ -1291,7 +1291,7 @@ the user must decide; everything below them is detail to look up:
 **Verdict:** <the verdict option's words>, <the counting clause (below)>.
 - <the bullets of phase 3's step 7 that apply, each one line>
 
-**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>, when your dispatch's `WORKING TREE:` reads `dirty` (section 3.3, The dirty files)><, PR head `<sha>` when the digest shows a different one>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when the PR's state is merged><, shared database kept read-only: the config does not set `data.sharedDatabase`, when the dispatch's write mode says so>
+**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>, when your dispatch's `WORKING TREE:` reads `dirty` (section 3.3, The dirty files)><, edits left out: <the paths `compare` gives>><, PR head `<sha>` when the digest shows a different one>, <TICKET>< (child of <parent>)>, or no ticket found<, PR #<number> already merged, only when the PR's state is merged><, shared database kept read-only: the config does not set `data.sharedDatabase`, when the dispatch's write mode says so>
 
 **On your behalf:** <one line, from your dispatch's `MIGRATIONS:` line, the run record's Data lines and the leads' NOTES: the migrations applied to <the database> and when< (<name> breaks other branches on a shared database until this one merges: tell the team)>; the columns and tables put back for a database newer than the branch (the `put back` part of that line); the app the run started, with its stop command (the `app started` part); the settings and roles changed and put back; the contacts made up for the users signed in as; the outside requests stood in for, with what that did not prove; any choice the run made by default where it could have asked. The line omitted when the run did none of these.>
 

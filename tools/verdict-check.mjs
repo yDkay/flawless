@@ -368,8 +368,9 @@ for (const s of EVENT_SCENARIOS) {
   };
   const onReturn = becomes && becomes.slice(becomes.indexOf('**On return**'));
   mustSay(`${HEAVY} step 3, On return`, onReturn, /for the blind re-run of a run ❌/, 'a run ❌ whose blind re-run ended in ⬜');
-  mustSay(`${HEAVY} step 3, On return`, onReturn, /⬜ for the re-run with a missed condition|re-run with a missed condition that meets it/, 'a run ❌ whose re-run with a missed condition never ran');
+  mustSay(`${HEAVY} step 3, On return`, onReturn, /⬜ for the re-run with a missed condition/, 'a run ❌ whose re-run with a missed condition never ran');
   if (!rows.some((r) => (r[1] || '').startsWith('`not re-checked') && /missed condition/.test(r[0] || ''))) problems.push(`${HEAVY} step 3: no \`not re-checked\` row for a missed condition whose re-run never ran`);
+  if (!rows.some((r) => (r[1] || '').startsWith('`flaky') && /unless the missed-condition row below fits/.test(r[0] || ''))) problems.push(`${HEAVY} step 3: the first \`flaky\` row fits a missed condition whose re-run never ran`);
   if (becomes && /instead flaky/.test(flat(becomes))) problems.push(`${HEAVY} step 3: On return makes a re-check that never ran flaky`);
   const weigh = place(CLASSIFY_PLACES[1], text[HEAVY]) || '';
   const bulletOf = (start) => { const at = weigh.indexOf(start); if (at < 0) return null; const rest = weigh.slice(at + 2); const end = rest.search(/\n- \*\*/); return end < 0 ? weigh.slice(at) : weigh.slice(at, at + 2 + end); };
@@ -408,7 +409,7 @@ for (const s of EVENT_SCENARIOS) {
   // word, and the clause is the only part of lite's final message that can say so.
   const liteClause = (flat(text[LITE]).match(/The clause after the words counts, in this order:(.*?)When the reader changes a label/) || [])[1] || '';
   if (!/each case that failed once and passed on its re-run, with what the first run saw/.test(liteClause)) problems.push(`${LITE} 1: the verdict's clause no longer names a case that failed once and passed on its re-run, with what the first run saw`);
-  if (!/\*\*Verdict \(suggested\):\*\* <[^\n]*each case that failed once and passed on its re-run/.test(text[LITE])) problems.push(`${LITE} 9.1: the Verdict line no longer lists a case that failed once and passed on its re-run`);
+  if (!/\*\*Verdict \(suggested\):\*\* <[^\n]*each failure seen once/.test(text[LITE])) problems.push(`${LITE} 9.1: the Verdict line no longer lists each failure seen once`);
   if (litePassed && !/Failed once, passed on re-run/.test(litePassed)) problems.push(`${LITE_SKILL} step 5: a re-run ✅ no longer goes under "Failed once, passed on re-run" (classifyLite() says flaky)`);
 }
 

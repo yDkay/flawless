@@ -210,7 +210,7 @@ pair is not `none`). Log each check in the run record as its own line,
 `## served <ISO time>: ok` or `## served <ISO time>: missing`, appended
 with one `echo '<the line>' >> "<run folder>/run-record.md"` call: the
 session that sent you reads them to tell which items ran on the branch.
-On a miss (another branch or sha, or `served` exit 1), return
+On a miss (local-qa.md says what is none), return
 `NOT RUN: <items>: BRANCH CHANGED` for the item you were about to run
 and every one after it. Before the first item, also confirm the stack:
 `<loader> health` all `ok` (a `FAIL` line: Limits), then the user's

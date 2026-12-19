@@ -152,8 +152,10 @@ changing one.
   branch, its HEAD and what its working tree holds
   (`scripts/tree-id.mjs`), so an edit nobody committed, or a new
   untracked file, is caught like a moved HEAD: heavy-test holds for the
-  user, and lite-test pauses for it once. Files a tool or the app wrote
-  are left out by name, with no hold. Code that changed since
+  user, and lite-test pauses for it once. Only an edit that can change
+  what the app does stops a run: files a tool or the app wrote, docs,
+  tests and CI files are left out by name, and the report lists them. An
+  edit made before any item ran is taken in with no stop. Code that changed since
   the run is found by comparing the tested tree with the current one
   (`git diff <old> <new>`), never a three-dot diff, which hides what a
   rebase or a reset took away.

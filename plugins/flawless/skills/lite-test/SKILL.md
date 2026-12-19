@@ -285,8 +285,8 @@ pause a run:
    writes, the run makes none (no migration, none of `stack.md`'s
    put-backs) and the dispatches carry `read-only`.
 4. Mid-run, a stack problem only the user's hands can fix (step 4), or
-   served code that is not the run's branch any more, or source files
-   edited during the run (`BRANCH CHANGED`).
+   served code that is not the run's branch any more, or was edited
+   (`BRANCH CHANGED`).
 5. A retest's own stops (`retest.md`).
 
 A case that needs the user (a device, an account only they hold) is
@@ -511,9 +511,8 @@ file is never re-attached.
     `mkdir -p <run folder>/agents && echo <start time> > <run folder>/started && rm -f <run folder>/pauses`,
     then, for each pause that came before it, its two kept times:
     `printf '%s\n' <pause start> <answer time> >> <run folder>/pauses`.
-    In the same call record what the working tree holds,
-    `node "<skill>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`,
-    so an edit made during the run is seen (`stack.md`, Served code).
+    In the same call, record the working tree (`stack.md`, Served code):
+    `node "<skill>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`.
 13. **The what-matters page.** From the repo root,
     `node "<skill>/scripts/what-matters.mjs" match --home "<home>" --range '<base sha>...HEAD'`.
     `PAGE: none`: the project has no page, nothing in this skill about a
@@ -861,7 +860,7 @@ The checklist message:
 <the earlier record line, when step 1 found one>
 <the config file line, when `where` gave `source` repo or env>
 <each other line steps 0 to 3 send to this message, one per line>
-Running now. Leave this branch's files unedited until the results: an edit pauses the run. A correction still applies to every case not yet run, and a Not covered line you ask for becomes a case. The run will not stop to ask for your OK: what it does on your behalf on this machine's dev stack is listed at the end, and nothing goes to production.
+Running now. Leave this branch's code unedited until the results. A correction still applies to every case not yet run, and a Not covered line you ask for becomes a case. The run will not stop to ask for your OK: what it does on your behalf on this machine's dev stack is listed at the end, and nothing goes to production.
 ```
 
 **Research, only on request.** When the free text asks for more than
@@ -937,7 +936,7 @@ waiting chains that fit. Every re-dispatch for a code runs
 | `ERROR blocked by a permission denial: <command>` | Never re-dispatched: those cases are ⬜ with the denial, and Blocked names the command so the user can allow it and re-run |
 | `ERROR`, or a ⬜, whose reason is a user's ready page failing (`signin.sh` exit 2) while health passes, with no row | `<cfg> smoke <user>`, once per user. An `answered <status>` line that `stack.md`'s A ready page that answers an error takes: send the rest of the `NOT RUN` line again, without that user; that user's cases are ⬜ with `the ready page answers <status> for <user>`, and the final message names the candidate as that section says. A 401 or 403 that section does not take (that user's account), for a user other than the default one: that user's cases are ⬜ at once with `the ready page answers <status> for <user>: re-seed <user> or fix its users.list entry`, the rest of the `NOT RUN` line goes again without that user, no pause and no other re-dispatch, even when every remaining case needs that user, and the final message's To do carries it (`references/comment-formats.md` 10.3, A seeded user to fix). For the default user (`<cfg> get users.default`), whose page every case opens: pause once with that step; on "continue", `<cfg> smoke`: it passes, one re-dispatch of that user's cases; it still answers the 401 or 403, that user's cases are ⬜ with the re-seed step and no re-dispatch, the same To do line, the other cases go on as usual, and there is no second pause. Any other result: the row below |
 | `ERROR <what>` with no row | One re-dispatch of the missing cases; a second one makes them ⬜ with the error |
-| `BRANCH CHANGED` | `git branch --show-current`, `git rev-parse --short HEAD`, and the files `tree-id.mjs compare` names. Another branch checked out: pause, saying which, and asking the user to check the run's branch back out. The same branch at a newer sha (a pull, a commit): new code, never a loop: end the run as the stop rule says, the report's Run on line and the final message's To do saying the branch moved to `<new sha>` and recommending a fresh `/flawless:lite-test` (or `retest`). The same branch and sha with files edited: `stack.md`, Files edited during the run. The same branch, sha and files with the marker missing (the served app is not the tree's: a build that did not reload): pause, asking the user to reload or restart the app (`app.start`). On the answer, the served-code check, then a fresh dispatch (mode `run`, the next `c<k>`) of every case whose `At:` is after the last `## served ...: ok` line, plus the cases the `NOT RUN` line listed |
+| `BRANCH CHANGED` | The served-code check again. It passes: the fresh dispatch below, with no pause. Else `git branch --show-current` and `git rev-parse --short HEAD`. Another branch checked out: pause, saying which, and asking the user to check the run's branch back out. The same branch at a newer sha (a pull, a commit): new code, never a loop: end the run as the stop rule says, the report's Run on line and the final message's To do saying the branch moved to `<new sha>` and recommending a fresh `/flawless:lite-test` (or `retest`). The same branch and sha with files `tree-id.mjs compare` names: `stack.md`, Edits during the run. The same with only the marker missing (the served app is not the tree's: a build that did not reload): pause, asking the user to reload or restart the app (`app.start`). On the answer, the served-code check, then a fresh dispatch (mode `run`, the next `c<k>`) of every case whose `At:` is after the last `## served ...: ok` line, plus the cases the `NOT RUN` line listed |
 | `CLI MISSING`, `CHROMIUM MISSING` | Pause with step 0 item 7's step, or `stack.md`'s (Exit 1, no browser); on "continue", the check, then one re-dispatch |
 
 A second failure on the same cases after the stack came back makes them

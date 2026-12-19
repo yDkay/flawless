@@ -32,24 +32,16 @@ for the config's tracker and code host kinds.
    carries a `Working tree: dirty` header line; the HEAD sha itself
    stays plain) and carry on. Since an edit nobody commits
    changes the code under test without moving HEAD, every run, clean
-   start or dirty, records what its working tree holds: once the run folder is made
-   (lead-dispatch.md; in a re-test, retest.md), `node "<skill dir>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`,
-   the identity file. Name no files: it takes every changed and
-   untracked path `git status` lists (never one `.gitignore` covers),
-   leaving out what the app or an editor writes as the run goes on
-   (lockfiles, logs, databases and their journals, binary and empty
-   files, data in the app's upload, media, storage, tmp, log and
-   coverage folders, swap and lock files) and the generated files a dev server rewrites.
-   It must exit 0 and the file must start with `HEAD `: otherwise say
-   its error line and stop before the state file, since the run
-   cannot be checked without it (on a clean tree the `HEAD` line is all
-   it holds). Every check of the branch and HEAD
-   also runs `tree-id.mjs compare` against it, and a change it names (an
-   edited, new or deleted file) is the same miss as a moved HEAD
-   (local-qa.md, The served code). The run's own `migrate` can rewrite a
-   tracked schema file: once the identity is recorded, run `compare`
-   right before it and right after, and when only the second names files,
-   record again over the same file and name them in one line. A run with the base branch itself checked
+   start or dirty, records what its working tree holds once the run
+   folder is made (lead-dispatch.md; a re-test's: retest.md):
+   `node "<skill dir>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`,
+   the identity file. Name no files: the script takes every changed and
+   untracked path `git status` lists, but not what the app, a tool or an
+   editor writes on its own (its header lists that). It must exit 0:
+   otherwise say its error line and stop before the state file, since
+   the run cannot be checked without it. Every check of the branch and
+   HEAD also runs `tree-id.mjs compare` against it (local-qa.md, The
+   served code). A run with the base branch itself checked
    out has no branch to attribute to: say so in one line and stop before
    the state file.
 2. **The base sha.** The base ref from item 1 (`base-ref.sh` fetched
@@ -229,7 +221,7 @@ here at the start. An unanswered question never holds a step (below).
 Right after the step 1 lead goes out, print this line in every full
 run: `The run has started: the test plan comes first, then the run, the
 audit and the report, over some hours. Keep the app running, this
-branch checked out and its files unedited until the final message: an edit puts the run on hold. It will not stop to ask for
+branch checked out and its code unedited until the final message. It will not stop to ask for
 permission: what it does on your behalf on this machine's dev stack is
 listed in the final message, and nothing goes to production.` It is the first line of
 the one question message when step 0 has questions, and stands alone
