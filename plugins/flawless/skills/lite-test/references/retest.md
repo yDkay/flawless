@@ -12,10 +12,9 @@ changes:
   it printed, written out as it printed it, and each stderr line it
   printed goes on the code-check message. With
   `retestHead=remote-fast-forward`,
-  `git fetch --prune --no-write-fetch-head <remote>` runs first (every
-  branch, so the branch's remote head is current; the option keeps the
-  record of the user's own fetch, which `base-ref.sh` reads, when this
-  one fails). Nothing below fetches again, except after a fetch pause.
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first (every
+  branch, so the branch's remote head is current; never a plain
+  `git fetch`: a failed one loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and

@@ -242,7 +242,7 @@ Compare three things against the `Run on:` line the verdict list
 carries: the branch, HEAD, and the branch's remote head. The remote head
 is the PR's head sha when there is a PR (`references/hosts.md`, The PR
 for this branch); otherwise it is `<remote>/<branch>` after one
-`git fetch -q --no-write-fetch-head <remote> <branch>`. A branch that is not the one on
+`git fetch -q <remote> <branch>`. A branch that is not the one on
 `Run on:` is `HOLD (branch changed)`, with the user's steps. A fetch
 that fails leaves the remote head unknown: one line under Blocked, then
 go on against the local HEAD. When your dispatch's `BASE:` line says the base

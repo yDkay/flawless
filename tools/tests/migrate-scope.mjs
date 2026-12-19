@@ -71,7 +71,7 @@ for (const p of places) {
 // base-sha.mjs in every one that runs both: its flags are named there, or hosts.md's rule or step 0's is.
 const docs = (dir) => readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? docs(`${dir}/${e.name}`) : e.name.endsWith('.md') ? [`${dir}/${e.name}`] : []));
 const own = [...docs('shared/references'), ...docs('plugins/flawless/skills')].filter((f) => !/Generated from shared\//.test(read(f)));
-const runs = own.filter((f) => /sh "[^"]*scripts\/base-ref\.sh"/.test(read(f)));
+const runs = own.filter((f) => /sh "[^"]*scripts\/base-ref\.sh" (?!--fetch)/.test(flat(read(f))));
 check('the documents that run base-ref.sh are found', runs.length >= 9, runs.join(' '));
 for (const f of runs) check(`${f} goes on after base-ref.sh's exits 3 and 4`, /\b[Ee]xits? 3\b.{0,60}\b4\b.{0,60}\b(?:go(?:es)? on|print)|Two exits are no stop.{0,120}\b3\b.{0,160}; 4\b/.test(flat(read(f))), 'no sentence says both go on');
 const both = own.filter((f) => { const s = read(f); return s.includes('base-ref.sh') && s.includes('base-sha.mjs'); });
@@ -79,10 +79,15 @@ check('the documents that run both base scripts are found', both.length >= 9, bo
 const FLAGS = /\b3\b.{0,160}`--stale`.{0,160}`--guess`/;
 for (const f of both) check(`${f} passes base-ref.sh's exits 3 and 4 to base-sha.mjs`, FLAGS.test(flat(read(f))) || (f.includes('/heavy-test/') && /hosts\.md, The base sha/.test(flat(read(f)))) || (/lite-test\/references\/retest/.test(f) && /as item 4 reads/.test(flat(read(f)))), 'it names neither the two flags nor the rule in hosts.md or step 0');
 // A failed plain fetch empties FETCH_HEAD, and with it the record of the fetch the user made to settle the base.
-for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`/g)) check(`${f}: ${m[0]} leaves FETCH_HEAD alone`, m[0].includes('--no-write-fetch-head'), 'a failed one loses the record');
+// So the fetches that come before the base is read go through base-ref.sh --fetch, which a git before 2.29 can run too.
+const AUDIT = 'shared/references/phase-3-audit.md';
+for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) if (f !== AUDIT) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
+// The audit fetches the branch alone, after the base was read: a plain fetch, so what came in is on the record.
+check('the audit fetches the branch with a plain fetch', flat(read(AUDIT)).includes('`git fetch -q <remote> <branch>`'), 'an unrecorded fetch makes a later offline base certain and wrong');
+for (const f of ['onboarding/SKILL.md', 'test/SKILL.md']) check(`${f} fetches through base-ref.sh --fetch`, read(`plugins/flawless/skills/${f}`).includes('scripts/base-ref.sh" --fetch <remote>'), 'its fetch is gone or written another way');
 for (const k of ['heavy', 'lite']) {
   const s = flat(read(`plugins/flawless/skills/${k}-test/references/retest.md`));
-  check(`${k} retest: its own fetch leaves FETCH_HEAD alone`, s.includes('`git fetch --prune --no-write-fetch-head <remote>`'), 'a failed one loses the record');
+  check(`${k} retest fetches through base-ref.sh --fetch`, s.includes('scripts/base-ref.sh" --fetch <remote>`'), 'its fetch is gone or written another way');
   check(`${k} retest: the base is read again after a fetch the user made`, /fetch[^.]{0,120}`base-ref\.sh`[^.]{0,30}(?:again|once more)|`base-ref\.sh` and `base-sha\.mjs` again/.test(s), 'a resumed round keeps an uncertain base');
 }
 for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md']) {

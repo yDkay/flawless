@@ -3,6 +3,7 @@
 # base-ref.sh: the ref a QA run compares the branch against, by one rule.
 #
 #   base-ref.sh <remote> <base>      e.g. base-ref.sh origin main
+#   base-ref.sh --fetch <remote> [<ref>]
 #   base-ref.sh --self-test
 #
 # The first of these that exists wins:
@@ -36,6 +37,13 @@
 # another base: base-sha.mjs takes --guess with it. Neither is a stop. 2:
 # nothing exists to compare against, or a usage error.
 #
+# --fetch is every other fetch a skill makes before it reads the base: all of
+# <remote>'s branches, pruned, or the one <ref> (a fork's pull/7/head). It prints
+# nothing when it works, git's own words on stderr when it fails, and exits as
+# git fetch did. A failed plain `git fetch` would empty FETCH_HEAD, the record of
+# the user's own fetch; this one leaves it. One <ref> that came in empties it,
+# since that ref may hold newer base work.
+#
 # Run it from inside the repo. It fetches and reads; it changes no branch,
 # no working tree, and no config. FETCH_HEAD names the branch after a fetch that
 # worked, and stays as it was after one that failed (a git before 2.29 empties it).
@@ -43,16 +51,21 @@ set -u
 
 usage() { grep '^#   base-ref.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
+# git fetch, quiet, with FETCH_HEAD left alone; what git said is in $said.
+git_fetch() {
+  for keep in --no-write-fetch-head ''; do
+    said=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git fetch -q $keep "$@" 2>&1 >/dev/null)
+    code=$?
+    [ $code = 129 ] || break # 129: a git before 2.29, which lacks the option
+  done
+  return $code
+}
+
 # One branch, with no tags and no submodules: a tag that moved or a submodule
 # whose remote is gone would fail a fetch that did bring the branch. A fetch
 # that works is recorded, so a later offline run knows what came last.
 fetch_branch() {
-  for keep in --no-write-fetch-head ''; do
-    said=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --no-recurse-submodules $keep "$1" "+refs/heads/$2:refs/remotes/$1/$2" 2>&1 >/dev/null)
-    code=$?
-    [ $code = 129 ] || break # 129: a git before 2.29, which lacks the option
-  done
-  [ $code = 0 ] || return $code
+  git_fetch --no-tags --no-recurse-submodules "$1" "+refs/heads/$2:refs/remotes/$1/$2" || return $?
   fetched_line "$1" "$2" 2>/dev/null > "$(git rev-parse --git-path FETCH_HEAD)"
   return 0
 }
@@ -70,6 +83,15 @@ last_fetch_has() {
   common=$(git rev-parse --git-common-dir)
   last=$(ls -t "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD 2>/dev/null | head -n1)
   [ -n "$last" ] && sed 's/not-for-merge//' "$last" | grep -qxF "$(fetched_line "$1" "$2")"
+}
+
+# --fetch <remote> [<ref>]
+fetch_all() {
+  if [ $# = 2 ]; then git_fetch "$1" "$2"; else git_fetch --prune "$1"; fi
+  code=$?
+  if [ $code != 0 ]; then echo "$said" >&2
+  elif [ $# = 2 ]; then : > "$(git rev-parse --git-path FETCH_HEAD)"; fi
+  return $code
 }
 
 # The name to print for a full ref: its short one, unless another ref has it too.
@@ -183,6 +205,24 @@ self_test() {
   mv "$t/off" "$t/up"; (cd "$t/known" && eval "$way" >/dev/null 2>&1); mv "$t/up" "$t/off"
   want '   a base not here: the command its note gives settles it' "$t/known" origin/release 0 'as the last fetch here left it' origin release
   mv "$t/off" "$t/up"
+  # --fetch: every branch, or one ref, with this git and with one before 2.29, which refuses the option.
+  mkdir "$t/bin"; real=$(command -v git)
+  printf '#!/bin/sh\nfor a; do [ "$a" != --no-write-fetch-head ] || exit 129; done\nexec "%s" "$@"\n' "$real" > "$t/bin/git"; chmod +x "$t/bin/git"
+  (cd "$t/up" && g update-ref refs/pull/7/head release)
+  for kind in this old; do
+    was=$PATH; [ $kind = this ] || PATH=$t/bin:$PATH
+    g clone -q "$t/up" "$t/all-$kind" && (cd "$t/up" && g branch "new-$kind" && g branch -f gone) && (cd "$t/all-$kind" && g fetch origin) && (cd "$t/up" && g branch -D gone && g commit -q --allow-empty -m newest)
+    want "--fetch, $kind git: exit 0, nothing printed" "$t/all-$kind" '' 0 '' --fetch origin
+    got=$(cd "$t/all-$kind" && git rev-parse origin/main; git rev-parse -q --verify refs/remotes/origin/gone); w=$(cd "$t/up" && git rev-parse main)
+    if [ "$got" = "$w" ]; then echo "ok      and it brought the newest push and pruned"; else echo "FAIL    it left '$got', not $w"; fail=1; fi
+    want '   one ref' "$t/all-$kind" '' 0 '' --fetch origin pull/7/head
+    (cd "$t/all-$kind" && g fetch origin main); mv "$t/up" "$t/off"
+    want '   a failed one keeps the exit and the words of git' "$t/all-$kind" '' 128 'does not appear to be a git repository' --fetch origin
+    [ $kind = old ] || want "   and the record of the user's fetch" "$t/all-$kind" origin/main 0 'as the last fetch here left it' origin main
+    mv "$t/off" "$t/up"; (cd "$t/all-$kind" && sh "$me" origin main && sh "$me" --fetch origin pull/7/head) >/dev/null 2>&1; mv "$t/up" "$t/off"
+    want '   one ref that came in unsettles it' "$t/all-$kind" origin/main 3 'it may be stale' origin main
+    mv "$t/off" "$t/up"; PATH=$was
+  done
   # Online, a fetch that brings the branch works whatever else the repo's settings add to it.
   g clone -q "$t/up" "$t/tags" && (cd "$t/up" && g tag nightly) && (cd "$t/tags" && g fetch --tags && g config remote.origin.tagOpt --tags)
   (cd "$t/up" && g commit -q --allow-empty -m more && g tag -f nightly)
@@ -224,5 +264,9 @@ self_test() {
 }
 
 [ "${1:-}" = --self-test ] && self_test
+if [ "${1:-}" = --fetch ]; then
+  shift
+  case $# in 1|2) fetch_all "$@"; exit;; *) usage;; esac
+fi
 [ $# -eq 2 ] || usage
 resolve "$1" "$2"

@@ -131,8 +131,8 @@ changing one.
   another branch this one was cut from or merged landed in the base since
   the last fetch). The user's own `git fetch` settles it:
   `scripts/base-ref.sh` trusts a ref the repo's last fetch brought, since
-  nothing newer came in after it, so every other fetch a run makes leaves
-  that record alone (`--no-write-fetch-head`).
+  nothing newer came in after it, so the fetch that comes before it (its
+  `--fetch`) leaves that record alone when it fails.
   Before any model judges blame, the attribution helper
   (`scripts/attribute.mjs`) says whether each cause line sits in a hunk
   this branch changed (`introduced`) or was already on the base

@@ -108,9 +108,10 @@ take it from the state file, never from the sha. `<pw>` is its wrapper,
   step 1, never forced and never by a subagent. Fetches: `local-head`
   fetches the base once at step 0 (`base-ref.sh`, `references/step-0.md`
   item 1);
-  `remote-fast-forward` runs `git fetch --prune --no-write-fetch-head <remote>`
-  (a failed one then leaves the record of the user's own fetch, which
-  `base-ref.sh` reads) at step 0 and at a restart, never between the code check and the merge. A fetch that
+  `remote-fast-forward` runs
+  `sh "<skill dir>/scripts/base-ref.sh" --fetch <remote>` (every branch,
+  pruned; never a plain `git fetch`: a failed one loses the record of the
+  user's own) at step 0 and at a restart, never between the code check and the merge. A fetch that
   fails (no network, an SSH agent with no identity loaded, an HTTPS
   remote with no credentials) is never retried with other credentials,
   and none is ever asked for: say so once and carry on with the refs as
