@@ -56,10 +56,11 @@
 // keep: the end-of-run step. A candidate in keep/ is added when its file passes the static checks,
 // holds no test data (no email, phone number, long number, id, data prefix, host, or a seeded user's
 // id), touches no file the branch changes (git diff <base>...<sha>, the uncommitted files and the
-// untracked ones), needs only helpers the library keeps, and its self-check passes now; at most 10
+// untracked ones), differs from a library helper's name by more than letter case (unless it replaces that
+// one), needs only helpers the library keeps, and its self-check passes now; at most 10
 // new helpers a run, in order of use, and the library stays within 600 lines. A kept helper that
 // passed this run's check gets the new `Checked on` stamp. One that failed it is dropped (moved to
-// helpers/page-dropped/), unless it touches a file the branch changes (other branches still have
+// helpers/page-dropped/, never over a file there), unless it touches a file the branch changes (other branches still have
 // that screen) or a new helper that replaces it was added. A helper that needs a dropped one is
 // dropped too. Nothing is changed in a file another run changed since this run's check. Prints one
 // line per outcome and a last `Page helpers:` line for the run's record; the lines also go to
@@ -633,6 +634,10 @@ export function keep(run, opts = {}) {
   return withLock(library, () => {
     const libraryNow = readFolder(library);
     const byName = new Map(libraryNow.map((k) => [k.name, k]));
+// A library helper whose name differs from c's only by letter case: on many disks the two are one file.
+    const twin = (c) => libraryNow.find((k) => FILE_NAME.test(path.basename(k.path)) && path.basename(k.path) !== `${c.name}.js` && path.basename(k.path).toLowerCase() === `${c.name}.js`.toLowerCase());
+    const replacesOf = (c) => (new RegExp(`\\bReplaces (${IDENT})`).exec(c.header) || [])[1];
+    const twinName = (c) => { const t = twin(c); return t && (t.name !== replacesOf(c) || (start.has(t.name) && !unchanged(t.name))) ? path.basename(t.path, '.js') : null; };
     const unchanged = (name) => { const k = byName.get(name); return !!k && start.has(name) && start.get(name).hash === sha256(k.raw); };
     const libReplaced = new Map();
     for (const h of lib) {
@@ -649,6 +654,7 @@ export function keep(run, opts = {}) {
       const hit = changed ? touchHit(c.touches, changed) : null;
       const why = p.length ? p[0]
         : byName.has(c.name) ? `the library already has ${c.name}: a changed helper is a new one whose header says Replaces ${c.name}`
+        : twinName(c) ? `the library already has ${twinName(c)}, the same name but for its letter case, which is one file on many disks: give it another name`
         : libReplaced.has(c.name) ? `this run replaced it with ${libReplaced.get(c.name)}`
         : hit ? `touches ${hit}, which this branch changes`
         : !changed && touchTokens(c.touches).files.length ? 'the branch\'s changed files could not be read'
@@ -707,6 +713,8 @@ export function keep(run, opts = {}) {
       const replaces = repl && byName.has(repl[1]) ? repl[1] : null;
       const size = keptText(c, stamped(c.header, opts.sha)).split('\n').length - 1;
       const freed = replaces && !drop.has(replaces) ? lines(byName.get(replaces)) : 0;
+      const other = add.find((a) => a.name.toLowerCase() === c.name.toLowerCase());
+      if (other) { say(`${c.name} held back: this run adds ${other.name}, the same name but for its letter case`); continue; }
       if (add.length >= MAX_NEW) { say(`${c.name} held back: ${MAX_NEW} helpers were added this run`); continue; }
       if (total + size - freed > MAX_LINES) { say(`${c.name} held back: the library would pass ${MAX_LINES} lines`); continue; }
       add.push(c);
@@ -730,11 +738,14 @@ export function keep(run, opts = {}) {
 
     // 4. Write it.
     const dropped = path.join(path.dirname(library), 'page-dropped');
+    const there = (f) => { try { fs.lstatSync(f); return true; } catch { return false; } };
     for (const [name, why] of drop) {
       const k = byName.get(name);
       if (start.has(name) && !unchanged(name)) { say(`${name} kept: another run changed it since this run's check`); continue; }
       fs.mkdirSync(dropped, { recursive: true });
-      fs.renameSync(k.path, path.join(dropped, `${name}-${opts.sha}.js`));
+      let to = path.join(dropped, `${name}-${opts.sha}.js`);
+      for (let n = 2; there(to); n++) to = path.join(dropped, `${name}-${opts.sha}-${n}.js`);
+      fs.renameSync(k.path, to);
       say(`${name} dropped: ${why}`);
     }
     for (const c of add) {
@@ -1852,6 +1863,25 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('run 6: a lib/ helper on a changed file the keeper did not offer is held back', k6.includes('readTeam held back: touches src/team.js, which this branch changes (lib/readTeam.js, not offered)'), true);
     expect('run 6: a generic one the keeper did not pick is not', k6.some((l) => /^anyRows /.test(l)), false);
     expect('run 6: the summary counts it', k6[k6.length - 1], /Held back: readTeam\. /);
+
+    // A name that differs from a library helper's only by letter case is one file with it on many disks, and a
+    // second drop at one sha keeps the first.
+    const run7 = path.join(tmp, 'run7');
+    write(path.join(run7, 'pw'), fs.readFileSync(path.join(run4, 'pw'), 'utf8').replace(JSON.stringify(path.join(run4, 'pw.calls')), JSON.stringify(path.join(run7, 'pw.calls'))));
+    fs.chmodSync(path.join(run7, 'pw'), 0o755);
+    fs.mkdirSync(path.join(run7, 'lib'));
+    fs.writeFileSync(path.join(run7, 'lib', '.kept'), '');
+    cand('rowcount', ['const rowcount = async (page) => 7;'], ['return await rowcount(page);'], 'any page', '', path.join(run7, 'keep'));
+    cand('tocents', ['const tocents = async (page) => 7;'], ['return await tocents(page);'], 'any page', ' Replaces toCents: a new way.', path.join(run7, 'keep'));
+    const lib7 = path.join(run7, 'helpers', 'page');
+    const droppedDir = path.join(run7, 'helpers', 'page-dropped');
+    for (const n of ['rowCount', 'toCents']) write(path.join(lib7, `${n}.js`), `// ${n}(page): ${n} for the test. Touches: any page. Checked on abc1234 (2026-11-01).\nconst ${n} = async (page) => 1;\n// check: return await ${n}(page);\n`);
+    const rowBefore = fs.readFileSync(path.join(lib7, 'rowCount.js'), 'utf8');
+    write(path.join(droppedDir, `toCents-${sha}.js`), 'an earlier drop\n');
+    const k7 = keep(run7, { ...opts, library: lib7, base, sha });
+    expect('run 7: a name that differs only by letter case is held back', [k7.some((l) => /^rowcount held back: the library already has rowCount, the same name but for its letter case/.test(l)), fs.readFileSync(path.join(lib7, 'rowCount.js'), 'utf8') === rowBefore], [true, true]);
+    expect('run 7: unless it replaces that one', [k7.some((l) => /^tocents added: /.test(l)), fs.readdirSync(lib7).filter((f) => /^tocents\.js$/i.test(f))], [true, ['tocents.js']]);
+    expect('run 7: a second drop at one sha keeps the first', [fs.readFileSync(path.join(droppedDir, `toCents-${sha}.js`), 'utf8'), fs.existsSync(path.join(droppedDir, `toCents-${sha}-2.js`))], ['an earlier drop\n', true]);
 
     // ---------- the warm-up ----------
     expect('routes: plain paths open', ['/', '/team', '/settings/profile'].map((r) => routeOk(r)), [true, true, true]);
