@@ -174,8 +174,10 @@ export default {
                                          //   The migrations a branch adds are the ones a run serves: the migration
                                          //   files the working tree holds and the merge base lacks, committed,
                                          //   staged, unstaged or untracked (never ignored ones), listed by
-                                         //     git diff --no-renames --name-only --diff-filter=A "$QA_BASE" -- '<the migration files>'
-                                         //     git ls-files --others --exclude-standard -- '<the migration files>'
+                                         //     git -c core.quotePath=false diff --no-renames --name-only --diff-filter=A "$QA_BASE" -- '<the migration files>'
+                                         //     git -c core.quotePath=false ls-files --others --exclude-standard -- '<the migration files>' | while IFS= read -r f; do git cat-file -e "$QA_BASE:$f" 2>/dev/null || echo "$f"; done
+                                         //   (the second leaves out a file the base has and the index lost;
+                                         //   quotePath=false prints a name with accents as the database holds it)
                                          //   where <the migration files> is one quoted pathspec per migrations
                                          //   folder (a monorepo lists each), the folder with the files' own name
                                          //   pattern from the version's first character to the extension, in

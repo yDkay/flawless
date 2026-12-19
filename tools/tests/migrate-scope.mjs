@@ -9,9 +9,13 @@
 // It reads the sources only (the sync check proves the copies equal them), then runs the two commands as
 // config.md writes them on a scratch repo with a glob pathspec for the migration files: committed, staged and
 // untracked migrations count; an editor's swap, backup and lock files, a file in a subfolder, a migration the
-// working tree deleted and the old name of one it renumbered do not. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
+// working tree deleted, the old name of one it renumbered and a base migration the index lost do not, and a name
+// with accents or spaces prints as it is. Last, the base those migrations are read against: every document that
+// runs base-ref.sh says its exits 3 and 4 go on, every one that then runs base-sha.mjs says what they change, the
+// base check of lite-test and test fetches the branch it names, and no other fetch a run makes can empty the record
+// of the user's own (FETCH_HEAD), which base-ref.sh reads. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,10 +31,10 @@ const check = (name, ok, why) => { if (ok) console.log(`ok ${name}`); else { goo
 const read = (f) => readFileSync(path.join(root, f), 'utf8');
 const flat = (s) => s.replace(/\s+/g, ' ');
 // The git commands in backticks of a text, with the base written one way.
-const commands = (text) => [...flat(text).matchAll(/`(git (?:diff|ls-files) [^`]+)`/g)].map((m) => m[1].replace(/"\$QA_BASE"|<base sha>|<sha>/g, 'BASE'));
-const DIFF = "git diff --no-renames --name-only --diff-filter=A BASE -- '<the migration files>'";
-const UNTRACKED = "git ls-files --others --exclude-standard -- '<the migration files>'";
-const bare = (c) => c.replace(/ -- '<the migration files>'$/, '');
+const commands = (text) => [...flat(text).matchAll(/`(git (?:-c core\.quotePath=false )?(?:diff|ls-files) [^`]+)`/g)].map((m) => m[1].replace(/"(?:\$QA_BASE|<sha>):\$f"/g, '"BASE:$f"').replace(/"\$QA_BASE"|<base sha>|<sha>/g, 'BASE'));
+const DIFF = "git -c core.quotePath=false diff --no-renames --name-only --diff-filter=A BASE -- '<the migration files>'";
+const UNTRACKED = "git -c core.quotePath=false ls-files --others --exclude-standard -- '<the migration files>' | while IFS= read -r f; do git cat-file -e \"BASE:$f\" 2>/dev/null || echo \"$f\"; done";
+const bare = (c) => c.replace(/ -- '<the migration files>'.*$/, '').replace('-c core.quotePath=false ', '');
 
 const SETUP = 'plugins/flawless/skills/setup/SKILL.md';
 const setup = read(SETUP).split('\n');
@@ -55,12 +59,40 @@ const places = [
 ];
 for (const p of places) {
   // config.md writes the commands in a code comment, without backticks.
-  const cmds = p.plain ? [DIFF, UNTRACKED].filter((c) => flat(p.text).replace(/"\$QA_BASE"/g, 'BASE').includes(c)) : commands(p.text);
+  const cmds = p.plain ? [DIFF, UNTRACKED].filter((c) => flat(p.text).replace(/"\$QA_BASE:\$f"/g, '"BASE:$f"').replace(/"\$QA_BASE"/g, 'BASE').includes(c)) : commands(p.text);
   const want = p.full ? [DIFF, UNTRACKED] : [bare(DIFF), bare(UNTRACKED)];
   const missing = want.filter((c) => !cmds.includes(c));
   const committedOnly = /--diff-filter=A\s+("\$QA_BASE"|<base sha>|<sha>)\s+HEAD/.test(p.text);
+  if (!p.full) check(`${p.name} leaves out a file the base holds`, /never a file the base holds/.test(flat(p.text)), 'the clause is gone');
   check(`${p.name} names the working tree's two commands`, p.text && !missing.length && !committedOnly,
     !p.text ? 'the text was not found: update this check to the new wording' : committedOnly ? 'it still names the committed-only <base> HEAD form' : `missing ${missing.join(' and ')}; found ${cmds.join(' | ') || 'none'}`);
+}
+// base-ref.sh's exit 3 or 4 (a base it could not confirm) is no stop in any document that runs it, and reaches
+// base-sha.mjs in every one that runs both: its flags are named there, or hosts.md's rule or step 0's is.
+const docs = (dir) => readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? docs(`${dir}/${e.name}`) : e.name.endsWith('.md') ? [`${dir}/${e.name}`] : []));
+const own = [...docs('shared/references'), ...docs('plugins/flawless/skills')].filter((f) => !/Generated from shared\//.test(read(f)));
+const runs = own.filter((f) => /sh "[^"]*scripts\/base-ref\.sh" (?!--fetch)/.test(flat(read(f))));
+check('the documents that run base-ref.sh are found', runs.length >= 9, runs.join(' '));
+for (const f of runs) check(`${f} goes on after base-ref.sh's exits 3 and 4`, /\b[Ee]xits? 3\b.{0,60}\b4\b.{0,60}\b(?:go(?:es)? on|print)|Two exits are no stop.{0,120}\b3\b.{0,160}; 4\b/.test(flat(read(f))), 'no sentence says both go on');
+const both = own.filter((f) => { const s = read(f); return s.includes('base-ref.sh') && s.includes('base-sha.mjs'); });
+check('the documents that run both base scripts are found', both.length >= 9, both.join(' '));
+const FLAGS = /\b3\b.{0,160}`--stale`.{0,160}`--guess`/;
+for (const f of both) check(`${f} passes base-ref.sh's exits 3 and 4 to base-sha.mjs`, FLAGS.test(flat(read(f))) || (f.includes('/heavy-test/') && /hosts\.md, The base sha/.test(flat(read(f)))) || (/lite-test\/references\/retest/.test(f) && /as item 4 reads/.test(flat(read(f)))), 'it names neither the two flags nor the rule in hosts.md or step 0');
+// A failed plain fetch empties FETCH_HEAD, and with it the record of the fetch the user made to settle the base.
+// So the fetches that come before the base is read go through base-ref.sh --fetch, which a git before 2.29 can run too.
+const AUDIT = 'shared/references/phase-3-audit.md';
+for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) if (f !== AUDIT) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
+// The audit fetches the branch alone, after the base was read: a plain fetch, so what came in is on the record.
+check('the audit fetches the branch with a plain fetch', flat(read(AUDIT)).includes('`git fetch -q <remote> <branch>`'), 'an unrecorded fetch makes a later offline base certain and wrong');
+for (const f of ['onboarding/SKILL.md', 'test/SKILL.md']) check(`${f} fetches through base-ref.sh --fetch`, read(`plugins/flawless/skills/${f}`).includes('scripts/base-ref.sh" --fetch <remote>'), 'its fetch is gone or written another way');
+for (const k of ['heavy', 'lite']) {
+  const s = flat(read(`plugins/flawless/skills/${k}-test/references/retest.md`));
+  check(`${k} retest fetches through base-ref.sh --fetch`, s.includes('scripts/base-ref.sh" --fetch <remote>`'), 'its fetch is gone or written another way');
+  check(`${k} retest: the base is read again after a fetch the user made`, /fetch[^.]{0,120}`base-ref\.sh`[^.]{0,30}(?:again|once more)|`base-ref\.sh` and `base-sha\.mjs` again/.test(s), 'a resumed round keeps an uncertain base');
+}
+for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md']) {
+  const s = flat(read(f)), i = s.indexOf('**The base check**'), part = s.slice(i, s.indexOf('git rev-list --count <its sha>', i));
+  check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*the flag of its exit/.test(part), 'the base check reads a branch nothing fetched');
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
 
@@ -72,6 +104,7 @@ try {
   g('init', '-q');
   put('db/migrate/001_base.rb');
   put('db/migrate/002_gone.rb');
+  put('db/migrate/000_unindexed.rb');
   g('add', '-A');
   g('commit', '-q', '-m', 'base');
   const base = g('rev-parse', 'HEAD').stdout.trim();
@@ -82,15 +115,19 @@ try {
   put('db/migrate/005_staged.rb');
   g('add', 'db/migrate/005_staged.rb');
   put('db/migrate/006_untracked.rb');
+  put('db/migrate/009_preço médio.rb'); // printed as it is, never in git's quotes
   renameSync(path.join(tmp, 'db/migrate/004_renumbered.rb'), path.join(tmp, 'db/migrate/007_renumbered.rb'));
   rmSync(path.join(tmp, 'db/migrate/002_gone.rb'));
+  put('db/migrate/010_ação.rb');
+  g('add', 'db/migrate/010_ação.rb');
+  g('rm', '-q', '--cached', 'db/migrate/000_unindexed.rb'); // the base's, out of the index and still on disk
   for (const junk of ['.006_untracked.rb.swp', '006_untracked.rb~', '006_untracked.rb.orig', '.#006_untracked.rb', 'notes.txt', '9sub/helper.rb']) put(`db/migrate/${junk}`);
   put('.gitignore', 'db/migrate/*.ignored.rb\n');
   put('db/migrate/008_local.ignored.rb');
   const files = ':(glob)db/migrate/[0-9]*.rb';
-  const run = (c) => spawnSync('sh', ['-c', c.replace('BASE', `'${base}'`).replace("'<the migration files>'", `'${files}'`)], { cwd: tmp, encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
+  const run = (c) => spawnSync('sh', ['-c', c.replaceAll('BASE', base).replace("'<the migration files>'", `'${files}'`)], { cwd: tmp, encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
   const got = [...run(DIFF), ...run(UNTRACKED)].map((f) => path.basename(f)).sort();
-  const want = ['003_committed.rb', '005_staged.rb', '006_untracked.rb', '007_renumbered.rb'];
+  const want = ['003_committed.rb', '005_staged.rb', '006_untracked.rb', '007_renumbered.rb', '009_preço médio.rb', '010_ação.rb'];
   check('the two commands list the committed, staged and untracked migrations, and nothing else', JSON.stringify(got) === JSON.stringify(want), `got ${got.join(' ')}; want ${want.join(' ')}`);
   check('each migration comes once', new Set(got).size === got.length, `got ${got.join(' ')}`);
 } finally {

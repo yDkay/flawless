@@ -860,7 +860,8 @@ the loader's `FAILED` line (the apply stops there, so a deploy would
 too) and attributed when the file is one the branch adds since the
 merge base, committed or not, as `references/config.md` defines it under
 `app.migrate` (`git diff --no-renames --name-only --diff-filter=A <base sha>`
-plus `git ls-files --others --exclude-standard`; one not committed is
+plus `git ls-files --others --exclude-standard`, never a file the base
+holds; one not committed is
 read from the working tree, as the code-read rule allows on a dirty
 run); read the file and name the line that throws and why. Grounded as
 code intent (a migration exists to apply). It is a defect on its own claim

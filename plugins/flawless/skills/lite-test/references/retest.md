@@ -11,9 +11,10 @@ changes:
   remote's default, else the local base). `<base ref>` below is the ref
   it printed, written out as it printed it, and each stderr line it
   printed goes on the code-check message. With
-  `retestHead=remote-fast-forward`, `git fetch --prune <remote>` runs
-  first (every branch, so the branch's remote head is current). Nothing
-  below fetches again.
+  `retestHead=remote-fast-forward`,
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first (every
+  branch, so the branch's remote head is current; never a plain
+  `git fetch`: a failed one loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and
@@ -67,7 +68,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   re-test.
 - **The head under re-test**, fixed once here. `local-head`: `<head sha>`
   is `git rev-parse --short HEAD`. `remote-fast-forward`: `<head sha>`
-  is `git rev-parse --short <remote>/<branch>`; a branch with no
+  is `git rev-parse --short refs/remotes/<remote>/<branch>`; a branch with no
   `<remote>/<branch>` stops, asking the user to check out the branch the
   developer pushed. Every read below uses that sha, never the ref again,
   so a push while the code check is out cannot change what it reads.
@@ -79,7 +80,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved
-  (`git reflog show --date=relative <remote>/<branch> | head -1`), since
+  (`git reflog show --date=relative refs/remotes/<remote>/<branch> | head -1`), since
   the developer may have pushed after it. R1 and R2 say when this
   pauses the run.
 - **The record** is the newest lite record for this ticket on this
@@ -266,7 +267,8 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   asking the user to run `git fetch --prune <remote>` in their own
   terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
-  (reading `<head sha>` again). Never a second fetch pause. Otherwise
+  (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha
+  read again). Never a second fetch pause. Otherwise
   stop with one line: nothing to re-test, no commit since the report
   (and, in `local-head` with a dirty tree, that the fix may not be
   committed yet). With notes, go on: every defect will be DECLINED,
@@ -421,7 +423,7 @@ still moving; run `/flawless:lite-test retest` once it settles).
 
 ### `remote-fast-forward`: the one git change lite makes
 
-First compare `git rev-parse --short <remote>/<branch>` with
+First compare `git rev-parse --short refs/remotes/<remote>/<branch>` with
 `<head sha>`: a different sha means the head moved (a fetch in the user's
 terminal, a new push), and the retest starts again at R0, so the
 fast-forward never lands on a head the code check did not read; at most
@@ -441,11 +443,11 @@ once, as for `local-head`. Then:
 - When `--is-ancestor` fails, R0's anchor check tells the two cases
   apart: the history was rewritten (the anchor is not in `<head sha>`'s
   history): pause with
-  `git fetch <remote> && git reset --hard <remote>/<branch>`, for the
+  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, for the
   user to run only after they confirm nothing local is worth keeping;
   otherwise the local branch carries unpushed commits: pause listing
   `git log <head sha>..HEAD --oneline` with
-  `git branch <branch>-local && git reset --hard <remote>/<branch>`,
+  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>`,
   never the bare reset. Never force anything yourself.
 - When the merge refuses because a locally modified file is one it would
   change: pause with git's message, the file names, and the user's two
@@ -457,7 +459,8 @@ once, as for `local-head`. Then:
 - Every command a pause here hands over starts with
   `git fetch --prune <remote>` when step 0's fetch failed and the user
   has not fetched since. On the answer to any pause in R3, start R3
-  again from the head compare above, since their commands may have moved
+  again from the head compare above (with the base uncertain and their
+  fetch run, `base-ref.sh` and the base sha first, once more), since their commands may have moved
   `<remote>/<branch>` or `HEAD`.
 
 **After the merge,** `HEAD` is `<head sha>`, so R0's base sha, read
