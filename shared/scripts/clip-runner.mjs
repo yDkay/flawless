@@ -1224,7 +1224,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     };
     // Whether a user's sign-in holds at all: a fresh one through the loader, never the clip's, opened on the user's ready
     // page beside a signed-out visitor. null when it holds (the page the clip met sends a signed-in user to sign in),
-    // { lost } when both get the same sign-in page, { why } when it cannot be told.
+    // { lost } when both get the same sign-in page, { why } when it cannot be told (same: the ready page shows nothing).
     const nameOf = (key) => (key === '(default)' ? 'the default user' : key);
     const signInHolds = async (key) => {
       const id = key === '(default)' ? null : key;
@@ -1252,7 +1252,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         const said = await besideVisitor(browser, open, { baseURL, ready: { ...r, timeoutMs }, contextOptions: project.contextOptions, helpers });
         if (said === 'lost') return { lost: `a fresh sign-in gets, at ${r.path}, the same sign-in page as a signed-out visitor (${pathOfURL(p.url())})` };
         if (res && res.status() >= 400 && !configAllowed(id, res.status())) throw new Error(`the ready page ${r.path} answered ${res.status()}`);
-        if (said === 'same') throw new Error(`the ready page ${r.path} is the same for a signed-out visitor`);
+        if (said === 'same') return { same: true, why: `the ready page ${r.path} is the same for a signed-out visitor` };
         if (!ready) throw new Error(`the ready page ${r.path} never showed "${r.waitFor}"`);
         return null;
       };
@@ -1692,8 +1692,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     if (wantTrace) await context.tracing.stop(recording ? { path: partial.trace } : {}).catch(() => {});
     await context.close().catch(() => {});
     // Good news (a defect that does not show, a pass) is asked about too when no sign-in page was met: a lost session
-    // also leaves the button off a public page, and the row out of an API's answer. What cannot be told is said only
-    // where a sign-in page was met.
+    // also leaves the button off a public page, and the row out of an API's answer. What cannot be told is a NOTE only
+    // where a sign-in page was met; elsewhere a ready page that is the same for everyone gets a plain line.
     const good = status === 'VERIFIED' || status === 'NOT_REPRODUCED';
     const inDoubt = status === 'NOT_RUN' ? [] : [...new Set([...doubted.keys(), ...(good ? [...signedInAs].filter((u) => !HOLDS.has(u)) : [])])];
     if (inDoubt.length) log(`signing in once more, apart from the clip, to see whether the sign-in holds: ${inDoubt.map(nameOf).join(', ')}`);
@@ -1709,6 +1709,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       }
       tellResult(`holds ${user}`);
       if (said[i] && at) console.log(`NOTE: the clip met a sign-in page (${at}) as ${nameOf(user)}, and the runner cannot tell whether the sign-in holds (${said[i].why}): the result stands. See that this user's ready page opens signed in`);
+      else if (said[i]?.same) log(`could not tell whether the sign-in of ${nameOf(user)} held: ${said[i].why}. Set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`);
     });
     await browser.close().catch(() => {});
     browser = null;

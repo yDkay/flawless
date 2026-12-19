@@ -1049,7 +1049,7 @@ async function selftest() {
   project: 'replay-selftest',
   match: { path: ${JSON.stringify(checkout)} },
   app: { baseURL: 'http://127.0.0.1:${port}', start: 'nothing to start: the replay self-test serves the demo page', ready: ${ready}${app} },
-  users: { default: ${JSON.stringify(users[0])}, list: ${JSON.stringify(users.map((id) => ({ id })))} },
+  users: { default: ${JSON.stringify(users[0])}, list: ${JSON.stringify(users.map((u) => (typeof u === 'string' ? { id: u } : u)))} },
   async login({ page, baseURL, user }) { ${login} },
   browser: { playwright: ${JSON.stringify(pw)}${browser} },
 };
@@ -1110,12 +1110,13 @@ async function selftest() {
         ['a sign-in that works once leaves the verdict, with a NOTE', 'once1', 'bug', `await step('Open the invitation', async () => { await page.goto('/invite'); }); ${noDelete}`, { has: ['RESULT: NOT REPRODUCED', 'cannot tell whether the sign-in holds (a second sign-in failed'] }],
         ['a good result asks also where no sign-in page was met', 'held3', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', 'signing in once more'], not: ['NOTE:'] }],
         ['a reproduction that met no sign-in page does not ask', 'held4', 'bug', noDelete, { has: ['RESULT: REPRODUCED'], not: ['once more'] }],
-        ['a good result that cannot be told, with no sign-in page met, says nothing of it', 'once2', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', 'signing in once more'], not: ['NOTE:'] }],
+        ['a good result that cannot be told, with no sign-in page met, says nothing of it', 'once2', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', 'signing in once more'], not: ['NOTE:', 'could not tell'] }],
+        ['a ready page that is the same for everyone gets a plain line that says what to set', 'open1', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', '[clip] could not tell whether the sign-in of open1 held: the ready page /app.html is the same for a signed-out visitor. Set ready.path'], not: ['NOTE:'] }, 'ready: false,'],
         ...[['a public page', '/shelf', noDelete], ['a page that moves on after the script', '/later', noDelete], ['a sign-in page that does not read like one', '/sala', noDelete], ['an answer of the API', '/shelf', "await check('No rows', async () => { expect(await (await page.request.get('/rows')).json()).toEqual([]); });"]]
           .map(([what, at, body], i) => [`good news from ${what} on a lost session is NOT RUN`, `lost${i + 4}`, i % 2 ? 'pass' : 'bug', body, { code: 3, has: ['RESULT: NOT RUN', `the sign-in of lost${i + 4} did not hold`], not: ['NOTE:'] }, `start: '${at}',`]),
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'held5', ...asks.map((a) => a[1])] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'held5', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
       if (enters.held2 !== 2 || enters.held3 !== 2 || enters.held4 !== 1) fail('one more sign-in per user, at the end', `held2 signed in ${enters.held2} times, held3 ${enters.held3}, held4 ${enters.held4}`);
       else ok('one more sign-in per user, at the end, and none for a reproduction');
