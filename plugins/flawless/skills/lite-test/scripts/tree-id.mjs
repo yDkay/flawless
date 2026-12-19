@@ -32,21 +32,27 @@
 // `HEAD moved: <old> to <new>`; `changed: <path>` (a recorded path holds other bytes, or is gone, or a
 // path recorded as deleted is back); `new since: <path>` (an untracked file that was not there, such as a
 // new route file of a file-system router); `edited since: <path>` (a tracked file that was clean);
-// `deleted since: <path>` (a tracked file that was clean and is gone). Otherwise it prints `same`, with
-// ` (left out: <paths>)` after it when skip left any out, and exits 0. A difference, or a git error, is looked
+// `deleted since: <path>` (a tracked file that was clean and is gone). Otherwise it prints `same`, and
+// exits 0. A difference, or a git error, is looked
 // at once more after a second and only what both looks show counts, so a temp file that came and went is no
 // difference. The same content counts as the same, whatever the file's time, so a rebuild to the same bytes
 // is no change, and neither is a file mode alone. A file the snapshot leaves out never counts; any other
 // tracked file a tool rewrites during the run does, until `skip` names it.
 //
-// skip is for files compare named that cannot change what the app does (local-qa.md, The served code). It puts
-// `skip <path>` in the identity file in place of the path's own line and changes no other line, so an edit to
-// any other file still counts. A path that ends in `/` covers its folder, the files still to come included.
-// Paths are read as record reads them: from the repo root, absolute, or with `./`. A path that compare does
-// not name, and that is not left out already, is exit 2, and then nothing is written.
+// skip is for files compare named that cannot change what the app does (local-qa.md, The served code). A file
+// gets a `skip:<hash> <path>` line, the bytes it has now: it counts again once they change, so no later edit of
+// it is hidden. A path that ends in `/` gets `skip <path>` and covers its folder, the files still to come
+// included; a folder in which HEAD tracks source code, outside the folders an app writes into, is refused. No
+// other line changes, so an edit to any other file still counts. Paths are read as record reads them: from the
+// repo root, absolute, or with `./`. A path that compare does not name, and that is not left out already, is
+// refused. A refusal is exit 2, and then nothing is written.
 //
-// renew keeps the identity file as <name>-<n>.txt beside it and writes a new record in its place, with the
-// paths skip left out still left out.
+// What is left out is printed by compare, after `same` or on a line of its own: `(left out: <paths>)`, with
+// `; code: <paths>` in it for source code that is no test.
+//
+// renew keeps the identity file as <name>-<n>.txt beside it and writes a new record in its place. A path left
+// out stays so, unless it is clean now, has changed since, or is a folder skip would refuse now: those are
+// recorded like any other.
 //
 // Read-only on the repo and on git: git rev-parse, rev-list, ls-tree, status and hash-object. skip and renew
 // write the identity file.
@@ -195,8 +201,8 @@ export function compare(repo, identityText) {
   const added = snapshotPaths(top).filter((p) => !recorded.has(p));
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
-  const out = [...recorded].filter(([, h]) => h === 'skip').map(([p]) => p);
-  for (const [p, h] of recorded) if (current.get(p) !== h && !covered(p, out)) found.push([p, `changed: ${encodePath(p)}`]);
+  const out = [...recorded.keys()].filter((p) => recorded.get(p) === 'skip' && p.endsWith('/')); // the folders
+  for (const [p, h] of recorded) if (current.get(p) !== h.replace(/^skip:/, '') && !covered(p, out)) found.push([p, `changed: ${encodePath(p)}`]);
   const same = modeOnly(top, added.filter((p) => status.get(p) !== '??'), current);
   for (const p of added) {
     if (covered(p, out) || same.has(p)) continue;
@@ -209,17 +215,24 @@ export function compare(repo, identityText) {
   return [...diffs, ...found.map(([, l]) => l)];
 }
 
-// Is a path one of those left out, or in a folder that is (written with a `/` at its end)?
+// Is a path one of those given, or in a folder that is (written with a `/` at its end)?
 const covered = (p, out) => out.some((s) => p === s || (s.endsWith('/') && p.startsWith(s)));
+
+// Every path HEAD tracks, with its blob. No path goes on the command line, which a large change would overflow.
+const headTree = (top) => new Map(git(top, ['ls-tree', '-r', '-z', 'HEAD']).split('\0').filter(Boolean)
+  .map((l) => { const i = l.indexOf('\t'); return [l.slice(i + 1), l.slice(0, i).split(' ')[2]]; }));
 
 // Of tracked paths that were clean when the identity was recorded, those whose bytes are still HEAD's: only the
 // file mode changed.
 function modeOnly(top, paths, current) {
   if (!paths.length) return new Set();
-  const inHead = new Map(git(top, ['ls-tree', '-z', 'HEAD', '--', ...paths.map((p) => `:(literal)${p}`)]).split('\0').filter(Boolean)
-    .map((l) => { const i = l.indexOf('\t'); return [l.slice(i + 1), l.slice(0, i).split(' ')[2]]; }));
+  const inHead = headTree(top);
   return new Set(paths.filter((p) => inHead.get(p) === current.get(p)));
 }
+
+// The source code HEAD tracks in a folder, but for what sits in a folder an app writes into.
+const codeIn = (folder, inHead) => [...inHead.keys()].filter((p) => p.startsWith(folder) && CODE_EXT.test(p) && !APP_WRITES.test(p) && !noise(p));
+const TEST = /(^|\/)(?:__tests__|__mocks__|tests?|specs?|e2e|cypress)\/|[._-](?:test|spec|cy|e2e)s?\.[^/]+$|(^|\/)test_[^/]+$/i;
 
 const linesOf = (identityText) => {
   const lines = identityText.split('\n').filter(Boolean);
@@ -228,35 +241,68 @@ const linesOf = (identityText) => {
 };
 const diffPath = (l) => decodePath(l.slice(l.indexOf(': ') + 2)); // of a line compare prints
 const pathOf = (line) => decodePath(line.slice(line.indexOf(' ') + 1));
-export const leftOut = (identityText) => linesOf(identityText).slice(1).filter((l) => l.startsWith('skip ')).map(pathOf);
+const isSkip = (line) => /^skip(?::\S+)? /.test(line);
+export const leftOut = (identityText) => linesOf(identityText).slice(1).filter(isSkip).map(pathOf);
 
-// The identity text with these paths left out: the lines they cover become one `skip <path>` each.
-function leave(identityText, paths) {
+// The identity text with these skip lines in it, in place of the lines of the paths they cover.
+function leave(identityText, skips) {
   const lines = linesOf(identityText);
-  const all = [...new Set([...lines.slice(1).filter((l) => l.startsWith('skip ')).map(pathOf), ...paths])];
-  const out = all.filter((p) => !covered(p, all.filter((o) => o !== p)));
-  return [lines[0], ...lines.slice(1).filter((l) => !l.startsWith('skip ') && !covered(pathOf(l), out)), ...out.map((p) => `skip ${encodePath(p)}`)].join('\n') + '\n';
+  const out = skips.map(pathOf);
+  const rest = lines.slice(1).filter((l) => !covered(pathOf(l), out));
+  return [lines[0], ...rest, ...skips.filter((l, i) => !covered(pathOf(l), out.filter((o, j) => j !== i)))].join('\n') + '\n';
 }
 
-export function skip(repo, identityText, named) {
+// The skip lines of the named paths, each one checked.
+export function skipLines(repo, identityText, named) {
   const top = topOf(repo);
-  const paths = named.map((n) => fromRoot(top, decodePath(n)));
+  const paths = [...new Set(named.map((n) => fromRoot(top, decodePath(n))))];
   const already = leftOut(identityText);
   const differs = compare(repo, identityText).filter((l) => !l.startsWith('HEAD ')).map(diffPath);
-  const stray = named.filter((n, i) => !paths[i] || (!covered(paths[i], already) && !differs.some((d) => covered(d, [paths[i]]))));
-  if (stray.length) throw new Usage(`compare names no such path, nothing left out: ${stray.join(', ')} (it names ${differs.join(', ') || 'none'}; end a folder with /)`);
-  return leave(identityText, paths);
+  const stray = paths.filter((p) => !p || (!covered(p, already) && !differs.some((d) => covered(d, [p]))));
+  if (stray.length) throw new Usage(`compare names no such path, nothing left out: ${stray.map((p) => p || './').join(', ')} (it names ${differs.join(', ') || 'none'}; end a folder with /)`);
+  const inHead = paths.some((p) => p.endsWith('/')) ? headTree(top) : null;
+  for (const p of paths.filter((x) => x.endsWith('/'))) {
+    const code = codeIn(p, inHead);
+    if (code.length) throw new Usage(`${p} holds source code HEAD tracks (${code[0]}), nothing left out: an edit to it would go unseen; name the files instead`);
+  }
+  const folders = already.filter((p) => p.endsWith('/'));
+  const fresh = paths.filter((p) => !covered(p, folders));
+  const now = hashes(top, fresh.filter((p) => !p.endsWith('/')));
+  return fresh.map((p) => (p.endsWith('/') ? `skip ${encodePath(p)}` : `skip:${now.get(p)} ${encodePath(p)}`));
+}
+export const skip = (repo, identityText, named) => leave(identityText, skipLines(repo, identityText, named));
+
+export function renew(repo, identityText) {
+  const top = topOf(repo);
+  const fresh = record(repo);
+  const now = new Map(linesOf(fresh).slice(1).map((l) => [pathOf(l), l.slice(0, l.indexOf(' '))]));
+  const inHead = headTree(top);
+  return leave(fresh, linesOf(identityText).slice(1).filter(isSkip).filter((l) => {
+    const p = pathOf(l);
+    return p.endsWith('/') ? !codeIn(p, inHead).length : l.startsWith(`skip:${now.get(p)} `);
+  }));
 }
 
-export const renew = (repo, identityText) => leave(record(repo), leftOut(identityText));
+// `(left out: <paths>; code: <paths>)`, or nothing. A folder is code when source lies in it now. A file that
+// counts again, among the differences, is not left out.
+function leftOutNote(repo, identityText, diffs = []) {
+  const again = diffs.map(diffPath);
+  const out = leftOut(identityText).filter((p) => !again.includes(p));
+  if (!out.length) return '';
+  const top = topOf(repo);
+  const isCode = (p) => CODE_EXT.test(p) && !TEST.test(p);
+  const here = out.some((p) => p.endsWith('/')) ? statusPaths(top).map((e) => e.path) : [];
+  const code = out.filter((p) => (p.endsWith('/') ? here.some((h) => h.startsWith(p) && isCode(h)) : isCode(p)));
+  return `(left out: ${out.map(encodePath).join(', ')}${code.length ? `; code: ${code.map(encodePath).join(', ')}` : ''})`;
+}
 
 // What two looks a second apart both show: a file that came and went, or that changed under a look, is none.
-const SECOND_LOOK_MS = 1000;
-function compareTwice(repo, read, pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SECOND_LOOK_MS)) {
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function compareTwice(repo, read, wait = () => pause(1000)) {
   let first = null;
   try { first = compare(repo, read()); } catch { /* looked at again */ }
   if (first && !first.length) return first;
-  pause();
+  wait();
   const second = compare(repo, read());
   const named = first && new Set(first.map(diffPath));
   return first ? second.filter((l) => l.startsWith('HEAD ') || named.has(diffPath(l))) : second;
@@ -424,31 +470,59 @@ function selfTest() {
     chmodSync(path.join(dir, 'src/app.js'), 0o755);
     expect('a file mode alone does not count', compare(dir, clean), []);
     chmodSync(path.join(dir, 'src/app.js'), 0o644);
-    // A path left out: the app's own data file, or a folder it adds files to. Nothing else is.
+    // A file left out: its bytes of now. Once they change it counts again, so no later edit of it is hidden.
     w('dist/bundle.js', 'var a=4;\n'); w('src/app.js', 'export const a = 99;\n'); w('content/posts/a.md', 'a\n');
     const left = skip(dir, clean, ['./dist/bundle.js', `${dir}/content/posts/`]);
-    w('dist/bundle.js', 'var a=5;\n'); w('content/posts/b.md', 'b\n'); w('content/postscript.md', 'c\n');
-    expect('paths left out, a file and a folder, no longer count, the edits beside them still do', compare(dir, left), ['new since: content/postscript.md', 'edited since: src/app.js']);
-    const refused = (...p) => { try { skip(dir, left, p); return null; } catch (e) { return e instanceof Usage; } };
-    expect('a path compare does not name is refused', [refused('src/nope.js'), refused('src'), refused('/'), refused('./'), refused('src/app.js', 'src/nope.js')], [true, true, true, true, true]);
+    w('content/posts/b.md', 'b\n'); w('content/postscript.md', 'c\n');
+    expect('a file and a folder left out do not count, the edits beside them do', compare(dir, left), ['new since: content/postscript.md', 'edited since: src/app.js']);
+    const judged = skip(dir, left, ['src/app.js']);
+    expect('a source file left out does not count', compare(dir, judged), ['new since: content/postscript.md']);
+    w('src/app.js', 'export const a = 98;\n');
+    expect('   and counts again at its next edit', compare(dir, judged), ['new since: content/postscript.md', 'changed: src/app.js']);
+    expect('   renew takes that edit in as any other, and leaves it out no more', [compare(dir, renew(dir, judged)), leftOut(renew(dir, judged))], [[], ['dist/bundle.js', 'content/posts/']]);
+    const refused = (...p) => { try { skip(dir, left, p); return null; } catch (e) { return e instanceof Usage ? e.message.split(':')[0] : String(e); } };
+    const stray = 'compare names no such path, nothing left out';
+    expect('a path compare does not name is refused', [refused('src/nope.js'), refused('src'), refused('/'), refused('./'), refused('src/app.js', 'src/nope.js')], [stray, stray, stray, stray, stray]);
     expect('   one left out already is not', [refused('dist/bundle.js'), refused('content/posts/b.md')], [null, null]);
+    expect('a folder that holds source code HEAD tracks is refused', refused('src/'), 'src/ holds source code HEAD tracks (src/app.js), nothing left out');
     const folderLast = skip(dir, skip(dir, clean, ['content/posts/a.md']), ['content/']);
     expect('a folder takes in the files left out in it', leftOut(folderLast), ['content/']);
+    // A folder the app writes into is not refused for a source file of its own, and one that gains source code is
+    // recorded again.
+    w('storage/cache/view.php', '<?php 1;\n'); w('gen/out.txt', '1\n'); g('add', 'storage'); g('commit', '-q', '-m', 'cache', '--', 'storage/cache/view.php');
+    const cached = record(dir);
+    w('storage/cache/view.php', '<?php 2;\n'); w('gen/more.txt', '2\n');
+    const both = skip(dir, cached, ['storage/', 'gen/more.txt']);
+    expect('a folder the app writes into may be left out with code in it', compare(dir, both), []);
+    const gen = skip(dir, cached, ['storage/cache/view.php', 'gen/']);
+    w('gen/code.js', 'x\n'); g('add', 'gen/code.js'); g('commit', '-q', '-m', 'gen', '--', 'gen/code.js');
+    expect('renew drops a folder in which HEAD now tracks code', leftOut(renew(dir, gen)), ['storage/cache/view.php']);
+    rmSync(path.join(dir, 'gen/more.txt')); rmSync(path.join(dir, 'gen/out.txt')); g('checkout', '-q', '--', 'storage');
     rmSync(path.join(dir, 'content/postscript.md'));
     // renew: the tree as it is now, a newer HEAD included, with what was left out still left out.
-    expect('a new identity after kept edits matches, and keeps what was left out', [compare(dir, renew(dir, left)), leftOut(renew(dir, left))], [[], ['dist/bundle.js', 'content/posts/']]);
+    const id9 = skip(dir, renew(dir, left), ['dist/bundle.js']);
+    expect('a new identity after kept edits matches, and keeps what was left out', [compare(dir, id9), leftOut(id9)], [[], ['content/posts/', 'dist/bundle.js']]);
     g('commit', '-q', '-m', 'mid-run', '--', 'src/app.js');
-    expect('a commit moves HEAD', compare(dir, left).map((l) => l.slice(0, 10)), ['HEAD moved']);
+    expect('a commit moves HEAD', compare(dir, id9).map((l) => l.slice(0, 10)), ['HEAD moved']);
     const idFile = path.join(dir, '.git', 'tree-id.txt');
     const cli = (...a) => { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...a], { encoding: 'utf8' }); return [r.status, (r.stdout + r.stderr).trim()]; };
-    writeFileSync(idFile, left);
+    writeFileSync(idFile, id9);
     cli('renew', dir, idFile);
-    expect('   and the renewed file matches it, saying what is left out', cli('compare', dir, idFile), [0, 'same (left out: dist/bundle.js, content/posts/)']);
-    expect('   with the old one kept', readFileSync(path.join(dir, '.git', 'tree-id-1.txt'), 'utf8'), left);
-    w('data/db.json', '[1]\n');
+    expect('   and the renewed file matches it, saying what is left out and which of it is code', cli('compare', dir, idFile), [0, 'same (left out: content/posts/, dist/bundle.js; code: dist/bundle.js)']);
+    expect('   with the old one kept', readFileSync(path.join(dir, '.git', 'tree-id-1.txt'), 'utf8'), id9);
+    w('data/db.json', '[1]\n'); w('src/app.test.js', 'x\n'); w('src/extra.js', 'x\n');
+    cli('skip', dir, idFile, 'data/db.json', 'src/app.test.js');
+    expect('a difference is printed with what is left out, a test file not as code', cli('compare', dir, idFile), [1, 'new since: src/extra.js\n(left out: content/posts/, dist/bundle.js, data/db.json, src/app.test.js; code: dist/bundle.js)']);
+    expect('skip is exit 2 on a path compare does not name', cli('skip', dir, idFile, 'data/other.json')[0], 2);
+    w('data/db.json', '[1,2]\n');
+    expect('   nor a file that counts again as left out', cli('compare', dir, idFile)[1], 'changed: data/db.json\nnew since: src/extra.js\n(left out: content/posts/, dist/bundle.js, src/app.test.js; code: dist/bundle.js)');
     cli('skip', dir, idFile, 'data/db.json');
-    expect('skip writes the identity file', leftOut(readFileSync(idFile, 'utf8')), ['dist/bundle.js', 'content/posts/', 'data/db.json']);
-    expect('   and is exit 2 on a path compare does not name', cli('skip', dir, idFile, 'data/other.json')[0], 2);
+    rmSync(path.join(dir, 'src/extra.js'));
+    // Skips at the same moment: each one's file is in the identity at the end.
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `notes-${n}.txt`);
+    for (const n of names) w(n, 'x\n');
+    execFileSync('/bin/sh', ['-c', `${names.map((n) => `"$0" "$1" skip "$2" "$3" ${n} >/dev/null &`).join(' ')} wait`, process.execPath, fileURLToPath(import.meta.url), dir, idFile]);
+    expect('skips at the same moment all stay', names.filter((n) => !leftOut(readFileSync(idFile, 'utf8')).includes(n)), []);
     // A second look: what is gone by then was no edit, what is still there was one.
     const looks = (before) => { let n = 0; return compareTwice(dir, () => readFileSync(idFile, 'utf8'), () => { n++; before(); }).concat(n); };
     w('src/tmp-1.js', 'x\n');
@@ -458,6 +532,14 @@ function selfTest() {
     expect('an edit still there is', looks(() => {}), ['edited since: src/app.js', 1]);
     g('checkout', '-q', '--', 'src/app.js');
     expect('a matching tree is looked at once', looks(() => {}), [0]);
+    // A change larger than one command line holds: 6,000 tracked files of 400 characters each, edited.
+    const deep = path.join('many', 'd'.repeat(190), 'e'.repeat(190)); const many = 6000;
+    mkdirSync(path.join(dir, deep), { recursive: true });
+    for (let i = 0; i < many; i++) writeFileSync(path.join(dir, deep, `${i}.js`), '1\n');
+    g('add', '-A'); g('commit', '-q', '-m', 'many');
+    const wide = record(dir);
+    for (let i = 0; i < many; i++) writeFileSync(path.join(dir, deep, `${i}.js`), '2\n');
+    expect('an edit of 6,000 files is compared, not an error', compare(dir, wide).length, many);
     let threw = false;
     try { compare(dir, 'not an identity\n'); } catch (e) { threw = e instanceof Usage; }
     expect('an identity file without its HEAD line is a usage error', threw, true);
@@ -482,24 +564,30 @@ if (isMain()) {
       if (!existsSync(rest[0])) throw new Usage(`no identity file at ${rest[0]}`);
       const read = () => readFileSync(rest[0], 'utf8');
       const diffs = compareTwice(repo, read);
-      const out = leftOut(read());
-      console.log(diffs.length ? diffs.join('\n') : `same${out.length ? ` (left out: ${out.map(encodePath).join(', ')})` : ''}`);
+      const note = leftOutNote(repo, read(), diffs);
+      console.log(diffs.length ? [...diffs, note].filter(Boolean).join('\n') : `same ${note}`.trim());
       process.exitCode = diffs.length ? 1 : 0;
     } else if ((cmd === 'skip' && repo && rest.length > 1) || (cmd === 'renew' && repo && rest.length === 1)) {
       const [file, ...paths] = rest;
       if (!existsSync(file)) throw new Usage(`no identity file at ${file}`);
       const old = readFileSync(file, 'utf8');
-      const text = cmd === 'skip' ? skip(repo, old, paths) : renew(repo, old);
+      // Renamed into place: a compare that reads at the same moment never finds half a file.
+      const put = (text) => { writeFileSync(`${file}.${process.pid}`, text); renameSync(`${file}.${process.pid}`, file); };
       let kept = '';
       if (cmd === 'renew') {
         let n = 1;
         do kept = file.replace(/(\.[^./]*)?$/, (e) => `-${n}${e}`); while (existsSync(kept) && n++);
         writeFileSync(kept, old);
       }
-      // Renamed into place: a compare that reads at the same moment never finds half a file.
-      writeFileSync(`${file}.${process.pid}`, text);
-      renameSync(`${file}.${process.pid}`, file);
-      console.log(`${kept ? `recorded again; the old one is ${kept}` : 'done'}${leftOut(text).length ? `; left out: ${leftOut(text).map(encodePath).join(', ')}` : ''}`);
+      if (kept) put(renew(repo, old));
+      else {
+        // Two skips at once each write the whole file: read it again until this one's lines are in it.
+        const mine = skipLines(repo, old, paths);
+        const now = () => readFileSync(file, 'utf8');
+        const missing = () => { const out = leftOut(now()); return mine.some((l) => !covered(pathOf(l), out)); };
+        while (mine.length) { put(leave(now(), mine)); pause(50); if (!missing()) break; }
+      }
+      console.log(`${kept ? `recorded again; the old one is ${kept}` : 'done'} ${leftOutNote(repo, readFileSync(file, 'utf8'))}`.trim());
     } else throw new Usage(usage);
   } catch (e) {
     console.error(`tree-id: ${e.message}`);
