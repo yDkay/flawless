@@ -206,8 +206,8 @@ of every subagent, the served-code check runs. It has two parts.
    `git -C <repo root> branch --show-current` and
    `git -C <repo root> rev-parse --short HEAD` must equal the run's branch
    and sha, and `tree-id.mjs compare` must print `same`: no file edited
-   since `<run folder>/tree-id.txt` was recorded (exit 2: record it
-   again, then check).
+   since `<run folder>/tree-id.txt` was recorded (exit 2: its line
+   says why; only the session records again, a file that is gone).
 2. **A branch-only marker**, when one can be had. Pick a file the branch
    changed and a string the branch added to it that the app serves (a
    new label, a new identifier in a client file, a new route). When
@@ -243,18 +243,18 @@ what the app does.
 
 - A file a tool or the app wrote (build output, a generated file or
   schema dump, data the app saves), or that the app does not serve (docs,
-  tests, CI files), is no miss. Read the change (`git diff HEAD -- <file>`,
-  or a new file itself). Whoever runs the check leaves it out and goes on:
+  tests, CI files), is no miss: read the change (`git diff HEAD -- <file>`,
+  or a new file itself). Whoever runs the check leaves it out, until its next change, and goes on:
   `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
-  (a folder, ending in `/`, when more will come there).
+  (a folder, ending in `/`, when more will come).
 - Any other edit, before a case has run: the session takes it in with no
   pause (`tree-id.mjs renew '<repo root>' '<run folder>/tree-id.txt'`),
   and the file joins the dirty files.
-- Later, it pauses, once a run: the user finishes the named edits or puts
+- Later, it pauses, once a run: the user finishes the edits or puts
   them back, and says "continue". Files still named are taken in: marked
   cases whose code they reach run again, and other marks' `## Cases`
   lines add `tested before the edits to <files>`. From then on the tree
-  part is out of the command; `compare` runs once more before step 6, for
+  part is out of the command; `compare` runs once before step 6, for
   the Run on line.
 
 ## Signing in

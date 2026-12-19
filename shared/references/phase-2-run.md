@@ -669,7 +669,8 @@ step 1; a second look adds ritual, not independence (the audit, phase 3,
 is the independent check). Go straight to step 3.
 
 Otherwise (new commits moved HEAD, or an edit, which before any item ran
-is kept with no HOLD, the identity file renewed), check every item against the
+is kept with no HOLD), `renew` the identity file (after an edit the run is
+a dirty one from here on) and check every item against the
 branch's actual diff, `git diff <base sha>...<sha>`, `<sha>` the HEAD
 sha this run records, plus the edits as they are now. Checklists drift: an
 item may test behavior the branch does not change, describe a button
@@ -919,8 +920,7 @@ code check that then passes is none) makes them ⬜ with the reason. The codes m
 - `BRANCH CHANGED` (the served-code check found another branch or sha,
   or the marker not served, or a code read found the tree changed under
   it): run local-qa.md's served-code check yourself. It passes: send the
-  rest again. Else `HOLD (branch changed)`, with what it saw and the
-  user's step, as that section says.
+  rest again. Else `HOLD (branch changed)`, as that section says.
 - `CLI MISSING`: `HOLD (Playwright CLI missing)`; `CHROMIUM MISSING`:
   `HOLD (Chromium build missing)`; each with the step the browser section
   gives. `ERROR no usable config`: `HOLD (config unusable)`, as in step 1.
@@ -986,7 +986,7 @@ re-dispatch, step 2 runs again against it (the stale guard:
 the checklist re-verified against the moved diff), and that sha and the
 new identity file become
 the recorded ones every later dispatch carries. The earlier items kept
-edits touch run again here too, since no later guard sees the edits. The verdict list's
+edits touch run again here too. The verdict list's
 `Run on:` line keeps the sha this run started at, so the audit's stale
 guard (phase 3 step 1) re-runs the earlier items the new commits touch.
 The return lines are what step 6 is built from: the mark, and for a ❌
@@ -1077,8 +1077,8 @@ refused-write fallback of SKILL.md's Subagent returns. It decides by:
 - It reads the branch's code by the run brief's code-read rule (Reading
   code), which its dispatch states. When the run started clean: at the
   recorded sha (`git show <sha>:<file>`), never the working tree; when
-  the working tree is dirty in a file it needs and that file differs
-  from `<sha>`, it returns only `NOT RUN: BRANCH CHANGED` and its
+  a file it needs differs from `<sha>` in the working tree, and no `skip`
+  line of `<run folder>/tree-id.txt` covers it, it returns only `NOT RUN: BRANCH CHANGED` and its
   `FILE:` line. When the run started dirty: it first checks that the
   branch and HEAD are the recorded ones and that the tree matches its
   identity file (`tree-id.mjs compare` prints `same`; a mismatch is the

@@ -1475,7 +1475,8 @@ the report of 6.1 and the files this phase wrote; nothing in it is new.
 - **To do** (10.3), from the report, each kind only when it applies:
   a ruling under "For you to rule on" whose other reading changes the
   verdict words, a defect, or a severity (item 1); the files a code
-  read found changed or that were edited after the audit (item 2); the
+  read found changed, that were edited after the audit, or that
+  `compare` gives as left-out `code:` (item 2); the
   `It covers <t> of <N> items` line of a run under `none, most of the
   change could not be tested` (item 4); each `Resting on a product rule
   alone` and `Page disagrees` defect (item 5); with

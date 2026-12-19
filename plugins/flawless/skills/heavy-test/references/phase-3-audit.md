@@ -91,9 +91,8 @@ never implied.
   `git diff <base sha>...<sha>`, and the base's through
   `git show <base sha>:<path>`, never from the working tree, so a branch
   switch in another terminal cannot change what you read. When
-  `git status --porcelain` shows a file you need modified and
-  `git diff <sha> -- <path>` is not empty, the app no longer serves what
-  was tested: return only `NOT RUN: BRANCH CHANGED` and your `FILE:`
+  `git diff <sha> -- <path>` is not empty for a file you need, and no
+  `skip` line of `<run folder>/tree-id.txt` covers it, return only `NOT RUN: BRANCH CHANGED` and your `FILE:`
   line." When your dispatch's `WORKING TREE:` reads `dirty` (the run
   served uncommitted changes), the sentence instead reads: "First check
   that `git branch --show-current` and `git rev-parse --short HEAD` in
@@ -527,7 +526,7 @@ re-dispatched as SKILL.md's "Subagent returns" says, and its items are
 ⬜ only when the last try fails too. A `NOT RUN` code is mapped first:
 `STACK DOWN` by the lead brief's "Stack down mid-step" (the orchestrator
 repairs while you wait; `STATUS: stack` only when that wait ends with
-no repair); `BRANCH CHANGED` to `HOLD (branch changed)`, `CLI MISSING` to
+no repair); `BRANCH CHANGED` as phase 2's codes say, `CLI MISSING` to
 `HOLD (Playwright CLI missing)`, `CHROMIUM MISSING` to
 `HOLD (Chromium build missing)`, and `ERROR no usable config` to
 `HOLD (config unusable)`, each raised for STEP 3 with the steps phase 2
@@ -574,7 +573,8 @@ not run.
 
 **Branch changed.** The subagents log each served-code check in
 `run-record.md` as `## served <ISO time>: ok` or `missing`. When the
-user answers a `HOLD (branch changed)`, every item whose `At:` is after
+user answers a `HOLD (branch changed)`, or the miss was gone when you
+looked, every item whose `At:` is after
 the last passing check before the miss runs again, not only the missing
 ones; with parallel groups, one HOLD covers them all. When the answer
 is a pull and your `HEAD:` (or the RESUME) now names a newer sha of the

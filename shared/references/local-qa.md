@@ -84,8 +84,8 @@ answered hours later, a new day, a long subagent wait), and wherever
    `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
    with `<run folder>/tree-id.txt`: exit 1 names each file edited, added
    or deleted since it was recorded (lockfiles, logs, ignored files,
-   databases, uploads and editor files never count). Exit 2 means the
-   check could not run (its `tree-id:` line says why), a miss too.
+   databases, uploads and editor files never count). Exit 2 (its
+   `tree-id:` line says why) is a miss too.
 2. **The marker, when there is one:** `<loader> served <file> <text>`,
    with the pair the session picked: exit 0, the text is served; exit 1,
    it is not, so the served code is not the branch; exit 2, there is no
@@ -109,11 +109,10 @@ change what the app does. A file `compare` names that a tool or the app
 wrote (build output, a generated file or schema dump, data the app saves), or
 that the app does not serve (docs, tests, CI files), is none: read the
 change (`git diff HEAD -- <file>`, or the file itself when it is new),
-and in doubt it is a miss. Whoever runs the check leaves it out of every
-later one,
+and in doubt it is a miss. Whoever runs the check leaves it out, until its
+next change, and goes on:
 `node "<skill dir>/scripts/tree-id.mjs" skip <repo root> <identity file> <path> ...`
-(the folder, ending in `/`, where more such files will come), and goes
-on. Code reads take such a file at the recorded sha.
+(a folder, ending in `/`, when more will come there).
 
 A miss (another branch or sha, any other file `compare` names, or
 `served` exit 1) means the served code is not the branch. A subagent

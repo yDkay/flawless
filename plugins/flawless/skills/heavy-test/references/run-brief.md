@@ -233,8 +233,9 @@ tree was clean or dirty when the run started.
   `git show <sha>:<path>` and `git diff <base sha>...<sha>`, never from
   the working tree. When the working tree is now dirty in a file you
   need and that file differs from `<sha>`
-  (`git diff --quiet <sha> -- <path>` exits 1), someone is changing the
-  code under the run: return `NOT RUN: <items>: BRANCH CHANGED` (an
+  (`git diff --quiet <sha> -- <path>` exits 1), and no `skip` line of
+  `<run folder>/tree-id.txt` covers it, return
+  `NOT RUN: <items>: BRANCH CHANGED` (an
   attribution dispatch returns only that line and its `FILE:` line).
 - **The run started dirty:** the app serves the working tree as it is.
   First check that `git branch --show-current` and
