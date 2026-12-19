@@ -2,7 +2,8 @@
 // One scope for "the migrations a branch adds" (references/config.md, app.migrate): setup's recipe for
 // app.migrate.pending, setup's own proof of it, the heavy audit's attribution of a failing migration and
 // lite-test's cases all name the same two git commands, the working tree's added files (committed, staged,
-// unstaged) and its untracked ones, never the committed-only `<base> HEAD` form.
+// unstaged) and its untracked ones, never the committed-only `<base> HEAD` form. And every `migrate <base sha>`
+// command a run's text gives passes --head, the commit the run recorded, so a run never migrates another branch.
 //
 //   node tools/tests/migrate-scope.mjs --self-test
 //
@@ -11,7 +12,7 @@
 // untracked migrations count; an editor's swap, backup and lock files, a file in a subfolder, a migration the
 // working tree deleted and the old name of one it renumbered do not. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +64,12 @@ for (const p of places) {
     !p.text ? 'the text was not found: update this check to the new wording' : committedOnly ? 'it still names the committed-only <base> HEAD form' : `missing ${missing.join(' and ')}; found ${cmds.join(' | ') || 'none'}`);
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
+
+// Setup's proof is a dry run on whatever is checked out; every other text is a run's.
+const texts = readdirSync(path.join(root, 'plugins/flawless/skills'), { recursive: true }).filter((f) => f.endsWith('.md') && !/(?:^|\/)config\.md$/.test(f));
+const calls = texts.flatMap((f) => [...flat(read(path.join('plugins/flawless/skills', f))).matchAll(/`([^`]*\bmigrate <base sha>[^`]*)`/g)].map((m) => ({ f, c: m[1] }))).filter((x) => !x.c.includes('--dry-run'));
+const bareCalls = calls.filter((x) => !/migrate <base sha> --head </.test(x.c));
+check("every migrate command of a run passes the run's commit", ['heavy-test/references/step-0.md', 'heavy-test/references/retest.md', 'lite-test/SKILL.md', 'lite-test/references/stack.md'].every((f) => calls.some((x) => x.f === f)) && !bareCalls.length, bareCalls.length ? bareCalls.map((x) => `${x.f}: ${x.c}`).join('; ') : `a text that gave the command gives none now: ${[...new Set(calls.map((x) => x.f))].join(', ')}`);
 
 // The definition at work, with a pattern as config.md describes it.
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'migrate-scope-'));

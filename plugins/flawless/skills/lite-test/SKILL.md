@@ -450,7 +450,7 @@ file is never re-attached.
    `app.migrate`, or `data.belowUiWrites: 'sandbox'` and no yes in this
    run covers them, ask whether they may run, naming each in one line.
    Then the branch's own new migrations, before the sign-in check reads
-   a column one of them adds: `<cfg> migrate <base sha>` as `stack.md`
+   a column one of them adds: `<cfg> migrate <base sha> --head <sha>` as `stack.md`
    (Migrations) says, with the Bash tool's timeout at 600000, never a
    question, and never with the base uncertain (item 4). Then
    `<cfg> health` with the timeout at 120000, then

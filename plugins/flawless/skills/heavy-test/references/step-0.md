@@ -175,8 +175,9 @@ here at the start. An unanswered question never holds a step (below).
   probe may read a column the branch adds. With `app.migrate` in the
   config (a repo config's only after that yes; run it when the yes
   comes, before the step 2 lead) and the run `sandbox` (item 3), run
-  `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha>` (Bash
-  timeout 600000). It applies only the migration files the branch adds
+  `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha> --head <HEAD sha>`
+  (Bash timeout 600000; `<HEAD sha>` is the one item 1 recorded). It
+  applies only the migration files the branch adds
   since the merge base, in the working tree, committed or not
   (`references/config.md`, `app.migrate`), never the base branch's own
   unapplied ones, and never undoes. Exit 0: the start message names what it applied, or nothing.
@@ -189,8 +190,12 @@ here at the start. An unanswered question never holds a step (below).
   database, a lock another apply holds, a timeout, a `pending` list
   the loader cannot read), never the branch: run `migrate` once more
   right before the step 2 lead, and when it still fails the items
-  that need the schema are ⬜ with its line. Any other exit (64, or a
-  signal's) is not the branch's either: the same as exit 2.
+  that need the schema are ⬜ with its line. When that line starts
+  `UNKNOWN the checkout`, it is no outage but the served-code check's
+  miss (`references/local-qa.md`, The served code): act on it as that
+  section says, and run `migrate` again only once the branch is back,
+  with the sha recorded then. Any other exit (64, or a signal's) is not
+  the branch's either: the same as exit 2.
   Exit 3 (no `app.migrate`) or 4 (writes not allowed): nothing is
   applied; a migration the branch adds that the stack has not applied
   leaves the items that need it ⬜, said once in the start message.

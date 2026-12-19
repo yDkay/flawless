@@ -1250,9 +1250,11 @@ user does, at a HOLD with their exact step.
 
 1. **What the head needs before it can be served.** First the branch's
    own migrations: with `app.migrate` in the config and writes allowed,
-   run `<loader> migrate <base sha>`, read as `references/step-0.md`'s
-   migrations item reads it (exit 1 is a finding of this round, a New
-   defect, its items ⬜; exit 2 the environment or the config). A
+   run `<loader> migrate <base sha> --head <the state file's HEAD:>`, read
+   as `references/step-0.md`'s migrations item reads it (exit 1 is a
+   finding of this round, a New defect, its items ⬜; exit 2 the
+   environment or the config, or, with `UNKNOWN the checkout`, item 2's
+   git check failed: act on that now). A
    migration file the delta changed that the database already recorded
    (an earlier round or the user applied it) stays as it was applied:
    never re-applied or undone; the items on its tables say so, ⬜ when

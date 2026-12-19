@@ -1895,7 +1895,7 @@ listing things the record should hold.
 10. **Tell the team**: a migration the run applied that breaks other
     branches on a shared database until this one merges.
 11. **Stop the app**: the app the run started, with the command that
-    stops it.
+    stops it (or that none is known).
 12. **Nothing, or most, could be tested**: `What to fix before the next run is in the record, under Blocked.`
 13. **Tasks** (`baseBugs=task`): `<n> tasks for bugs already on the base, offered as cards: each prompt is in the record.`
 14. **A seeded user to fix**: one line per user whose ready page answered a 401 or 403 that was that user's account, so the run left that user's <items / cases> untested: `<user>'s ready page answers <status>: re-seed <user> or fix its users.list entry, then run again (<n> <items / cases> waited on it).`
