@@ -119,15 +119,24 @@ after all, it starts nothing, and with a home config it applies the
 `app.repairs` entry whose `checks` are exactly the failing checks, if
 there is one. Exit 0: the smoke, then carry
 on; the final message's On your behalf line names the start and the
-stop command it printed, or, for `REPAIRED after <n> s: ...`, the
+stop command it printed (or that none is known, when the line says so),
+or, for `REPAIRED after <n> s: ...`, the
 repair, which counts as that entry's one run (Repairs); for `UP after
-<n> s: started by another run`, nothing, since another session started
-it and holds its stop command. Exit 2 or 4 (`PARTLY UP`, or `NOT STARTED`
+<n> s: started by another run` or `UP already`, nothing, since another
+session started it and holds its stop command, unless the line ends with
+`stop it with: kill -TERM -<pid>`: an earlier start that was stopped, or
+ran out of time, launched that app and no run has named it, so name it
+and that command as this run's own start. Exit 2 or 4 (`PARTLY UP`, or `NOT STARTED`
 when a piece the command does not start is down): the stop or the pause any other
 failure gets, quoting what `start` printed and its log's last lines; a
 `NOT UP` line that ends `nothing started` waited for another session's
 start, so this call wrote no log: quote the other run's log only when
-you know it. At most one start a run, as with a repair.
+you know it. When what it printed (`NOT STARTED`, `EXITED`, or the
+`note:` after a `PARTLY UP`) has `stop it with: kill -TERM -<pid>`, an
+app this start or an earlier one launched still runs, and `app.start`
+would launch a second copy beside it: the user's step starts with that
+command (for `NOT STARTED`, or waits for the app to come up), then the
+fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair.
 
 ### Does the branch break the app
 
@@ -421,7 +430,8 @@ sent message), a read below the UI counts as evidence:
 
 When the branch adds a migration and the stack does not apply them on
 its own, the session applies the branch's own new ones before the
-cases, with `<cfg> migrate <base sha>` (`references/config.md`): only
+cases, with `<cfg> migrate <base sha> --head <sha>` (`<sha>` is the sha under
+test: step 0 item 3's, in a re-test `<head sha>`; `references/config.md`): only
 with `app.migrate` in the config and writes allowed (`data.belowUiWrites`
 `sandbox`, and `data.sharedDatabase` true when the database is not on
 this machine; else exit 4's handling below, without running it),
@@ -435,7 +445,17 @@ schema are ⬜ with `migration <name> fails when applied`. Exit 2: the
 environment or the config (the database, a lock, a timeout, a `pending`
 list the loader cannot read), never the branch; try once more before
 the first case, then the cases that need it are ⬜ with the loader's
-line. Any other exit (64, or a signal's) is handled as exit 2.
+line. A line that quotes the apply's own words (`after it said "FAILED
+..."`) is exit 1's finding when those are about one of the branch's
+migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
+`SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
+`migrate` again only once the branch is back. At step 0, the same branch
+at a newer sha starts step 0 again from item 1 instead. Any other exit (64, or a
+signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
+it with: kill -TERM -<pid>` says part of an apply still runs: that is the
+user's step, never a command of yours and no defect of the branch. Give
+them the line at once, and run `migrate` again only when they say it
+ended; until then exit 2's cases are ⬜ with it.
 Exit 3 or 4 (no `app.migrate`, or writes not allowed): the cases that
 need it are ⬜ with `migration <name> not applied`. With the base
 uncertain (`SKILL.md` step 0 item 4), it does not run, since the base

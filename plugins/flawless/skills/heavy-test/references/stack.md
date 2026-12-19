@@ -120,8 +120,10 @@ it, Whose step). Then:
   browser) is done in place; a row whose fix is a choice (apply or skip,
   reset or keep) takes the default the row names, or else the one that
   keeps testing, and is never a HOLD. A migration the branch adds that
-  the database lacks is step 0's `<loader> migrate`, run once more now,
-  unless the run's base is uncertain: then no migration is applied in
+  the database lacks is step 0's `<loader> migrate` command, `--head`
+  (the sha the run records now) included, run once more now and read as
+  step 0 reads it, unless the
+  run's base is uncertain: then no migration is applied in
   this run, and the items that need it are ⬜ as `references/hosts.md`
   (The base sha) says. A column or a table the branch
   reads that a newer migration dropped is A database newer than the
@@ -221,6 +223,9 @@ there is one, as When it fails would.
    `REPAIRED after <n> s: ...`: nothing was started, so there is no stop
    command; it is one of the run's repairs (Who repairs), with its line
    in `alerts.log`. Then the ground check, and carry on. Exit 0 with
+   `UP after <n> s; no stop command is known: ...` (the app runs in a
+   container or a daemon): the same record, with `no stop command known`
+   in its place. Exit 0 with
    `UP after <n> s: started by another run` or `UP already`: another
    session started it, so this run records no stop command, unless the
    line ends with `stop it with: kill -TERM -<pid>`: a start that was
@@ -234,12 +239,15 @@ there is one, as When it fails would.
    the last lines of its log, and the stop command when it printed one.
    A `NOT UP` line that ends `nothing started` waited for another
    session's start: this call ran no command and wrote no log, so quote
-   the other run's log only when you know it. A `NOT STARTED` line that
-   ends with `stop it with: kill -TERM -<pid>` names an app an earlier
+   the other run's log only when you know it. A `NOT STARTED` line with
+   `stop it with: kill -TERM -<pid>` names an app an earlier
    start launched that still runs without passing its health checks: the
    user's step is to stop it with that command (or wait for it to come
    up), then say continue, never `app.start`, which would launch a
-   second copy.
+   second copy. An `EXITED` line with a stop command left a part of the
+   app running, and so does a `PARTLY UP` followed by a `note:` with one:
+   the user's step starts with that stop command, then the fix of what
+   the log shows, and only then `app.start`.
 
 At most two starts a run. The app a run started keeps running after the
 run, and the final message names its stop command.

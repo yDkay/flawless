@@ -175,8 +175,10 @@ here at the start. An unanswered question never holds a step (below).
   probe may read a column the branch adds. With `app.migrate` in the
   config (a repo config's only after that yes; run it when the yes
   comes, before the step 2 lead) and the run `sandbox` (item 3), run
-  `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha>` (Bash
-  timeout 600000). It applies only the migration files the branch adds
+  `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha> --head <HEAD sha>`
+  (Bash timeout 600000; `<HEAD sha>` is the sha the run records now: item
+  1's, or the newer one the run has taken since). It
+  applies only the migration files the branch adds
   since the merge base, in the working tree, committed or not
   (`references/config.md`, `app.migrate`), never the base branch's own
   unapplied ones, and never undoes. Exit 0: the start message names what it applied, or nothing.
@@ -189,8 +191,20 @@ here at the start. An unanswered question never holds a step (below).
   database, a lock another apply holds, a timeout, a `pending` list
   the loader cannot read), never the branch: run `migrate` once more
   right before the step 2 lead, and when it still fails the items
-  that need the schema are ⬜ with its line. Any other exit (64, or a
-  signal's) is not the branch's either: the same as exit 2.
+  that need the schema are ⬜ with its line. A line that quotes the
+  apply's own words (`after it said "FAILED ..."`) is exit 1's finding
+  when those are about one of the branch's migration files. When the line starts
+  `UNKNOWN the checkout`, it is no outage. The same branch at a newer sha,
+  before the step 2 lead: no hold, run `migrate` again with that sha
+  (step 2 checks the checklist against it); later, the step's own rule
+  for moved commits first. Another branch: ask for the run's branch back
+  in the one question message, with `HOLD (branch changed)` only once no
+  lead runs, then run `migrate` again. Any other exit (64, or a signal's) is not
+  the branch's either: the same as exit 2. With exit 1 or 2, a line that
+  ends `stop it with: kill -TERM -<pid>` says part of an apply still
+  runs: that is the user's step, never a command of yours and no defect
+  of the branch. Give them the line at once, and run `migrate` again only
+  when they say it ended; until then exit 2's items are ⬜ with it.
   Exit 3 (no `app.migrate`) or 4 (writes not allowed): nothing is
   applied; a migration the branch adds that the stack has not applied
   leaves the items that need it ⬜, said once in the start message.

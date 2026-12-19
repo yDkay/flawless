@@ -2,7 +2,8 @@
 // One scope for "the migrations a branch adds" (references/config.md, app.migrate): setup's recipe for
 // app.migrate.pending, setup's own proof of it, the heavy audit's attribution of a failing migration and
 // lite-test's cases all name the same two git commands, the working tree's added files (committed, staged,
-// unstaged) and its untracked ones, never the committed-only `<base> HEAD` form.
+// unstaged) and its untracked ones, never the committed-only `<base> HEAD` form. And every `migrate <base sha>`
+// command a run's text gives passes --head, the commit the run recorded, so a run never migrates another branch.
 //
 //   node tools/tests/migrate-scope.mjs --self-test
 //
@@ -95,6 +96,14 @@ for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless
   check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*the flag of its exit/.test(part), 'the base check reads a branch nothing fetched');
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
+
+// Setup's proof is a dry run on whatever is checked out; every other text is a run's.
+const texts = readdirSync(path.join(root, 'plugins/flawless/skills'), { recursive: true }).filter((f) => f.endsWith('.md') && !/(?:^|\/)config\.md$/.test(f));
+const calls = texts.flatMap((f) => [...flat(read(path.join('plugins/flawless/skills', f))).matchAll(/`([^`]*\bmigrate <base sha>[^`]*)`/g)].map((m) => ({ f, c: m[1] }))).filter((x) => !x.c.includes('--dry-run'));
+const bareCalls = calls.filter((x) => !/migrate <base sha> --head </.test(x.c));
+check("every migrate command of a run passes the run's commit", ['heavy-test/references/step-0.md', 'heavy-test/references/retest.md', 'lite-test/SKILL.md', 'lite-test/references/stack.md'].every((f) => calls.some((x) => x.f === f)) && !bareCalls.length, bareCalls.length ? bareCalls.map((x) => `${x.f}: ${x.c}`).join('; ') : `a text that gave the command gives none now: ${[...new Set(calls.map((x) => x.f))].join(', ')}`);
+// Lite's re-test has no command of its own: it reads stack.md's, after a fast-forward may have moved HEAD.
+check("lite's re-test migrates the head under test", /`<sha>` is the sha under test: step 0 item 3's, in a re-test `<head sha>`/.test(flat(read('plugins/flawless/skills/lite-test/references/stack.md'))), 'stack.md (Migrations) no longer says which sha a re-test passes');
 
 // The definition at work, with a pattern as config.md describes it.
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'migrate-scope-'));

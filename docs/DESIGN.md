@@ -46,7 +46,9 @@ changing one.
   user's (`app.start`). The skill checks it and asks. The one change a
   run makes is the branch's own new migrations, through `app.migrate`,
   where database writes are allowed: only the files the branch adds,
-  never the base branch's held-back ones, and never undone. A process the run
+  never the base branch's held-back ones, and never undone. What is
+  applied depends on what is checked out, so a run passes the commit it
+  recorded, and the loader applies nothing on another one. A process the run
   started is one the user cannot see or stop, and in an unattended
   session Claude Code also stops a background command at its time limit,
   so it could die mid-run, and a reset can wipe the user's local data.
@@ -56,7 +58,10 @@ changing one.
   user's yes at setup: when nothing of the app answers, the session that
   owns a run starts it with the loader's `start`, in a process group of
   its own outside Claude Code's background commands, at most twice a
-  run, and the final message names the command that stops it. A partly
+  run, and the final message names the command that stops it. That group
+  is all the loader can see of the app: a start command that ends is not
+  an app that ended while its group runs, and an app that leaves the
+  group (a container, a daemon) has no stop command to name. A partly
   up stack stays the user's, since a piece still up holds its port
   (`app.restart.starts` names the pieces the command starts, for a
   project whose database stays up in a container). `/flawless:test`
