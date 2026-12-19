@@ -149,7 +149,8 @@ IndexedDB when the config sets `browser.saveIndexedDB`) to
 (the sign-in line of `phase-2-run.md`'s browser section), and scripts
 that drive Playwright directly use `<skill dir>/scripts/browser.mjs`
 (`launch({ user, stateDir })`, its header), which signs in the same way.
-Exit 0 is the sign-in evidence, nothing else is. Say only that the
+Exit 0 means signed in and saved; the ready page shows whether it
+holds, nothing else does. Say only that the
 config's `login` signs in as a seeded user, never how (in chat or in
 any file a person reads); sign in only through the loader, never by
 typing a password or clicking the app's sign-in or sign-out; a second
@@ -165,7 +166,8 @@ user is a second browser (below).
 **One browser per user.** After the state loads, go to the user's ready
 page (`<baseURL><ready path>`), never to a sign-in page: some apps show
 their sign-in form even to a signed-in user, which looks like a failed
-sign-in. The rest (a second user is a second browser, the state file
+sign-in, and some show it at the ready path itself to a session they do
+not know (`config.md`, `login`). The rest (a second user is a second browser, the state file
 reused, the sign-in again once on a signed-out page) is the browser
 section of `phase-2-run.md`.
 

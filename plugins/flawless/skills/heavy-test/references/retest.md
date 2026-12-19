@@ -1374,7 +1374,8 @@ call, its state file `<retest folder>/state/retest-<name>.json`:
 B=qa-<TICKET>-retest-<name> && <loader> login <user> --state "<retest folder>/state/retest-<name>.json" && <pw> -s=$B open --browser=chromium <baseURL> && <pw> -s=$B state-load "<retest folder>/state/retest-<name>.json" && <pw> -s=$B goto <baseURL><ready path>
 ```
 
-The login's exit 0 is the sign-in evidence. Its other exits, a "browser
+The login's exit 0 means signed in and saved; the ready page shows
+whether it holds. Its other exits, a "browser
 is not open" reply, a `pw: TIMEOUT` (exit 142), and the other driver
 rows are handled by this session as the browser section and
 local-qa.md's Known failures say. `CHROMIUM MISSING` becomes

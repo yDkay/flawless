@@ -11,6 +11,9 @@
 // ready scripts against the same app. HOME is a scratch folder too; Playwright's browser cache stays the
 // real one (PLAYWRIGHT_BROWSERS_PATH, else the platform's default under the real home). tools/test.mjs
 // runs it in the browser group.
+//
+// And a sign-in that did not hold: smoke fails a ready page that gives the user the sign-in page a signed-out visitor
+// gets, and nothing else. login opens no page of its own, so it uses up no session.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -41,6 +44,32 @@ function app() {
     if (u.pathname === '/signin') return send(200, page('Sign in', true));
     if (u.pathname === '/to-signin-401') return send(302, '', { location: '/signin-401' });
     if (u.pathname === '/signin-401') return send(401, page('Sign in', true));
+    // The pages of an app that signs in (a cookie named sid).
+    const cookie = (n) => new RegExp(`(?:^|; )${n}=([^;]*)`).exec(req.headers.cookie || '')?.[1];
+    const signed = cookie('sid') === 'ok';
+    const dash = (extra = '') => send(200, page('Dashboard', true) + `<input name="q"><a href="/out">Sign out</a>${extra}`);
+    const form = (fields, extra = '') => `<main><h1>Welcome</h1>${fields}<button>Sign in</button></main>${extra}`;
+    const password = '<input name="email"><input type="password" name="password">';
+    const to = (where) => send(302, '', { location: where });
+    if (u.pathname === '/dash') return signed ? dash() : to(cookie('sid') ? '/login?expired=1' : '/login');
+    if (u.pathname === '/login') return send(200, form(password, u.searchParams.get('expired') ? '<p>Your session expired</p><button>Dismiss</button>' : ''));
+    if (u.pathname === '/by-link') return signed ? dash() : to('/login-link');
+    if (u.pathname === '/login-link') return send(200, form('<input name="email">'));
+    if (u.pathname === '/by-text') return signed ? dash() : to('/login-text');
+    if (u.pathname === '/login-text') return send(200, page('Please sign in', true));
+    // A public page whose address reads like a sign-in page: only its sign-out link tells the user from a visitor.
+    if (u.pathname === '/today') return to('/session/today');
+    if (u.pathname === '/session/today') return send(200, `<main><h1>Today</h1><a href="/">Home</a>${signed ? '<a href="/out">Sign out</a>' : ''}</main>`);
+    if (u.pathname === '/in-place') return signed ? dash() : send(200, form(password));
+    if (u.pathname === '/home') return to('/dash');
+    if (u.pathname === '/start') return to('/auth/home');
+    if (u.pathname === '/auth/home') return signed ? dash() : send(200, form('<input name="email">'));
+    if (u.pathname === '/account') return signed ? dash('<input type="password" name="current">') : send(200, form(password));
+    if (u.pathname === '/public') return send(200, form(password));
+    // The sign-in form for everyone, and a signed-in user's links beside it.
+    if (u.pathname === '/shop') return send(200, form(password, signed ? '<a href="/out">Sign out</a><a href="/me">My account</a>' : ''));
+    // A settings page whose script never yields again, so no look at it ends.
+    if (u.pathname === '/busy') return signed ? dash('<script>setTimeout(() => { for (;;); }, 1200)</script>') : to('/login');
     // A 200 page with no ready signal that moves on by itself to an error page that has one.
     if (u.pathname === '/client-to-401') return send(200, '<!doctype html><html><head><script>location.replace("/ready/401")</script></head><body>Loading</body></html>');
     // The same, on the ready path itself: the second answer is the one the browser shows (/late-bare: with no
@@ -49,6 +78,8 @@ function app() {
     if (u.pathname === '/reload-502') return /seen=1/.test(req.headers.cookie || '') ? send(502, page('Bad gateway', true)) : send(200, '<!doctype html><script>location.reload()</script>Loading', { 'set-cookie': 'seen=1' });
     return send(404, page('Not found', false));
   });
+  server.readies = 0;
+  server.on('request', (req) => { if (req.url === '/dash') server.readies += 1; });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
@@ -75,8 +106,8 @@ git('init', '-q');
 git('commit', '-q', '--allow-empty', '-m', 'selftest');
 
 // The loader runs as a child that is awaited, so this process's app keeps answering.
-const run = (cmd, args, cwd = checkout) => new Promise((resolve) => {
-  const c = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+const run = (cmd, args, cwd = checkout, vars = env) => new Promise((resolve) => {
+  const c = spawn(cmd, args, { cwd, env: vars, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   c.stdout.on('data', (d) => { out += d; });
   c.stderr.on('data', (d) => { out += d; });
@@ -141,6 +172,52 @@ try {
     report(`smoke: ${name}`, r.code === code && re.test(r.out), `exit ${r.code} (wanted ${code}): ${r.out}`);
   }
 
+  // A project that signs in, in a QA home of its own. One user per route; the users named lost-... get a session the
+  // app does not know.
+  const home2 = path.join(tmp, 'qa2');
+  mkdirSync(path.join(home2, 'signs-in'), { recursive: true });
+  symlinkSync(realpathSync(runtime), path.join(home2, '.runtime'));
+  const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public' };
+  writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
+  project: 'signs-in',
+  match: { path: ${JSON.stringify(checkout)} },
+  app: { baseURL: ${JSON.stringify(baseURL)}, start: 'none', ready: { path: '/dash', waitFor: 'main', goneText: null, timeoutMs: 15000 } },
+  users: { default: 'holds', list: ${JSON.stringify(Object.entries(routes).map(([id, p]) => ({ id, role: 'member', ready: { path: p } })))} },
+  async login({ context, user, baseURL }) {
+    await context.addCookies([{ name: 'sid', value: user.startsWith('lost') ? 'stale' : 'ok', url: baseURL }]);
+    return user;
+  },
+  browser: { cli: 'echo playwright-cli' },
+  tracker: { kind: 'none' }, codeHost: { kind: 'none' },
+};
+`);
+  const lost = (p, at) => new RegExp(`^smoke failed: \\S+: the sign-in did not hold: ${p} gives this user the same sign-in page as a signed-out visitor \\(${at}\\)`, 'm');
+  const held = /^ok: /m;
+  const signsIn = [
+    ['a sign-in that holds passes', 'holds', 0, held],
+    ['a ready page that sends its signed-in user on passes with its note', 'home', 0, /note: the page ended on \/dash, not \/home/],
+    ['a signed-in page at an address that reads like a sign-in passes, where a visitor gets the form in place', 'start', 0, held],
+    ['a signed-in page with a password field of its own passes', 'account', 0, held],
+    ['a public page at such an address passes when only the user has a sign-out link', 'today', 0, held],
+    ['a ready page with the sign-in form for everyone passes when only the user has a sign-out link', 'shop', 0, held],
+    ['a ready page whose script never yields does not hold smoke up', 'busy', 0, held],
+    ['a lost session sent to the sign-in page gives 2, its "expired" notice aside', 'lost-dash', 2, lost('/dash', '/login')],
+    ['a lost session sent to a sign-in page with no password field gives 2', 'lost-link', 2, lost('/by-link', '/login-link')],
+    ['a lost session sent to a sign-in page with no field at all gives 2', 'lost-text', 2, lost('/by-text', '/login-text')],
+    ['a lost session that gets the form in place gives 2', 'lost-place', 2, lost('/in-place', '/in-place')],
+    ['a ready page that shows everyone the same sign-in form gives 2', 'public', 2, lost('/public', '/public')],
+  ];
+  const vars = { ...env, QA_HOME: home2 };
+  const before = server.readies;
+  const li = await run(process.execPath, [LOADER, 'login', 'lost-dash', '--state', path.join(tmp, 'state.json')], checkout, vars);
+  report('login: the state is saved without a look at the ready page', li.code === 0 && server.readies === before, `exit ${li.code}, ${server.readies - before} opened: ${li.out}`);
+  // Four at a time.
+  for (let i = 0; i < signsIn.length; i += 4) {
+    const some = signsIn.slice(i, i + 4);
+    const rs = await Promise.all(some.map(([, user]) => run(process.execPath, [LOADER, 'smoke', user], checkout, vars)));
+    some.forEach(([name, , code, re], k) => report(`smoke: ${name}`, rs[k].code === code && re.test(rs[k].out), `exit ${rs[k].code} (wanted ${code}): ${rs[k].out}`));
+  }
+
   // Lite: run-folder.mjs writes ready.js (app.ready) and ready-u<i>.js (each entry's own ready); each is
   // run as the Playwright CLI's run-code runs it, an `async page => {...}` given a fresh page.
   // A run folder in the documented place, <home>/tickets/<TICKET>/runs/<folder>: run-folder.mjs takes the
@@ -190,6 +267,7 @@ try {
     }
   }
 } finally {
+  server.closeAllConnections();
   server.close();
 }
 

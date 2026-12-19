@@ -42,7 +42,8 @@ browser.
   ready signal (`app.ready`), and runs the signed-in probe (`app.probe`)
   when the config has one. Exit 0 ok; 1 no browser could start
   (Playwright or its browser missing); 2 the app does not answer, the
-  sign-in fails, or the ready page answers 401, 403 or 5xx; 3 the page
+  sign-in fails or does not hold (the ready page shows a signed-out
+  visitor's sign-in page), or the ready page answers 401, 403 or 5xx; 3 the page
   never gets ready, or the ready page answers another 4xx (a wrong ready
   path, or a route the branch renamed); 4 the probe fails. The ready
   page's own answer counts whatever the page shows, unless
@@ -283,7 +284,8 @@ works: the loader runs it.
   for the ready signal.
 - The login evidence is the ready page itself: its URL is the ready path,
   not a redirect to a sign-in page, and the ready selector is there.
-  Nothing else is.
+  Nothing else is. It misses a form the app shows at the ready path
+  itself, when the selector is there too (`config.md`, `login`).
 - A sign-in that fails for one user makes that user's cases ⬜ with the
   reason. A sign-in that fails for every user while `health` passes is
   `ERROR <what, quoted>`, never `STACK DOWN`.

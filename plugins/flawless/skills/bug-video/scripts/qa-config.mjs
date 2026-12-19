@@ -997,6 +997,86 @@ async function signIn(cfg, root, user) {
   }
 }
 
+// ---------- a sign-in that did not hold ----------
+// A lost session answers like any page: a 200, often with the ready selector on it. Nor is a move off the ready
+// path proof: an app may send a signed-in user on (/ to /dashboard). What proves it lost is that the user gets the
+// very sign-in page a signed-out visitor gets: the ready path gives the user a page that asks for a sign-in (it
+// moved to an address that reads so, or shows a password field), and a visitor with no session, in a browser
+// context of its own, ends at the same address with the same fields, buttons and links (the same text, on a page
+// with none). smoke asks it of the ready page it has open, and the clip runner of a fresh sign-in.
+const SIGN_IN = /(^|[/_#!-])(log[-_]?(in|on)|sign[-_]?(in|on)|auth|sso|session)([/_?#.-]|$)/i;
+const PASSWORD_FIELD = 'input[type="password"]:visible';
+// An address without its query; a hash router's route (#/login) is part of it.
+const routeOf = (u) => { const x = new URL(u); return { origin: x.origin, route: `${x.pathname.replace(/\/+$/, '') || '/'}${/^#!?\//.test(x.hash) ? x.hash.split('?')[0] : ''}` }; };
+const signInAddress = (u, baseURL) => SIGN_IN.test(pathUnder(u, baseURL) + (/#.*/.exec(routeOf(u).route)?.[0] || ''));
+const sameRoute = (a, b) => { const x = routeOf(a); const y = routeOf(b); return x.origin === y.origin && x.route === y.route; };
+async function asksToSignIn(page, baseURL, asked) {
+  // An app that checks the session in the browser moves on a moment after it loads.
+  await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+  if (!sameRoute(page.url(), asked) && signInAddress(page.url(), baseURL)) return true;
+  return (await page.locator(PASSWORD_FIELD).count()) > 0;
+}
+const CONTROLS = ['input', 'select', 'textarea', 'button', 'a[href]', '[role="button"]', '[role="link"]'].map((c) => `${c}:visible`).join(', ');
+// What a person can fill, click or follow on a page; with nothing of the kind, its text.
+const controlsOf = async (page) => {
+  const list = await page.locator(CONTROLS).evaluateAll((all) => all.map((e) => {
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) && !/^(submit|button|image|reset)$/.test(e.type);
+    return [e.tagName, e.type || '', e.getAttribute('name') || '', field ? '' : (e.getAttribute('aria-label') || e.value || e.textContent || '').replace(/\s+/g, ' ').trim()].join(' ');
+  }));
+  const text = list.length ? '' : (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim();
+  return text ? [`text ${text}`] : list;
+};
+// The visitor's controls and the user's. Where both show a password field, either may have a few more (a cookie banner, a
+// "session expired" notice), but a link only the user has is a signed-in page's. With no password field, a page that
+// differs at all may be the signed-in one.
+const sameControls = (visitor, user) => {
+  const [few, many] = visitor.length <= user.length ? [visitor, user] : [user, visitor];
+  if (!few.length || !few.every((c) => many.includes(c))) return false;
+  return few.length === many.length || (few.some((c) => c.startsWith('INPUT password ')) && !user.some((c) => c.startsWith('A ') && !visitor.includes(c)));
+};
+// What the ready path gives a user (open() returns the page) beside what it gives a visitor, both opened at once:
+// 'lost' (the same sign-in page), 'same' (the same page, which asks nobody to sign in: it says nothing of the session)
+// or 'holds' (another page). Throws when it cannot look. app: { baseURL, ready, contextOptions, helpers }.
+async function besideVisitor(browser, open, { baseURL, ready, contextOptions, helpers }) {
+  const asked = baseURL + ready.path;
+  const context = await browser.newContext({ ...contextOptions, baseURL, storageState: undefined });
+  const visit = async () => {
+    for (const h of helpers) await context.addInitScript({ path: h });
+    await keepLocal(context, baseURL);
+    const p = await context.newPage();
+    await p.goto(asked, { waitUntil: 'domcontentloaded', timeout: Math.min(ready.timeoutMs, 20000) });
+    await asksToSignIn(p, baseURL, asked);
+    return p;
+  };
+  try {
+    const [page, visitor] = await Promise.all([open(), visit()]);
+    const asks = await asksToSignIn(page, baseURL, asked);
+    const signal = async (p) => !ready.waitFor || (await p.locator(ready.waitFor).count()) > 0;
+    const matches = async () => (await asksToSignIn(visitor, baseURL, asked)) === asks && sameRoute(visitor.url(), page.url()) && (await signal(visitor)) === (await signal(page))
+      && sameControls(await controlsOf(visitor), await controlsOf(page)) && !(ready.goneText && (await page.locator('body').innerText()).includes(ready.goneText));
+    if (!asks) return (await matches()) ? 'same' : 'holds';
+    // Either page may still be drawing itself: they must match within 3 s, and still match a second later. A visitor
+    // whose page went quiet at another address has its answer. A loading text that is still there says nothing.
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (const t0 = Date.now(); !(await matches()); await wait(250)) {
+      const quiet = await visitor.waitForLoadState('networkidle', { timeout: 100 }).then(() => true, () => false);
+      if (Date.now() - t0 > 3000 || (quiet && !sameRoute(visitor.url(), page.url()))) return 'holds';
+    }
+    await wait(1000);
+    return (await matches()) ? 'lost' : 'holds';
+  } finally { await context.close().catch(() => {}); }
+}
+// smoke's question, asked only of a page that asks for a sign-in: null, or what to print. A look that breaks or takes
+// too long (a page whose script never yields) says nothing.
+async function lostSession(browser, page, cfg, ready) {
+  if (typeof cfg.login !== 'function') return null;
+  const app = { baseURL: cfg.app.baseURL, ready, contextOptions: cfg.browser.contextOptions, helpers: cfg.browser.helpers };
+  const within = (look, ms) => withTimeout(look, ms, 'the look at the ready page').catch(() => null);
+  if (!(await within(asksToSignIn(page, app.baseURL, app.baseURL + ready.path), 5000))) return null;
+  if ((await within(besideVisitor(browser, async () => page, app), 40000)) !== 'lost') return null;
+  return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${pathUnder(page.url(), app.baseURL)}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
+}
+
 // ---------- commands ----------
 
 async function cmdWhere(loc, cfg) {
@@ -1346,6 +1426,8 @@ async function cmdSmoke(cfg, root, userArg) {
       return 3;
     }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    const lost = await lostSession(browser, rawPage, cfg, ready);
+    if (lost) { console.error(`smoke failed: ${who}: ${lost}`); return 2; }
     // lite-test's sign-in takes only the ready path itself as the login evidence, so a page the app
     // sent on to another path is named here, where setup sees it, not first in a run.
     const landed = pathUnder(rawPage.url(), cfg.app.baseURL);
@@ -3846,7 +3928,7 @@ async function main(argv) {
   return 64;
 }
 
-export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX };
+export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX, PASSWORD_FIELD, signInAddress, besideVisitor, withTimeout };
 
 const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
 if (isMain) {
