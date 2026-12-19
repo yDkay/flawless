@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The ready page's own answer, in a real browser: the loader's smoke and lite-test's generated ready
-// scripts fail a ready page that answers 400 or more, even when it shows the ready signal, unless
-// ready.allowStatus names that status.
+// scripts fail a ready page that answers 400 or more, at once or after the page moved on by itself, even
+// when it shows the ready signal, unless ready.allowStatus names that status.
 //
 //   node tools/tests/smoke-status.mjs --self-test
 //
@@ -43,6 +43,10 @@ function app() {
     if (u.pathname === '/signin-401') return send(401, page('Sign in', true));
     // A 200 page with no ready signal that moves on by itself to an error page that has one.
     if (u.pathname === '/client-to-401') return send(200, '<!doctype html><html><head><script>location.replace("/ready/401")</script></head><body>Loading</body></html>');
+    // The same, on the ready path itself: the second answer is the one the browser shows (/late-bare: with no
+    // ready signal on it).
+    if ((m = /^\/late(-bare)?\/(\d{3})$/.exec(u.pathname))) return u.searchParams.has('r') ? send(+m[2], page(`Late ${m[2]}`, !m[1])) : send(200, '<!doctype html><script>location.replace("?r=1")</script>Loading');
+    if (u.pathname === '/reload-502') return /seen=1/.test(req.headers.cookie || '') ? send(502, page('Bad gateway', true)) : send(200, '<!doctype html><script>location.reload()</script>Loading', { 'set-cookie': 'seen=1' });
     return send(404, page('Not found', false));
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -96,6 +100,12 @@ try {
     ['to-signin', { path: '/to-signin' }],
     ['allow404', { path: '/ready/404', allowStatus: [404] }],
     ['client-to-401', { path: '/client-to-401' }],
+    ['late503', { path: '/late/503' }],
+    ['late-bare503', { path: '/late-bare/503', timeoutMs: 3000 }],
+    ['reload502', { path: '/reload-502' }],
+    ['late-gone500', { path: '/late/500', waitFor: null, goneText: 'Loading' }],
+    ['late200', { path: '/late/200' }],
+    ['late-allow404', { path: '/late/404', allowStatus: [404] }],
   ];
   writeFileSync(path.join(qaHome, 'status', 'qa.config.mjs'), `export default {
   project: 'status',
@@ -119,6 +129,12 @@ try {
     ['a redirect to a 200 sign-in page passes with its note', 'to-signin', 0, /ok: .*note: the page ended on \/signin, not \/to-signin/],
     ['a 404 ready page whose ready.allowStatus names 404 passes', 'allow404', 0, /^ok: .*\/ready\/404 ready in /m],
     ['a 200 page that moves on by itself to a 401 page gives 2', 'client-to-401', 2, /\/client-to-401 answered 401 \(after a redirect to \/ready\/401\)/],
+    ['a 200 page that moves on to the same path, which answers 503, gives 2', 'late503', 2, /\/late\/503 answered 503/],
+    ['   and so does one with no ready signal, by its status and not a timeout', 'late-bare503', 2, /\/late-bare\/503 answered 503/],
+    ['a page that reloads to a 502 gives 2', 'reload502', 2, /\/reload-502 answered 502/],
+    ['a page that moves on to a 500 with only goneText set gives 2', 'late-gone500', 2, /\/late\/500 answered 500/],
+    ['a page that moves on to the same path and answers 200 passes', 'late200', 0, /^ok: .*\/late\/200 ready in /m],
+    ['a late 404 that ready.allowStatus names passes', 'late-allow404', 0, /^ok: .*\/late\/404 ready in /m],
   ];
   for (const [name, user, code, re] of smoke) {
     const r = await run(process.execPath, [LOADER, 'smoke', user]);
@@ -141,6 +157,7 @@ try {
     process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
     const browser = await chromium.launch({ headless: true, chromiumSandbox: process.platform !== 'linux' });
     try {
+      const own = (id) => `ready-u${users.findIndex(([u]) => u === id)}.js`;
       const lite = [
         ['a 200 ready page is on the ready path', 'ready.js', /"onReadyPath":true/],
         ['a 401 ready page throws, so signin.sh exits 2', 'ready-u1.js', /^throws: the ready page answered 401 at .*\/ready\/401$/],
@@ -148,6 +165,13 @@ try {
         ['a bare 500 page with waitFor null throws', 'ready-u4.js', /^throws: the ready page answered 500 at .*\/bare\/500$/],
         ['a redirect to a 401 page throws and names where it ended', 'ready-u5.js', /^throws: the ready page answered 401 at .*\/signin-401$/],
         ['a 404 ready page whose ready.allowStatus names 404 is on the ready path', 'ready-u7.js', /"onReadyPath":true/],
+        ['a 200 page that moves on by itself to a 401 page throws', own('client-to-401'), /^throws: the ready page answered 401 at .*\/ready\/401$/],
+        ['a 200 page that moves on to the same path, which answers 503, throws', own('late503'), /^throws: the ready page answered 503 at .*\/late\/503\?r=1$/],
+        ['   and so does one with no ready signal, by its status and not a timeout', own('late-bare503'), /^throws: the ready page answered 503 at /],
+        ['a page that reloads to a 502 throws', own('reload502'), /^throws: the ready page answered 502 at /],
+        ['a page that moves on to a 500 with only goneText set throws', own('late-gone500'), /^throws: the ready page answered 500 at /],
+        ['a page that moves on to the same path and answers 200 is on the ready path', own('late200'), /"onReadyPath":true/],
+        ['a late 404 that ready.allowStatus names is on the ready path', own('late-allow404'), /"onReadyPath":true/],
       ];
       for (const [name, file, re] of lite) {
         const p = await browser.newPage();
