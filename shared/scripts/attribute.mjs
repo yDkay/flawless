@@ -25,17 +25,21 @@
 //   RESULT: introduced | unchanged since base | needs judgment (<why>, ...) | error
 //
 // "introduced": a cause line is an added or rewritten line of the diff. Whitespace-only changes do
-// not count, except in files where indentation is syntax (Python, YAML, and the like). "unchanged
+// not count, except a change of the leading whitespace in a file where indentation is syntax (Python, YAML, and
+// the like), on a line that is not blank and not inside a string. "unchanged
 // since base": every cause line was already on the base, so the finding is pre-existing or exposed
 // (an old fault reached through a new path), and only that choice needs judgment; an "unchanged"
 // line notes a whitespace-only change on it, which is only ever re-indentation, or spacing between
-// the tokens of a code file that changes no token. Any other whitespace-only change is "whitespace
+// the tokens of a code file (Python too) that changes no token. Any other whitespace-only change is "whitespace
 // changed" and needs judgment: spacing inside quoted text, a template or a pattern (after whatever
 // starts it, or between two slashes of the line), spacing that joins or splits words or operators,
-// indentation or trailing spaces inside a multi-line string, any whitespace change in a file that holds
+// indentation or trailing spaces inside a multi-line string (or below a lone backtick or triple quote that may
+// open one), any whitespace change on a line inside a string a backslash may continue, or within the line that
+// opens it (the lines above end in a backslash, and one holds a quote), any whitespace change in a file that holds
 // a multi-line string this helper does not read and that runs past its line (a heredoc, a C++ raw string,
 // a C# verbatim string, a Lua long string, a Ruby %q or Perl q quote, a quoted string in PHP, Ruby, shell,
-// Perl or Rust), trailing spaces after a line continuation or in a
+// Perl, Rust, SQL or Elixir) or a <pre> or <textarea>, indentation in Markdown, plain text and any file type whose
+// strings are not known here, trailing spaces after a line continuation or in a
 // file not listed below as code (TOKEN_CODE and TRAIL_FORMAT), or spacing inside a line of a file where
 // it can carry meaning (markup, JSX, a .js file that holds a tag outside its comments and quoted text, styles, SQL, Markdown, and any file
 // type not listed below).
@@ -56,9 +60,14 @@
 // another cause is introduced, which settles it. A cause pasted from prose with a parenthesis, a bracket, a quote, or a
 // trailing comma or full stop around it is read without them.
 //
+// With --worktree, a cause in a file git does not track reads as it would once staged: the diff then runs on a
+// copy of the index, in a temp folder, that also lists the untracked files, so a renamed file's old lines stay
+// the base's and a moved function reads as moved code. With over 1000 untracked files, or 8 MiB of them, that
+// could be a base file's new name, its RESULT is "needs judgment (no line diff)".
+//
 // Exit 0 with a RESULT other than error; 3 when the RESULT is error because a cause was not found
-// at head; 2 on a usage or git error. Read-only: it runs git diff, cat-file, rev-parse, ls-files and
-// hash-object (without -w, on a working tree file), never a checkout. The diff is pinned, so a user's git
+// at head; 2 on a usage or git error. Read-only: it runs git diff (with no refresh of the index),
+// cat-file, rev-parse, ls-files and hash-object (without -w), and update-index on that copy alone, never a checkout. The diff is pinned, so a user's git
 // config or environment cannot change what it reads: file names from the same call's NUL-delimited raw
 // part (--raw -z), never from a section's header (each section is paired with the file whose header it
 // is; a file with no section, as git before 2.51.1 lists a whitespace-only one under -w, is read as left
@@ -71,7 +80,7 @@
 // note on stderr counts the ones left out. When one an attribute or a driver made binary is left out, an
 // introduced result becomes "needs judgment (moved-code test incomplete: <n> files left out)".
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, statSync, chmodSync, symlinkSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, renameSync, copyFileSync, utimesSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, statSync, lstatSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,10 +99,10 @@ function gitEnv() {
   return env;
 }
 
-function git(repo, args, { allowFail = false, input } = {}) {
+function git(repo, args, { allowFail = false, input, env = {} } = {}) {
   try {
-    return execFileSync('git', ['-c', 'core.quotePath=false', '-c', 'diff.interHunkContext=0', '-C', repo, ...args],
-      { env: gitEnv(), encoding: 'utf8', maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], input });
+    return execFileSync('git', ['-c', 'core.quotePath=false', '-c', 'diff.interHunkContext=0', '-c', 'diff.autoRefreshIndex=false', '-C', repo, ...args],
+      { env: { ...gitEnv(), ...env }, encoding: 'utf8', maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], input });
   } catch (e) {
     if (allowFail) return null;
     console.error(`attribute: git ${args.join(' ')} failed: ${(e.stderr || e.message).toString().trim().split('\n')[0]}`);
@@ -293,8 +302,11 @@ const INDENT_SYNTAX =/\.(py|pyi|yaml|yml|coffee|pug|jade|haml|slim|sass|styl|nim
 // selectors, SQL, Markdown) are not on the list, so a change inside one of their lines needs judgment.
 // A .js file that holds a tag is read as JSX (JS_FILE below).
 const TOKEN_CODE = /\.(m?js|cjs|ts|mts|cts|java|kts?|scala|go|rs|c|h|cc|cpp|cxx|hpp|hh|cs|php|dart|json|jsonc|groovy|gradle)$/i;
-// Where indentation can carry meaning without being syntax.
-const INDENT_MEANING = /\.(md|mdx|markdown|rst)$/i;
+// Where indentation can carry meaning without being syntax: Markdown, a plain text mail (.txt, .text.erb), and
+// any file type this helper knows no strings of (INDENT_FORMAT has the others).
+const INDENT_MEANING = /\.(md|mdx|markdown|rst|te?xt)(\.(erb|ejs|hbs|handlebars|mustache|liquid|njk|j2|jinja2?|twig|tmpl|tpl))?$/i;
+const INDENT_FORMAT = /\.(swift|mm?|proto|xml|svg|graphqls?|gql)$/i;
+const indentMeans = (f) => INDENT_MEANING.test(f) || !(TOKEN_CODE.test(f) || TRAIL_FORMAT.test(f) || INDENT_FORMAT.test(f) || UNREAD_STRING.some(([ext]) => ext.test(f)));
 // Where trailing spaces outside a multi-line string carry no meaning: code whose strings stringOpen guards.
 // In any other file (Markdown, YAML block scalars, heredocs, Makefile values, SQL, CSV, markup) they may.
 const TRAIL_FORMAT = /\.(jsx|tsx|py|pyi|css|scss|less)$/i;
@@ -397,6 +409,11 @@ const UNREAD_STRING = [
   [/\.lua$/i, (t) => opensPast(t, /\[(=*)\[/g, (m) => `]${m[1]}]`)],
   [/\.cs$/i, (t) => stringSpansLines(t, { line: ['//'], block: true, quotes: '"', char: true, verbatim: true, tripleSkip: true })],
   [/\.rs$/i, (t) => stringSpansLines(t, { line: ['//'], block: true, quotes: '"', char: true, rustRaw: true })],
+  [/\.sql$/i, (t) => stringSpansLines(t, { line: ['--'], block: true, quotes: "'" })],
+  [/\.exs?$/i, (t) => stringSpansLines(t, { line: ['#'], quotes: '"', tripleSkip: true })],
+  [/\.(tf|hcl)$/i, (t) => SHELL_HEREDOC.test(t)],
+  // Markup keeps the text of <pre> and <textarea> as it is written; elsewhere re-indenting a tag is formatting.
+  [/\.(html?|xhtml|vue|svelte|astro|erb|ejs|hbs|handlebars|mustache|twig|liquid|njk|jinja2?|cshtml|razor|jsp)$/i, (t) => /<(?:pre|textarea)\b/i.test(t)],
 ];
 const unreadString = (f, text) => text != null && UNREAD_STRING.some(([ext, test]) => ext.test(f) && test(text));
 // JSX in a .js file (a tag or a fragment outside comments and quoted text, jsCode): text between tags is
@@ -485,17 +502,36 @@ const quotedOf = (t) => (t.match(STRING) || []).join('\n');
 // strings, and triple quotes.
 const fenceOf = (f) => (BACKTICK_STRINGS.test(f) ? /(?<!\\)`/g : SINGLE_TRIPLE.test(f) ? /"""|'''/g : TRIPLE_STRINGS.test(f) ? /"""/g : PY_STRINGS.test(f) ? /"""|'''/g : null);
 
+// The lines a fence is counted on a second time: a backtick inside a comment, a quoted string or a pattern opens
+// no template, so those are blanked (jsCode keeps every line and column); elsewhere only comment lines are.
+const fenceLines = (f, text) => (BACKTICK_STRINGS.test(f) ? jsCode(text) : text).split('\n');
+
 // Whether a multi-line string is open where a head line starts and where it ends: an odd number of
-// unescaped backticks (or of triple quotes) above it, and through it. A comment holding one unpaired
-// backtick can make a line look inside one; that only ever sends it to judgment.
-function stringOpen(f, lines, L) {
+// unescaped backticks (or of triple quotes) above it, and through it. They are counted twice, on the lines as
+// they are and with comments (and, for backticks, quoted text) left out: where the two disagree, a lone fence
+// above may be text or may be code, so the line is `unsure`, never read as outside a string.
+function stringOpen(f, lines, fenced, L) {
   const fence = fenceOf(f);
   if (!fence) return { atStart: false, atEnd: false };
-  let n = 0;
-  for (let i = 0; i < L - 1; i++) n += ((lines[i] || '').match(fence) || []).length;
-  const atStart = n % 2 === 1;
-  n += ((lines[L - 1] || '').match(fence) || []).length;
-  return { atStart, atEnd: n % 2 === 1 };
+  const count = (line) => ((line || '').match(fence) || []).length;
+  let n = 0, m = 0;
+  for (let i = 0; i < L - 1; i++) {
+    n += count(lines[i]);
+    if (m % 2 === 1 || !isComment((fenced[i] || '').trim())) m += count(fenced[i]);
+  }
+  return { atStart: n % 2 === 1, atEnd: (n + count(lines[L - 1])) % 2 === 1, unsure: n % 2 !== m % 2 };
+}
+
+// A quoted string continued with a backslash at its line's end (JS, C, CSS, Python): whether line L may start
+// inside one (`continued`: the run of lines above it that each end in a backslash holds a quote), and whether it
+// may open or carry one into the next line (`continues`). A continued command or macro with a quote in it looks
+// the same; that only ever sends a line to judgment.
+const CONTINUED = /(?:^|[^\\])(?:\\\\)*\\\r?$/;
+export function backslashString(lines, L) {
+  let a = L - 1;
+  while (a > 0 && CONTINUED.test(lines[a - 1] || '')) a--;
+  const quote = /["']/;
+  return { continued: a < L - 1 && quote.test(lines.slice(a, L - 1).join('')), continues: CONTINUED.test(lines[L - 1] || '') && quote.test(lines[L - 1]) };
 }
 
 // A line cut where a multi-line string open at its start closes, and where one open at its end opens:
@@ -517,6 +553,8 @@ const trailOf = (t) => t.match(/\s*$/)[0];
 export function whitespaceMeaning(f, head, base, open = {}) {
   if (head === base) return null;
   if (open.unread) return 'spacing in a file with a multi-line string this helper does not read';
+  if (open.unsure) return 'indentation or spacing that may be inside a multi-line string';
+  if (open.continued) return 'indentation or spacing inside a string a backslash may continue';
   if (open.atStart || open.atEnd) {
     const h = stringSplit(f, head, open), b = stringSplit(f, base, open);
     if (h.pre !== b.pre) return 'indentation or spacing inside a multi-line string';
@@ -525,7 +563,7 @@ export function whitespaceMeaning(f, head, base, open = {}) {
     // is no fence, so the line is read as inside a multi-line string, as a whole.
     const balanced = (t) => ['"', "'"].every((q) => (t.replace(/\\./g, '').split(q).length - 1) % 2 === 0);
     if (!balanced(h.mid) || !balanced(b.mid)) return open.atStart ? 'indentation or spacing inside a multi-line string' : 'spacing inside a multi-line string';
-    return whitespaceMeaning(f, h.mid, b.mid, { jsx: open.jsx });
+    return whitespaceMeaning(f, h.mid, b.mid, { jsx: open.jsx, continues: open.continues });
   }
   const inner = head.trim() !== base.trim();
   const leadChanged = leadOf(head) !== leadOf(base);
@@ -533,11 +571,14 @@ export function whitespaceMeaning(f, head, base, open = {}) {
     if (/\\$/.test(head.trimEnd()) || /\\$/.test(base.trimEnd())) return 'trailing spaces after a line continuation';
     if (!TOKEN_CODE.test(f) && !TRAIL_FORMAT.test(f)) return 'trailing spaces in a file where they can carry meaning';
   }
-  if (!inner) return leadChanged && INDENT_MEANING.test(f) ? 'indentation in a file where it can carry meaning' : null;
+  if (!inner) return leadChanged && indentMeans(f) ? 'indentation in a file where it can carry meaning' : null;
+  if (open.continues) return 'spacing in a line whose string a backslash may continue';
   if (quotedOf(head) !== quotedOf(base)) return 'spacing inside quoted text';
-  if (!TOKEN_CODE.test(f) || open.jsx) return 'spacing inside the line, in a file where it can carry meaning';
+  // Python's spacing between tokens is formatting too, and it has no pattern literals.
+  const py = PY_STRINGS.test(f);
+  if ((!TOKEN_CODE.test(f) && !py) || open.jsx) return 'spacing inside the line, in a file where it can carry meaning';
   if (TAG.test(head) || TAG.test(base)) return 'spacing in a line with markup, where it can carry meaning';
-  if (PATTERN_START.test(code(head)) || PATTERN_START.test(code(base)) || editBetweenSlashes(head, base)) return 'spacing in a line with a pattern literal';
+  if (!py && (PATTERN_START.test(code(head)) || PATTERN_START.test(code(base)) || editBetweenSlashes(head, base))) return 'spacing in a line with a pattern literal';
   if (/^\s*#\s*define\b/.test(head)) return 'spacing in a macro definition';
   if (tokensOf(head) !== tokensOf(base)) return 'spacing that joins or splits words or operators';
   return null;
@@ -575,6 +616,49 @@ function startsAsText(top, ids, sizes) {
   return ok;
 }
 
+// A copy of the index, in a temp folder, that also lists the causes git does not track, entered with the empty
+// blob's id, which no stat matches, so git diff reads each from the working tree. When the diff shows a file of
+// the base gone (`gone`), any untracked file may be its new name, as for git once all are staged: those of a
+// size git could pair (half to twice a gone file's) are entered too, so a cause's file never takes a pairing
+// that is another's. Past RENAME_CAP files or TEXT_CAP bytes of them, tooMany says so. Nothing is written to
+// the user's index, its folder or the object store, and no hook runs.
+const RENAME_CAP = 1000;
+const tmpDirs = new Set();
+process.on('exit', () => { for (const d of tmpDirs) rmSync(d, { recursive: true, force: true }); }); // git() may exit
+function untrackedIndex(top, base, causes, gone) {
+  const enter = new Set(causes);
+  let tooMany = null;
+  if (gone.length) {
+    const sizes = git(top, ['cat-file', '--batch-check=%(objectsize)'], { input: gone.filter((f) => !f.includes('\n')).map((f) => `${base}:${f}`).join('\n') + '\n' }).split('\n').map(Number).filter((n) => n > 0);
+    const back = new Set(gone);
+    let total = 0;
+    for (const f of git(top, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')) {
+      if (!f || f.endsWith('/') || enter.has(f)) continue; // a nested repository
+      const n = lstatSync(path.join(top, f), { throwIfNoEntry: false })?.size ?? 0;
+      // A file of the base the index lost is its own, whatever its size.
+      if (!back.has(f) && !sizes.some((g) => n >= g / 2 && n <= g * 2)) continue;
+      enter.add(f); total += n;
+      if (enter.size > RENAME_CAP || total > TEXT_CAP) { tooMany = 'too many other untracked files to tell'; break; }
+    }
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), 'attribute-index-'));
+  tmpDirs.add(dir);
+  const copy = path.join(dir, 'index');
+  const index = path.resolve(top, git(top, ['rev-parse', '--git-path', 'index']).trim());
+  if (existsSync(index)) {
+    copyFileSync(index, copy);
+    // git re-reads a file changed as late as the index was written; a newer copy would hide that, so it keeps the time.
+    const at = Math.floor(statSync(index).mtimeMs / 1000);
+    utimesSync(copy, at, at);
+  }
+  const env = { GIT_INDEX_FILE: copy };
+  const empty = git(top, ['hash-object', '--stdin'], { input: '' }).trim();
+  // No split index (its shared half would land in the user's git folder) and no post-index-change hook.
+  git(top, ['-c', 'core.splitIndex=false', '-c', 'core.hooksPath=/dev/null', 'update-index', '--add', '--replace', '-z', '--index-info'],
+    { env, input: [...(tooMany ? causes : enter)].map((f) => `100644 ${empty}\t${f}\0`).join('') });
+  return { dir, env, tooMany };
+}
+
 export function attribute({ repo, base, head, worktree, causes, baseUncertain = false, textCap = TEXT_CAP }) {
   const top = git(repo, ['rev-parse', '--show-toplevel']).trim();
   // The causes first, so the diff knows which files must be read line by line whatever git calls them.
@@ -590,7 +674,14 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     if (to < from) usage(`range ends before it starts: ${raw}`);
     return { f, from, to, label: `${f}:${from}${to !== from ? '-' + to : ''}` };
   });
+  // A file on the base: a folder of that name there is none.
+  const baseHas = new Map();
+  const onBase = (f) => {
+    if (!baseHas.has(f)) baseHas.set(f, (git(top, ['cat-file', '-t', `${base}:${f}`], { allowFail: true }) || '').trim() === 'blob');
+    return baseHas.get(f);
+  };
   const causeFiles = new Set(parsed.map((c) => c.f));
+  let tmpIndex = null; // set below when a cause's file is not tracked
   const diffArgs = (ws, text) => ['diff', '--raw', '-z', '--no-abbrev', '-U0', '--inter-hunk-context=0', '-M', '-l1000', ws, '--no-color', '--no-ext-diff', '--no-textconv',
     '--diff-algorithm=myers', '--indent-heuristic', '--submodule=short', '-O/dev/null', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', ...(text ? ['--text'] : []),
     base, ...(worktree ? [] : [head]), '--'];
@@ -605,7 +696,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
   let textLeftOut = 0;
   // pool: this diff feeds the moved-code test, so changed binaries are read again under the cap.
   const diffFor = (ws, pool) => {
-    const first = splitRaw(git(top, diffArgs(ws, false)));
+    const first = splitRaw(git(top, diffArgs(ws, false), { env: tmpIndex?.env }));
     const files = parseDiff(first.patch, first.names);
     if (files.unreadable) return files;
     const bins = [...files.values()].filter((e) => e.binary);
@@ -647,7 +738,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     const units = again.map((e) => [...new Set([e.headPath, e.basePath])]);
     for (let i = 0; i < units.length; i += 200) {
       const chunk = units.slice(i, i + 200);
-      const again = splitRaw(git(top, [...diffArgs(ws, true), ...chunk.flat()]));
+      const again = splitRaw(git(top, [...diffArgs(ws, true), ...chunk.flat()], { env: tmpIndex?.env }));
       const read = parseDiff(again.patch, again.names);
       if (read.unreadable) { files.unreadable = true; return files; }
       // A file the text diff leaves out has no change this diff sees (a whitespace-only one, with -w).
@@ -656,8 +747,31 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     }
     return files;
   };
+  let filesE = diffFor('--ignore-cr-at-eol', true);      // every space counts; only a carriage return before a newline is ignored
+  // Causes git does not track: on disk, and the diff has no entry for them (or shows them gone, for a file of the
+  // base the index lost). The diff then runs again on a copy of the index that lists them, so git pairs each with
+  // the file it was renamed or split from, as it does once staged; the user's own index is only read. On a disk
+  // that ignores case, a name that differs from a tracked one only by case is that file: it takes git's name.
+  const untracked = new Set();
+  if (worktree && !filesE.unreadable) {
+    let indexNames = null, renamed = false;
+    for (const c of parsed) {
+      const e = filesE.get(c.f), disk = path.join(top, c.f);
+      if ((e && !e.deleted) || !statSync(disk, { throwIfNoEntry: false })?.isFile()) continue;
+      if (!e && (onBase(c.f) || git(top, ['ls-files', '-z', '--', c.f]) !== '')) continue;
+      const fold = (n) => n.normalize('NFC').toLowerCase();
+      indexNames ??= git(top, ['ls-files', '-z']).split('\0').filter(Boolean);
+      const same = indexNames.find((n) => fold(n) === fold(c.f) && statSync(path.join(top, n), { throwIfNoEntry: false })?.ino === statSync(disk).ino);
+      if (same) { c.f = same; causeFiles.add(same); renamed = true; } else untracked.add(c.f);
+    }
+    if (untracked.size) {
+      const gone = [...filesE.values()].filter((e) => e.deleted || (e.basePath !== e.headPath && !e.isNew)).map((e) => e.basePath);
+      tmpIndex = untrackedIndex(top, base, [...untracked], gone);
+    }
+    if (untracked.size || renamed) { notes.length = 0; textLeftOut = 0; filesE = diffFor('--ignore-cr-at-eol', true); }
+  }
   const filesW = diffFor('-w', false);                  // whitespace ignored
-  const filesE = diffFor('--ignore-cr-at-eol', true);    // every space counts; only a carriage return before a newline is ignored
+  if (tmpIndex) { rmSync(tmpIndex.dir, { recursive: true, force: true }); tmpDirs.delete(tmpIndex.dir); }
   // Every removed line of the diff, with where it was removed, for the moved-code test.
   const removedAt = new Map();
   for (const [f, e] of filesE) e.hunks.forEach((h, i) => h.removed.forEach((t) => { if (!removedAt.has(t)) removedAt.set(t, []); removedAt.get(t).push(`${f}#${i}`); }));
@@ -670,7 +784,6 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     headText.set(f, t);
     return t;
   };
-  const onBase = (f) => git(top, ['cat-file', '-e', `${base}:${f}`], { allowFail: true }) !== null;
   // Whether head's f holds the same blob as the base's b (hash-object writes nothing without -w).
   const sameBlob = (b, f) => {
     const id = (args) => (git(top, args, { allowFail: true }) || '').trim() || null;
@@ -717,16 +830,16 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       continue;
     }
     const eW = filesW.get(f), eE = filesE.get(f);
-    if (!eW && !eE && !onBase(f) && (worktree ? git(top, ['ls-files', '-z', '--', f]) !== '' : true)) {
-      // On the head side, missing from the base, and in no diff: the diff was not read for it.
-      out.push(`${label} | no line diff | the file is not on the base and the diff has no entry for it`);
+    const isUntracked = untracked.has(f);
+    if (isUntracked && tmpIndex.tooMany) {
+      out.push(`${label} | no line diff | the file is not tracked, and it may be a renamed one: ${tmpIndex.tooMany}`);
       judge.add('no line diff');
       continue;
     }
     if (!eW && !eE && !onBase(f)) {
-      // In no diff and not on the base: a file the working tree adds that git does not track yet.
-      out.push(`${label} | introduced | new file, not tracked`);
-      anyIntroduced = true;
+      // On the head side, missing from the base, and in no diff: the diff was not read for it.
+      out.push(`${label} | no line diff | the file is not on the base and the diff has no entry for it`);
+      judge.add('no line diff');
       continue;
     }
     const basePath = (eW || eE || {}).basePath || f;
@@ -734,7 +847,9 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     // diff is unchanged only when its blob is the base's (the working tree's hashed through its filters, as
     // git diff reads it), or when its text differs from the base's only by line endings.
     const gap = !eE && sameBlob(basePath, f) ? null
-      : lineDiffGap(eE, baseTextOf(basePath), text) || (eW && eW.binary ? lineDiffGap(eW) : null);
+      : lineDiffGap(eE, baseTextOf(basePath), text) || (eW && eW.binary ? lineDiffGap(eW) : null)
+        // A new link: git shows its target's name, not the text read here.
+        || (eE?.isNew && worktree && lstatSync(path.join(top, f)).isSymbolicLink() ? 'the path is a link, so give the cause in the file it points at' : null);
     if (gap) {
       out.push(`${label} | no line diff | ${gap}`);
       judge.add('no line diff');
@@ -748,6 +863,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       jsx: JS_FILE.test(f) && JSX_TAG.test(jsCode(text)),
       unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
     });
+    let fenced = null;
     const added = [];
     const wsMeaning = [];
     let firstBase = null, wsOnly = false;
@@ -757,16 +873,20 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       // The same line on the base, as the whitespace-blind diff pairs them; null when it cannot be read.
       const was = rW.added ? null : baseLineOf(basePath, rW.baseLine);
       const now = lines[L - 1] || '';
-      // Trailing spaces alone are never indentation, even where indentation is syntax.
-      const trailingOnly = was !== null && leadOf(now) === leadOf(was) && now.trim() === was.trim();
+      const open = !rW.added && rE.added ? (() => {
+        fenced ??= fenceLines(f, text);
+        const h = backslashString(lines, L), b = was === null ? h : backslashString(baseText.get(basePath), rW.baseLine);
+        return { ...stringOpen(f, lines, fenced, L), continued: h.continued || b.continued, continues: h.continues || b.continues };
+      })() : null;
       if (rW.added) added.push({ L, hunk: rE.added ? rE.hunk : rW.hunk });
-      else if (rE.added && indentSyntax && !trailingOnly) added.push({ L, hunk: rE.hunk, indent: true });
+      // Where indentation is syntax, only a change of it counts: not spacing after it, a blank line, or a line inside a string.
+      else if (open && indentSyntax && (was === null || (leadOf(now) !== leadOf(was) && now.trim() && !open.atStart && !open.unsure && !open.continued))) added.push({ L, hunk: rE.hunk, indent: true });
       else {
         if (rE.added) {
           wsOnly = true;
           // A base line it cannot read is never taken as formatting.
           const why = was === null ? 'the base line could not be read'
-            : whitespaceMeaning(f, now, was, { ...stringOpen(f, lines, L), ...fileStrings() });
+            : whitespaceMeaning(f, now, was, { ...open, ...fileStrings() });
           if (why) wsMeaning.push({ base: rW.baseLine, why });
         }
         if (firstBase === null) firstBase = rW.baseLine;
@@ -823,7 +943,8 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       out.push(`${label} | moved code | hunk +${h.c},${h.d}, ${c.same ? 'the same line' : 'an edited copy of the line'} the diff removes at base ${basePath}:${c.n}`);
       judge.add('moved code');
     } else {
-      out.push(`${label} | introduced | ${first.indent ? 'indentation change in a file where indentation is syntax, ' : ''}hunk +${h.c},${h.d}${(eE || eW).isNew ? ' (new file)' : ''}`);
+      out.push(isUntracked && (eE || eW).isNew ? `${label} | introduced | new file, not tracked`
+        : `${label} | introduced | ${first.indent ? 'indentation change in a file where indentation is syntax, ' : ''}hunk +${h.c},${h.d}${(eE || eW).isNew ? ' (new file)' : ''}`);
       anyIntroduced = true;
     }
   }
@@ -966,6 +1087,17 @@ function selfTest() {
     w('src/raw.rs', ['const Q: &str = r#"SELECT id', 'FROM t"#;', ''].join('\n'));
     w('src/long.lua', ['local q = [[SELECT id', 'FROM t]]', ''].join('\n'));
     w('lib/doc.ex', ['@doc """', 'Says hi', '"""', ''].join('\n'));
+    // Python spacing after the indentation, strings a backslash continues, a template below a lone backtick, and
+    // file types whose strings run past their line or are not known here.
+    w('fmt.py', ['def f(a, b):', '    return a*7/100/b', 'x = "New York"', 'def g():', '    q = \"\"\"', '  select 1', '    \"\"\"', ''].join('\n'));
+    w('src/cont.js', ['export const c = s.replace(/"/g, "New\\', 'York");', 'export const d = "a', '  b";', ''].join('\n').replace('"a\n', '"a\\\n'));
+    w('src/cont.c', ['#define A(x) \\', 'foo(x)', 'char *c = "New\\', 'York";', ''].join('\n'));
+    w('src/tick.ts', ['const r = 1; // a ` mark', 'const t = /[`]x/.test("`");', 'export const q = `', 'root', '`;', ''].join('\n'));
+    w('db/seed.sql', ["insert into t values ('New", "York');", ''].join('\n'));
+    w('db/view.sql', ["select 'a' from t", 'where id = 1;', ''].join('\n'));
+    w('mail.txt', ['Hello', 'World', ''].join('\n'));
+    w('src/page.html', ['<div>', '<p>a</p>', '</div>', ''].join('\n'));
+    w('conf.yaml', ['key:   v', ''].join('\n'));
     // A .js file with markup in a string only: no JSX, so spacing between tokens is formatting.
     w('src/mail.js', ["export const body = 'Hello<br/>there';", "export const steps = ['registered','changeLocation'];", ''].join('\n'));
     // A submodule and a file that becomes a link.
@@ -1084,6 +1216,15 @@ function selfTest() {
     w('package-lock.json', lock('1.0.1'));
     w('data/x.dat', blob(9, 'new'));
     for (let k = 0; k < 3; k++) w(`assets/n${k}.bin`, blob(k, 'added'));
+    w('fmt.py', ['def f(a, b):', '    return a * 7 / 100 / b', 'x = "New  York"', 'def g():', '    q = \"\"\"', '    select 1', '    \"\"\"', ''].join('\n'));
+    w('src/cont.js', ['export const c = s.replace(/"/g, "New\\', ' York");', 'export const d = "a \\', '  b";', ''].join('\n'));
+    w('src/cont.c', ['#define A(x) \\', '  foo(x)', 'char *c = "New\\', ' York";', ''].join('\n'));
+    w('src/tick.ts', ['const r = 1; // a ` mark', 'const t = /[`]x/.test("`");', 'export const q = `', '  root', '`;', ''].join('\n'));
+    w('db/seed.sql', ["insert into t values ('New", " York');", ''].join('\n'));
+    w('db/view.sql', ["select 'a' from t", '  where id = 1;', ''].join('\n'));
+    w('mail.txt', ['Hello', '  World', ''].join('\n'));
+    w('src/page.html', ['<div>', '  <p>a</p>', '</div>', ''].join('\n'));
+    w('conf.yaml', ['key: v', ''].join('\n'));
     g('add', '.'); g('update-index', '--add', '--cacheinfo', `160000,${'2'.repeat(40)},vendor/sub`); g('commit', '-q', '-m', 'feature');
     const head = g('rev-parse', 'HEAD').trim();
     // A user's git config must not change what the helper reads.
@@ -1106,6 +1247,19 @@ function selfTest() {
     expect('a deleted guard needs judgment', one('src/guard.js:2').result, 'needs judgment (lines deleted at the cause)');
     expect('a non-ASCII path is read', one('src/ñame.js:1').result, 'introduced');
     expect('a Python dedent is introduced', one('tool.py:4').result, 'introduced');
+    expect('Python: spaces around operators, two divisions included, are formatting', one('fmt.py:2').result, 'unchanged since base');
+    expect('Python: spacing inside a string needs judgment', one('fmt.py:3').result, wsJudge);
+    expect('Python: indentation inside a triple-quoted string needs judgment', one('fmt.py:6').result, wsJudge);
+    expect('YAML: spacing after the key needs judgment, never an indentation change', one('conf.yaml:1').result, wsJudge);
+    expect('indentation inside a string a backslash continues needs judgment, past a pattern with a quote', one('src/cont.js:2').result, wsJudge);
+    expect('   and spacing before that backslash', one('src/cont.js:3').result, wsJudge);
+    expect('C: a continued string needs judgment', one('src/cont.c:4').result, wsJudge);
+    expect('C: a continued macro with no quote is formatting', one('src/cont.c:2').result, 'unchanged since base');
+    expect('a template below lone backticks in a comment, a pattern and a string needs judgment', one('src/tick.ts:4').result, wsJudge);
+    expect('SQL: indentation inside a string that runs past its line needs judgment', one('db/seed.sql:2').result, wsJudge);
+    expect('SQL: a re-indented clause is formatting', one('db/view.sql:2').result, 'unchanged since base');
+    expect('indentation in a file type with no strings known here needs judgment', one('mail.txt:2').result, wsJudge);
+    expect('HTML: a re-indented tag is formatting', one('src/page.html:2').result, 'unchanged since base');
     expect('missing file is an error', one('src/zzz.js:1').result, 'error');
     expect('a line past the end of the file is an error', one('src/a.js:8').result, 'error');
     expect('the last line of the file is read', one('src/a.js:7').lines[0].startsWith('src/a.js:7 | unchanged'), true);
@@ -1143,6 +1297,47 @@ function selfTest() {
     w('src/c.js', ['export function untouched() {', '  return "edited in the working tree";', '}', ''].join('\n'));
     w('src/untracked.js', ['export const brandNew = "not in git yet";', ''].join('\n'));
     expect('worktree edit is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/c.js:2'] }).result, 'introduced');
+    // A rename git was not told of reads as it does once staged, and the user's index stays as it was.
+    const wt = (...causes) => attribute({ repo: dir, base, head: null, worktree: true, causes });
+    renameSync(path.join(dir, 'src/short.js'), path.join(dir, 'src/brief.js'));
+    const indexWas = readFileSync(path.join(dir, '.git/index'));
+    const before = ['src/brief.js:1', 'src/brief.js:2', 'src/brief.js:5'].map((c) => wt(c).result).join('|');
+    expect('   the index is not written', readFileSync(path.join(dir, '.git/index')).equals(indexWas), true);
+    expect('   its lines map to the old path', wt('src/brief.js:1').lines[0], 'src/brief.js:1 | unchanged | base src/short.js:1');
+    g('add', '-A', 'src/short.js', 'src/brief.js');
+    expect('   and read the same once staged', ['src/brief.js:1', 'src/brief.js:2', 'src/brief.js:5'].map((c) => wt(c).result).join('|'), before);
+    g('reset', '-q', '--', 'src/short.js', 'src/brief.js'); renameSync(path.join(dir, 'src/brief.js'), path.join(dir, 'src/short.js'));
+    // A file of the base the index lost (git rm --cached) is still the base's, and a touched file writes no index.
+    g('rm', '-q', '--cached', 'src/short.js');
+    w('src/short.js', `// a first line\n${readFileSync(path.join(dir, 'src/short.js'), 'utf8')}`);
+    expect('a base file out of the index: its old line is unchanged', wt('src/short.js:2').lines[0], 'src/short.js:2 | unchanged | base src/short.js:1');
+    expect('   and its new line introduced', wt('src/short.js:1').result, 'introduced');
+    g('reset', '-q', '--', 'src/short.js'); g('checkout', '-q', '--', 'src/short.js');
+    g('update-index', '-q', '--refresh'); utimesSync(path.join(dir, 'src/short.js'), 1600000000, 1600000000);
+    const touched = readFileSync(path.join(dir, '.git/index'));
+    expect('a touched file is unchanged', wt('src/short.js:1').result, 'unchanged since base');
+    expect('   and the index is not written', readFileSync(path.join(dir, '.git/index')).equals(touched), true);
+    // The copy of the index: a split one stays whole, and the user's hook does not run.
+    g('update-index', '--split-index');
+    mkdirSync(path.join(dir, '.git/hooks'), { recursive: true });
+    writeFileSync(path.join(dir, '.git/hooks/post-index-change'), '#!/bin/sh\ntouch .git/hook-ran\n'); chmodSync(path.join(dir, '.git/hooks/post-index-change'), 0o755);
+    const gitDir = () => readdirSync(path.join(dir, '.git')).sort().join(' ');
+    rmSync(path.join(dir, '.git/hook-ran'), { force: true });
+    const gitWas = gitDir();
+    expect('an untracked cause over a split index', wt('src/untracked.js:1').lines[0], 'src/untracked.js:1 | introduced | new file, not tracked');
+    expect('   leaves the git folder as it was, and no hook ran', gitDir(), gitWas);
+    rmSync(path.join(dir, '.git/hooks/post-index-change')); g('update-index', '--no-split-index');
+    // Too many untracked files that could be the gone file's new name: no pairing is trusted.
+    rmSync(path.join(dir, 'src/short.js'));
+    const shortText = g('show', `${base}:src/short.js`);
+    for (let k = 0; k <= 1000; k++) w(`many/f${k}.js`, shortText);
+    expect('over 1000 candidates for a gone file: needs judgment', wt('src/untracked.js:1').result, 'needs judgment (no line diff)');
+    rmSync(path.join(dir, 'many'), { recursive: true }); g('checkout', '-q', '--', 'src/short.js');
+    symlinkSync('untracked.js', path.join(dir, 'src/link.js'));
+    expect('a cause given through a new link needs judgment', wt('src/link.js:1').result, 'needs judgment (no line diff)');
+    rmSync(path.join(dir, 'src/link.js'));
+    if (existsSync(path.join(dir, 'SRC/C.JS'))) expect("a tracked file's name in another case, on a disk that ignores it", wt('src/C.js:2').result, 'introduced');
+    expect('   and an unchanged line of it', wt(existsSync(path.join(dir, 'SRC/C.JS')) ? 'src/Short.js:1' : 'src/short.js:1').result, 'unchanged since base');
     expect('untracked file is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/untracked.js:1'] }).result, 'introduced');
     w('app/dashboard "a".js', named('app/dashboard "a".js', 30));
     expect('worktree edit of a file with a quote in its name is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['app/dashboard "a".js:2'] }).result, 'introduced');
