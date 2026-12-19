@@ -171,9 +171,12 @@ it, Whose step). Then:
   cause named above and its fix, then a restart. Say what the checks
   showed, in a line or two.
 
-A crash at boot that the branch causes (an error that points into code
-the diff changed, seen in a log the notes name or in the smoke's
-output) is a finding: say so in the HOLD with the lines, so the user can
+Before a crash at boot, or a smoke that says `the sign-in did not hold`,
+goes to the user, ask whether the branch breaks it. A crash the branch
+causes (an error that points into code the diff changed, seen in a log
+the notes name or in the smoke's output) is a finding, and so is a
+sign-in that does not hold when the diff or a dirty file touches the
+sign-in: say so in the HOLD with the lines, so the user can
 fix it before they restart, and append it to `blocked.md` (the run's
 blockers file, `SKILL.md` Leads) so it reaches the final message too.
 
