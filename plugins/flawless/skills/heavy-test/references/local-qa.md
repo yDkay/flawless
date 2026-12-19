@@ -108,7 +108,7 @@ not prove the build is the branch.
 change what the app does. A file `compare` names that a tool or the app
 wrote (build output, a generated file or schema dump, data the app saves), or
 that the app does not serve (docs, tests, CI files), is none: read the
-change (`git diff HEAD -- <file>`, where empty is no miss, or the file
+change (`git diff HEAD -- <file>`, or the file
 itself when it is new), and in doubt it is a miss. Whoever runs the check leaves it out and goes on:
 `node "<skill dir>/scripts/tree-id.mjs" skip <repo root> <identity file> <path> ...`
 (or a folder the app alone fills, ending in `/`).
