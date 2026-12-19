@@ -484,10 +484,12 @@ changing one.
   show their own name and seed data is shared. A route is held to the
   same: the repo gives it, or two different users' navs link to it and
   the repo's own source holds its path, since a customer both users see
-  in the side bar is shared, not the app's. The map never lands in a
-  repository, the project's or the one a linked `notes.md` leads to. A
-  run goes to a mapped screen by its route instead of exploring to find it; a screen the branch changes is
-  read from the branch's code, which wins over the map.
+  in the side bar is shared, not the app's. The map is never written
+  into the repository under test, nor through a linked `notes.md` whose
+  real file sits in another git work tree that tracks it or does not
+  ignore it. A run goes to a mapped screen by its route instead of
+  exploring to find it; a screen the branch changes is read from the
+  branch's code, which wins over the map.
 - **Clip and replay scripts paste the helpers they call, never import
   them.** Bug clips, pass clips and bugfix prompt replays call the kept
   helpers, or a run's `lib/` ones, and the same builder
