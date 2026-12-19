@@ -29,7 +29,7 @@
 // refused (homeStop): its configs and approvals would be the repo's own files.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1914,6 +1914,27 @@ function rewritesFor(ticket, prefixesFor, moves, pointers) {
   return out;
 }
 
+// Moves src to dst only when nothing is there, as the disk reads names (abc and ABC can be one file, and so
+// can two forms of an accent): false when the place is taken, nothing moved. A file goes by a hard link and
+// the removal of its old name, which no file that appears meanwhile can slip under; on a disk with no hard
+// links, and for a folder (which a rename never puts over a folder that holds something), by a rename right
+// after the check.
+function moveNew(src, dst) {
+  mkdirSync(path.dirname(dst), { recursive: true });
+  if (lexists(dst)) return false;
+  if (!isLink(src) && isFile(src)) {
+    let linked = false;
+    try { linkSync(src, dst); linked = true; } catch (e) { if (e.code === 'EEXIST') return false; }
+    if (linked) {
+      try { unlinkSync(src); } catch (e) { try { unlinkSync(dst); } catch { /* both names stay, the text is safe */ } throw e; }
+      return true;
+    }
+    if (lexists(dst)) return false;
+  }
+  renameSync(src, dst);
+  return true;
+}
+
 // Everything tidy would do to one ticket folder, worked out before anything is written. A source or a place
 // that is a link, or whose real path leads out of the ticket folder, goes in `refused`, and then nothing at
 // all is done there.
@@ -1922,13 +1943,25 @@ function planTidy(ticket, given) {
   const inside = (abs) => { const r = realPlace(abs); return r !== null && (r === ticket || r.startsWith(ticket + path.sep)); };
   const guard = (rel) => { const abs = path.join(ticket, rel); if ((isLink(abs) || !inside(abs)) && !plan.refused.includes(rel)) plan.refused.push(rel); };
   for (const d of [...TICKET_DIRS, OLD_PROMPT_DIR]) if (lexists(path.join(ticket, d))) guard(d);
-  const taken = new Set();
+  // Whether the disk reads two planned places as one: asked with the file that goes to the first, under the
+  // name that would bring it to the second (a new name changes only the prompt prefix, promptName). Writes
+  // nothing, and on a disk that tells abc from ABC it says no.
+  const tail = (p) => path.basename(p).replace(/^(?:lite-)?bugfix-prompts?-/, '');
+  const onePlace = (a, to) => {
+    if (a.to === to) return true;
+    const head = (p) => p.slice(0, p.length - tail(p).length);
+    if (head(a.to) !== head(to) || !a.from.endsWith(tail(a.to))) return false;
+    try {
+      const x = lstatSync(path.join(ticket, a.from));
+      const y = lstatSync(path.join(ticket, `${a.from.slice(0, a.from.length - tail(a.to).length)}${tail(to)}`));
+      return x.ino === y.ino && x.dev === y.dev;
+    } catch { return false; }
+  };
   // A move marked kit happens only once repros/ holds a complete replay command (tidyOne).
   const move = (from, to, kit = false) => {
     guard(from);
     guard(to);
-    if (lexists(path.join(ticket, to)) || taken.has(to)) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
-    taken.add(to);
+    if (lexists(path.join(ticket, to)) || plan.moves.some((m) => onePlace(m, to))) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
     plan.moves.push({ from, to, kit });
     if (!to.startsWith('superseded/')) plan.pointers.push({ from, to });
     return true;
@@ -2069,7 +2102,8 @@ function tidyOne(folder, dryRun) {
   for (const { from, to, kit } of plan.moves) {
     if (kit && !kitOk) continue;
     try {
-      if (!dryRun) { mkdirSync(path.dirname(path.join(ticket, to)), { recursive: true }); renameSync(path.join(ticket, from), path.join(ticket, to)); }
+      // The place may have been taken since the plan (another session, or the reinstall above).
+      if (!dryRun && !moveNew(path.join(ticket, from), path.join(ticket, to))) { plan.left.push(`left where it was: ${from} (${to} is there already)`); continue; }
       console.log(`${dryRun ? 'would move' : 'moved'} ${from} -> ${to}`);
       done.add(from);
     } catch (e) {
@@ -2255,6 +2289,31 @@ function tidySelftest(tmp, base, self) {
   const rq = spawnSync(process.execPath, [self, 'tidy', path.join(projRepo, 'tickets', 'T-1'), path.join(gitHome, 's', 'tickets', 'T-1')], { cwd: tmp, env: { ...base, QA_HOME: gitHome }, encoding: 'utf8' });
   check('a project kept as its own repo, and tickets linked into a notes repo in the QA home, are tidied', rq.status === 0 && existsSync(path.join(projRepo, 'tickets', 'T-1', 'reports', 'report-b.md')) && existsSync(path.join(notesRepo, 'tickets', 'T-1', 'reports', 'report-c.md')), `exit ${rq.status}: ${rq.stdout}${rq.stderr}`);
   check('a QA home kept in git is still tidied', rg.status === 0 && existsSync(path.join(gitHome, 'p', 'tickets', 'T-1', 'reports', 'report-a.md')), `exit ${rg.status}: ${rg.stdout}${rg.stderr}`);
+
+  // Two names the disk may read as one (letter case; the two forms of an accent): both prompts survive on any
+  // disk, and the dry run foretells the moves.
+  for (const [what, a, b] of [['letter case', 'abc', 'ABC'], ['the form of an accent', 'jos\u00e9', 'jose\u0301']]) {
+    const t = path.join(qaHome, 'p', 'tickets', `T-TWIN-${a.length}`);
+    put(path.join(t, `brief-${a}.md`), 'the first\n');
+    put(path.join(t, 'briefs', `brief-${b}.md`), 'the second\n');
+    const n = (out) => Number((/: (\d+) (?:to move|moved)/.exec(out) || [0, 0])[1]);
+    const dry = tidy([t, '--dry-run']);
+    const real = tidy([t]);
+    const texts = readdirSync(t, { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => readFileSync(path.join(t, f), 'utf8'));
+    check(`two prompts whose names differ only by ${what} are both kept`, real.code === 0 && texts.includes('the first\n') && texts.includes('the second\n') && n(dry.out) === n(real.out), `exit ${real.code}: ${dry.out}${real.out}`);
+  }
+  // A prompt another session writes while the replay command is installed again, between the plan and the moves.
+  if (canInstall) {
+    const t = path.join(qaHome, 'p', 'tickets', 'T-MEANWHILE');
+    put(path.join(t, 'brief-abc-g1.md'), 'the old prompt\n');
+    put(path.join(t, 'replay'), '#!/bin/sh\necho old\n');
+    put(path.join(t, '.replay', 'replay.mjs'), '// old\n');
+    const there = path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md');
+    const hook = path.join(tmp, 'meanwhile.mjs');
+    put(hook, `import fs from 'node:fs'; import path from 'node:path';\nif (/replay\\.mjs$/.test(process.argv[1] || '') && process.argv[2] === 'install') { fs.mkdirSync(path.dirname(${JSON.stringify(there)}), { recursive: true }); fs.writeFileSync(${JSON.stringify(there)}, 'the new prompt\\n'); }\n`);
+    const x = spawnSync(process.execPath, [self, 'tidy', t], { cwd: co, env: { ...base, QA_HOME: qaHome, NODE_OPTIONS: `--import ${pathToFileURL(hook).href}` }, encoding: 'utf8' });
+    check('a file written there between the plan and the move is never overwritten', x.status === 0 && readFileSync(there, 'utf8') === 'the new prompt\n' && existsSync(path.join(t, 'brief-abc-g1.md')) && x.stdout.includes('left where it was: brief-abc-g1.md'), `exit ${x.status}: ${x.stdout}${x.stderr}`);
+  }
 
   // A move that fails (repros/ cannot be written): the moves that were made still get their paths
   // rewritten, and groups.json is renamed where it stayed, with no second copy.

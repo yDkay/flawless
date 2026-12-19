@@ -19,6 +19,9 @@
 # record's Trace lines carry (for example `item-3`, `audit-item-17`,
 # `item-defect-2`). Every traced item leaves one self-contained zip in the
 # folder's `traces/` (the stop line of the browser instructions writes it).
+# A name keeps the zip the disk finds under it, however the disk spells it.
+# When there is none, a zip whose name differs only by letter case is kept,
+# with a line on stderr.
 # A name with no zip (never traced) is reported and skipped, never a reason
 # to stop, unless no name has one: then nothing is deleted and it exits 2
 # (a misspelled list must not empty the folder, and a folder whose traces
@@ -92,6 +95,15 @@ self_test() {
   want "keeping one trace inside the QA home" 0 "deleted: $run/traces/item-2.zip" "$run" item-1
   [ -f "$run/traces/item-1.zip" ] && [ ! -e "$run/.playwright-cli/traces" ] && st=0 || st=1; check "  keeps it, and the working copy goes" "$st"
   want "a misspelled name deletes nothing" 2 "nothing deleted" "$run" item-9
+  other="$QA_HOME/shop/tickets/T-1/runs/run-other"; fill "$other"
+  want "a name in another letter case keeps its zip, on any disk" 0 "deleted: $other/traces/item-2.zip" "$other" ITEM-1
+  [ -f "$other/traces/item-1.zip" ] && st=0 || st=1; check "  and the zip is there" "$st"
+  nfc=$(printf 'item-jos\303\251'); nfd=$(printf 'item-jose\314\201')
+  : > "$other/traces/$nfd.zip"; : > "$other/traces/item-2.zip"
+  if [ -f "$other/traces/$nfc.zip" ]; then  # a disk that reads both forms of an accent as one name (a Mac's)
+    want "a name with the accent in another form keeps its zip" 0 "deleted: $other/traces/item-2.zip" "$other" "$nfc"
+    [ -f "$other/traces/$nfd.zip" ] && st=0 || st=1; check "  and that zip is there" "$st"
+  fi
   want "--all inside the QA home" 0 "deleted: $run/traces" "$run" --all
   want "a folder that does not exist" 0 "no traces under" "$QA_HOME/shop/none"
   QA_HOME="$t/no-such-home"
@@ -140,10 +152,24 @@ if [ "$all" = 1 ]; then
 else
   [ $# -gt 0 ] || { echo "give the trace names to keep, or --all" >&2; exit 2; }
   keep_list=$(mktemp)
+  # Each name is asked of the disk, which may hold the zip under another spelling it reads as the same one
+  # (another letter case, another form of an accent): the spelling on the disk goes in the list. On a disk
+  # that tells ITEM-1 from item-1, such a name is far likelier a slip than a trace that never was.
+  lower() { printf '%s\n' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
   for name in "$@"; do
     name=${name##*/}; name=${name%.zip}
-    [ -f "$zips/$name.zip" ] || { echo "no $name.zip under $zips, skipped (never traced)" >&2; continue; }
-    echo "$name" >> "$keep_list"
+    found=0
+    for f in "$zips"/*.zip; do
+      [ -f "$f" ] && [ "$f" -ef "$zips/$name.zip" ] || continue
+      basename "$f" .zip >> "$keep_list"; found=1
+    done
+    [ "$found" = 0 ] || continue
+    for f in "$zips"/*.zip; do
+      [ -f "$f" ] && [ "$(lower "$(basename "$f" .zip)")" = "$(lower "$name")" ] || continue
+      basename "$f" .zip >> "$keep_list"; found=1
+      echo "no $name.zip under $zips: kept $(basename "$f"), the same name but for its letter case" >&2
+    done
+    [ "$found" = 1 ] || echo "no $name.zip under $zips, skipped (never traced)" >&2
   done
   # Names given but none found is a mistake in the names (another spelling than the Trace lines),
   # or a folder whose traces are only in .playwright-cli/traces/, never a request to delete every
@@ -161,7 +187,7 @@ else
   for f in "$zips"/*.zip; do
     [ -e "$f" ] || continue
     name=$(basename "$f" .zip)
-    grep -qxF "$name" "$keep_list" || zap "$f"
+    grep -qxF -e "$name" "$keep_list" || zap "$f"
   done
   rm -f "$keep_list"
 fi
