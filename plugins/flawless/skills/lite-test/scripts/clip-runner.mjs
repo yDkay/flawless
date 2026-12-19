@@ -34,6 +34,7 @@
 // ready page never got ready).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -43,7 +44,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { guardRequest, homeInRepository, isLocalHost, keepLocal, QA_HOME, SANDBOX, signInAddress } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, isLocalHost, keepLocal, PASSWORD_FIELD, QA_HOME, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -66,8 +67,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    on a page the app failed on (5xx, the browser's error page); the ready page never getting ready is NOT RUN.
 // 4: a soft toPass is judged as a plain one and .not.toPass() is refused; an expect.poll() that never got a value
 //    and a .resolves whose promise rejected are a SCRIPT ERROR; a check is judged on the pages its expects and its
-//    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a sign-in
-//    that did not hold is NOT RUN (the loader's login looks).
+//    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip that
+//    met a sign-in page as a user whose sign-in does not hold is NOT RUN.
 const VERDICT_LOGIC = 4;
 
 const argv = process.argv.slice(2);
@@ -142,14 +143,18 @@ process.on('uncaughtException', onLate);
 const READ = /^(\$|\$\$|\$eval|\$\$eval|all|all(Inner|Text)\w*|ariaSnapshot\w*|boundingBox|content|count|elementHandles?|evaluate\w*|getAttribute|inner(HTML|Text)|inputValue|is(Checked|Disabled|Editable|Enabled|Hidden|Visible)|screenshot|textContent|title|url|waitFor|waitForFunction|waitForSelector)$/;
 const readsTo = new AsyncLocalStorage();
 const during = (to, fn) => readsTo.run(to, async () => fn());
-// see(page, locator) gives what was wrong with a page at that moment. A plain read (one with a key) made again at
-// the same address of the same page replaces the earlier one: a wait by hand for a page that was still starting.
+const sameValue = (a, b) => { try { return isDeepStrictEqual(a, b); } catch { return false; /* a getter that throws */ } };
+// see(page, locator) gives what was wrong with a page at that moment, and whether it asked for a sign-in (a promise at
+// first). A plain read (one with a key) replaces the same read of the same page, address and user when it gave the same
+// value, so a loop fills no memory. keep says what stays in the list.
 const readList = (see, keep = () => true) => {
   const list = [];
+  const drop = (r) => { const i = list.indexOf(r); if (i >= 0) list.splice(i, 1); };
   const add = (r) => {
-    const i = r.key === undefined ? -1 : list.findIndex((o) => o.key === r.key && o.page === r.page && o.url === r.url);
-    if (i >= 0) list.splice(i, 1);
-    if (keep(r)) list.push(r);
+    if (r.key !== undefined) drop(list.find((o) => o.key === r.key && o.page === r.page && o.url === r.url && o.user === r.user && sameValue(o.value, r.value)));
+    if (!keep(r)) return;
+    list.push(r);
+    if (types.isPromise(r.asks)) r.asks.then((asks) => { r.asks = asks; if (!keep(r)) drop(r); });
   };
   return { see, list, add };
 };
@@ -1052,12 +1057,14 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // before it too.
     let navCount = 0;
     const navAt = new WeakMap();
+    // The pages the check that runs now opened or navigated.
+    let opened = null;
     const keep = (p, d) => {
       navCount += 1;
       if (p === 'unclaimed') unclaimed.set(d.url, { ...d, n: navCount });
-      else if (p) { docs.set(p, d); navAt.set(p, navCount); }
+      else if (p) { docs.set(p, d); navAt.set(p, navCount); opened?.add(p); }
     };
-    context.on('page', (p) => { navCount += 1; navAt.set(p, navCount); });
+    context.on('page', (p) => { navCount += 1; navAt.set(p, navCount); opened?.add(p); });
     context.on('response', (r) => keep(mainNav(r.request()), { status: r.status(), url: r.url() }));
     // A frame's own document, when it answered an error: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
@@ -1093,12 +1100,27 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const rank = (x) => (x.kind === 'browser' ? 4 : x.signIn ? 3 : x.kind === '5xx' ? 2 : 1);
       return problems.filter(Boolean).reduce((w, x) => (!w || rank(x) > rank(w) ? x : w), null);
     };
-    // What the script reads, as it is at that moment: the page, its address, what is wrong with it, and, for a locator
-    // that looks inside a frame, the error a frame of that page answered. loose: the plain reads outside a check (in
-    // setup, in a step, between the calls) on a page that was in error, whose values a later check may compare.
+    // Whether a page asks a signed-in clip to sign in, by its address or by a password field that shows: the session may
+    // be lost, or the page may send a signed-in user there (a sign-out clip, the defect itself). The field is looked for
+    // beside the script, which never waits for it.
+    const looking = new WeakMap();
+    const asksNow = (p) => {
+      if (!project.hasLogin || currentUser === null) return false;
+      if (signInAddress(p.url(), baseURL)) return true;
+      if (!looking.has(p)) looking.set(p, withTimeout(p.locator(PASSWORD_FIELD).count(), 2000, 'the look').then((n) => n > 0, () => false).finally(() => looking.delete(p)));
+      return looking.get(p);
+    };
+    // What the script reads, as it is at that moment: the page, its address, the user, what is wrong with it, whether it
+    // asks for a sign-in, and, for a locator that looks inside a frame, the error a frame of that page answered. loose:
+    // the plain reads outside a check (in setup, in a step, between the calls) on a page that was in error or asked for
+    // a sign-in, whose values a later check may compare.
     const inFrame = (l) => /\b(frameLocator|contentFrame)\(/.test(String(l));
-    const see = (p, l) => ({ page: p, url: p.url(), x: problemOf(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
-    const loose = readList(see, (r) => r.raw && r.x && watched);
+    const see = (p, l) => ({ page: p, url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
+    const loose = readList(see, (r) => r.raw && (r.x || r.asks) && watched);
+    // The users the clip met a sign-in page as, with where. Whether their sign-in holds is asked once the script has
+    // ended (signInHolds), so an app that allows one session per user never loses the clip's.
+    const doubted = new Map();
+    const doubt = async (...reads) => { for (const r of reads) if ((await r.asks) && !doubted.has(r.user)) doubted.set(r.user, pathOfURL(r.url)); };
     const told = (x) => (x.kind === 'browser' ? `the app stopped answering at ${x.path} (${x.why}: the browser showed its own error page)` : `${x.path} answered ${x.status} (${whyOf(x.status)})`);
     // Whether the app is up, asked at most once per kind in a run:
     // - on a page that is not the ready page: the user's ready page, in a browser context of its own loaded
@@ -1134,7 +1156,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
           if (!demo && project.hasLogin && placeOf(p.url()) !== placeOf(target)) {
-            return signInPage(p.url())
+            return signInAddress(p.url(), baseURL)
               ? `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`
               : `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)`;
           }
@@ -1153,8 +1175,6 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // What a failed probe means: the app or the account is down, or (a ready page that sends a signed-in user
     // elsewhere) the runner could not tell.
     const downWhy = (down) => (/set ready\.path/.test(down) ? 'so the runner could not tell whether the app is up' : 'the app or this account is down');
-    // A sign-in page, by its address: what a lost session is sent to.
-    const signInPage = (u) => signInAddress(u, baseURL);
     // Any HTTP answer from the server (a connection that did not fail): the app is up, whatever the page says.
     const serverAnswers = (u) => new Promise((resolve) => {
       let url;
@@ -1196,6 +1216,34 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         probed.set(kind, { at: Date.now(), down: await ask() });
       }
       return { down: probed.get(kind).down, onReady, kind };
+    };
+    // Whether a user's sign-in holds at all: a fresh one through the loader, never the clip's, opened on the user's ready
+    // page beside a signed-out visitor. null when it holds (the page the clip met sends a signed-in user to sign in),
+    // { lost } when both get the same sign-in page, { why } when it cannot be told.
+    const signInHolds = async (key) => {
+      const id = key === '(default)' ? null : key;
+      const r = readyOf(id);
+      let ctx = null;
+      const ask = async () => {
+        if (typeof r.path !== 'string') throw new Error('the config names no ready path');
+        const file = path.join(stateDir, `again-${randomUUID()}.json`);
+        const got = await loaderAsync(['login', ...(id ? [id] : []), '--state', file], 120000);
+        if (got.code !== 0 || !existsSync(file)) throw new Error(`a second sign-in failed: ${tail(got.err || got.out)}`);
+        ctx = await browser.newContext({ ...project.contextOptions, baseURL, storageState: file });
+        await keepLocal(ctx, baseURL);
+        for (const h of project.helpers) if (existsSync(h)) await ctx.addInitScript({ path: h });
+        const p = await ctx.newPage();
+        const timeoutMs = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
+        const res = await p.goto(joinURL(baseURL, r.path), { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20000) });
+        const ready = !r.waitFor || await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false);
+        const said = await besideVisitor(browser, p, { baseURL, ready: { ...r, timeoutMs }, contextOptions: project.contextOptions, helpers: project.helpers.filter((h) => existsSync(h)) });
+        if (said === 'lost') return { lost: `a fresh sign-in gets, at ${r.path}, the same sign-in page as a signed-out visitor (${pathOfURL(p.url())})` };
+        if (res && res.status() >= 400 && !configAllowed(id, res.status())) throw new Error(`the ready page ${r.path} answered ${res.status()}`);
+        if (said === 'same') throw new Error(`the ready page ${r.path} is the same for a signed-out visitor`);
+        if (!ready) throw new Error(`the ready page ${r.path} never showed "${r.waitFor}"`);
+        return null;
+      };
+      try { return await withTimeout(ask(), 180000, 'the look at the ready page'); } catch (e) { return { why: firstLine(e.message) }; } finally { if (ctx) await ctx.close().catch(() => {}); }
     };
     // What the pages a check read mean for its outcome: 'passed', 'failed' (a real comparison failed) or
     // 'broken' (no verdict). An error the script's allowStatus lists is the claim: judged as any page.
@@ -1381,27 +1429,40 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         // clip holds for tickHold.)
         if (!passMode || !ok) await pause(500);
       };
+      const went = new Set();
+      opened = went;
       const { outcome, e } = await outcomeOf();
+      opened = null;
       live();
-      // The check is judged on what it read, as it was then: the pages of its expects and of its plain reads, closed or
-      // left since or not, and its `at`. One that read nothing is judged on the first page (a broken one on every open
-      // page, as a step is), so a tab left open on an error never judges a check that did not look at it.
-      const { list } = reads;
+      await Promise.all([...reads.list, ...loose.list].map((r) => r.asks));
+      // The check is judged on the pages it read, through an expect() or a plain read, each as it was then, closed or left
+      // since or not, and on its `at`. The values it compared say more:
+      const compared = own.subjects.filter((v) => !pageOfSubject(v) && typeof v !== 'function');
+      const gave = (v, r) => r.value !== undefined && (sameValue(r.value, v) || (Array.isArray(r.value) && r.value.length === v));
+      // - a plain read of a page in error does not count when the check read that address again, well, and never compared
+      //   what the first read gave: a page it waited for by hand;
+      const waitedFor = (r, i) => r.raw && r.x && !compared.some((v) => typeof v !== 'boolean' && gave(v, r)) && reads.list.slice(i + 1).some((o) => o.page === r.page && o.url === r.url && o.user === r.user && !o.x);
+      const list = reads.list.filter((r, i) => !waitedFor(r, i));
       if (place && !list.some((r) => r.page === place.page())) list.push(see(place.page(), place));
-      // A plain value the check compares and did not read itself came from the script before it. The page it was read
-      // on counts when the script read that very value there (or a list that long); when it read only other values on a
-      // page in error, the runner cannot tell (a value worked out from one, or an unrelated look), and says so.
       const readHere = list.filter((r) => r.raw);
-      const equal = (a, b) => { try { return isDeepStrictEqual(a, b); } catch { return false; /* a getter that throws */ } };
-      const from = (v, rs) => rs.filter((r) => r.value !== undefined && (equal(r.value, v) || (Array.isArray(r.value) && r.value.length === v)));
-      const values = own.subjects.filter((v) => !pageOfSubject(v) && typeof v !== 'function' && !from(v, readHere).length);
-      const earlier = values.flatMap((v) => from(v, loose.list));
+      // - a value none of its reads gave counts for the page a step read that very value on (a true or false only when the
+      //   check made no plain read it could come from), and else for the pages the check opened (a goto()'s status).
+      const others = compared.filter((v) => !readHere.some((r) => gave(v, r)));
+      const traced = (v) => (typeof v === 'boolean' && readHere.length ? [] : loose.list.filter((r) => gave(v, r)));
+      const earlier = others.flatMap(traced);
       list.push(...earlier);
-      const unsure = values.length && !readHere.length && !earlier.length ? worst(loose.list.map((r) => r.x)) : null;
-      const guess = () => (outcome === 'broken' ? context.pages() : watched ? [page] : [...new Set([page, ...context.pages().filter((p) => (navAt.get(p) || 0) > callMarks.previous)])]);
-      const extra = await pageRule(label, outcome, list.length ? list.map((r) => r.x) : guess().map(problemOf));
+      if (others.some((v) => !traced(v).length)) for (const p of went) if (!list.some((r) => r.page === p)) list.push(see(p));
+      // Where such a value may come from all the same: the runner cannot tell, and says so.
+      const maybe = readHere.length
+        ? [...loose.list, ...reads.list.filter(waitedFor)].filter((r) => others.some((v) => typeof v === 'boolean' && gave(v, r)))
+        : others.length && !earlier.length ? [...loose.list] : [];
+      // One that read nothing is judged on the first page (a broken one on every open page, as a step is).
+      if (!list.length) list.push(...(outcome === 'broken' ? context.pages() : watched ? [page] : [...new Set([page, ...context.pages().filter((p) => (navAt.get(p) || 0) > callMarks.previous)])]).map((p) => see(p)));
+      await doubt(...list, ...maybe, ...(outcome === 'broken' ? context.pages().map((p) => see(p)) : []));
+      const extra = await pageRule(label, outcome, list.map((r) => r.x));
       if (outcome !== 'broken') {
-        if (unsure) console.log(`NOTE: check "${label}" compares a value the script had before it, and the script had read a page in error (${told(unsure)}): the runner cannot tell whether the value came from there. Read the value under test inside the check`);
+        const unsure = worst(maybe.map((r) => r.x));
+        if (unsure) console.log(`NOTE: check "${label}" compares a value the script may have read on a page in error (${told(unsure)}): the runner cannot tell whether it came from there. Read the value under test inside the check, through a locator`);
         for (const f of new Set(list.map((r) => r.frame).filter(Boolean))) console.log(`NOTE: check "${label}" looked inside a frame, and a frame of that page ${f}: the runner judges pages, not their frames, so see that the check proves its claim on a frame that loaded`);
       }
       if (outcome === 'broken') throw e instanceof ScriptError || e instanceof NotRun ? e : notVerdict(e);
@@ -1454,6 +1515,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       currentUser = user === false ? null : user;
       await page.goto(start || spec.start || '/');
       await page.waitForLoadState('domcontentloaded');
+      await doubt(see(page));
       if (noting()) signedIn(user === false ? false : user || project.defaultUser || null);
       log(`now signed in as ${user === false ? 'nobody (signed out)' : user || 'the default user'}`);
     };
@@ -1487,6 +1549,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     if (!watched) console.log(`NOTE: the runner cannot watch what a script reads with Playwright ${pw.version}, so a check on a plain value (a count(), an isVisible()) is judged on the first page and the pages opened since the step before it. Read the value under test through a locator in an expect()`);
     const args = { page, context, request, baseURL, expect, step: guarded('step', step), check: guarded('check', check), chapter: guarded('chapter', chapter), loginAs: guarded('loginAs', loginAs), pause, readout, stamp: localStamp() };
     let recording = false;
+    let ruleBroken = false;
     try {
       if (spec.setup) { log('setup (not recorded)'); await during(loose, () => spec.setup({ page, context, request, baseURL, expect, stamp: args.stamp })); }
       if (wantTrace) await context.tracing.start({ screenshots: false, snapshots: true });
@@ -1539,6 +1602,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         }
         if (missed) console.log(`NOTE: the ready signal did not show on the start page (${missed}); ${replay ? 'replaying' : 'recording'} anyway`);
       }
+      await doubt(see(page));
 
       if (!replay) {
         await page.screencast.start({ path: partial.raw, size, fps: 25 });
@@ -1593,6 +1657,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         status = 'SCRIPT_ERROR';
         detail = firstLine(e?.message ?? e) || 'the script threw an error with no message';
         log(`script error: ${detail}`);
+        ruleBroken = e instanceof ScriptError;
         await leaveEvidence(errorTag);
       }
     }
@@ -1605,10 +1670,25 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       await page.screencast.stop().catch(() => {});
       recordMs = Math.max(1, Date.now() - recordStart);
     }
+    // The pages still open count too: one that moved on to the sign-in page after it was read, or where a step found no
+    // button. A rule the script broke stays its own error.
+    if (status !== 'NOT_RUN' && !ruleBroken) await doubt(...context.pages().map((p) => see(p)));
     // A run that never started recording saves no trace. One that did saves it under its hidden name, which
     // becomes the trace's name only with this run's mp4.
     if (wantTrace) await context.tracing.stop(recording ? { path: partial.trace } : {}).catch(() => {});
     await context.close().catch(() => {});
+    for (const [user, at] of status === 'NOT_RUN' ? [] : doubted) {
+      const who = user === '(default)' ? 'the default user' : user;
+      log(`the clip met a sign-in page (${at}) as ${who}: signing in once more, apart from it, to see whether the sign-in holds`);
+      const said = await signInHolds(user);
+      if (said?.lost) {
+        status = 'NOT_RUN';
+        detail = `the sign-in of ${who} did not hold: ${said.lost}, so nothing the clip read as this user was judged. Fix the sign-in (the loader's smoke shows it), then run this again`;
+        log(`not run: ${detail}`);
+        break;
+      }
+      if (said) console.log(`NOTE: the clip met a sign-in page (${at}) as ${who}, and the runner cannot tell whether the sign-in holds (${said.why}): the result stands. See that this user's ready page opens signed in`);
+    }
     await browser.close().catch(() => {});
     browser = null;
     // An expect() or an action the script did not await, which failed during the run or as the browser

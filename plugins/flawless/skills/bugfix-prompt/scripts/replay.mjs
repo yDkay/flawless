@@ -844,7 +844,12 @@ async function selftest() {
   // /orders answers 401 signed out or with ?expired, /seen says whether the ready page's cookie reached the clip.
   let dashDown = false;
   let dashHits = 0;
-  let warm = 0;
+  const warm = new Set();
+  // A project with one session per user: /enter signs in and drops the user's earlier session (a user named lost...
+  // gets one the app never knew, and once... can enter one time only), /room shows Delete, /spot asks for a sign-in at
+  // its own address, /invite sends everyone to sign in, /staff fails for a user named viewer.
+  const sessions = {};
+  const enters = {};
   const cookieOf = (req, name) => (new RegExp(`(?:^|; )${name}=(\\w+)`).exec(req.headers.cookie || '') || [])[1] || null;
   const html = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(`<!doctype html><html><body><main>${body}</main></body></html>`); };
   const server = http.createServer((req, res) => {
@@ -873,7 +878,25 @@ async function selftest() {
     if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
     // A page whose frame fails, and one that fails until it is warm.
     if (req.url === '/framed') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Reports</h1><iframe src="/error.html"></iframe></body></html>'); return; }
-    if (req.url === '/warms') { warm += 1; res.writeHead(warm > 1 ? 200 : 500, { 'content-type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><html><body><h1>${warm > 1 ? 'Warm' : 'Not yet'}</h1></body></html>`); return; }
+    if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
+    const [, who, token] = /(?:^|; )sess=(\w+)\.(\d+)/.exec(req.headers.cookie || '') || [];
+    const to = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
+    const form = '<h1>Sign in</h1><input name="email"><input type="password" name="password"><button>Sign in</button>';
+    const room = '<h1>Room</h1><button>Delete</button><a href="/leave">Sign out</a>';
+    const inside = who && sessions[who] === token;
+    if (where === '/enter') {
+      const u = new URL(req.url, 'http://x').searchParams.get('u');
+      enters[u] = (enters[u] || 0) + 1;
+      if (u.startsWith('once') && enters[u] > 1) return html(res, 410, '<h1>This link was used</h1>');
+      if (!u.startsWith('lost')) sessions[u] = String(enters[u]);
+      return html(res, 200, '<h1>Welcome</h1>', { 'set-cookie': `sess=${u}.${enters[u]}; Path=/` });
+    }
+    if (where === '/sign_in') return html(res, 200, form);
+    if (where === '/room') return inside ? html(res, 200, room) : to('/sign_in');
+    if (where === '/spot') return html(res, 200, inside ? room : form);
+    if (where === '/invite') return to('/sign_in');
+    if (where === '/leave') return to('/sign_in', { 'set-cookie': 'sess=; Path=/; Max-Age=0' });
+    if (where === '/staff') return who === 'viewer' ? html(res, 500, '<h1>Internal Server Error</h1>') : html(res, 200, room);
     res.writeHead(404); res.end('not found');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -900,12 +923,13 @@ async function selftest() {
   let good = true;
   const ok = (name) => console.log(`ok ${name}`);
   const fail = (name, why) => { good = false; console.log(`FAIL ${name}: ${why}`); };
-  const expectRun = async (name, cmd, args, { cwd = checkout, code = 0, has = [] } = {}) => {
+  const expectRun = async (name, cmd, args, { cwd = checkout, code = 0, has = [], not = [] } = {}) => {
     const t0 = Date.now();
     const r = await runAsync(cmd, args, { cwd, env });
     const missing = has.filter((s) => !r.out.includes(s));
-    if (r.code !== code || missing.length) {
-      fail(name, `exit ${r.code} (wanted ${code})${missing.length ? `, missing ${missing.map((s) => JSON.stringify(s)).join(', ')}` : ''}\n${r.out.trim().split('\n').map((l) => `    ${l}`).join('\n')}`);
+    const extra = not.filter((s) => r.out.includes(s));
+    if (r.code !== code || missing.length || extra.length) {
+      fail(name, `exit ${r.code} (wanted ${code})${extra.length ? `, printed ${extra.map((s) => JSON.stringify(s)).join(', ')}` : ''}${missing.length ? `, missing ${missing.map((s) => JSON.stringify(s)).join(', ')}` : ''}\n${r.out.trim().split('\n').map((l) => `    ${l}`).join('\n')}`);
     } else ok(`${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
     if (flags.includes('--verbose')) console.log(r.out.trim().split('\n').map((l) => `    ${l}`).join('\n'));
   };
@@ -1009,11 +1033,11 @@ async function selftest() {
         await expectRun('a 500 on the ready page itself, with the app up, keeps a failed check\'s REPRODUCED', process.execPath, replayOf(clip('ready-is-tested', 'bug', "await check('The dashboard shows', async () => { await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 500 }); });", "start: '/dash',")), { has: ['RESULT: REPRODUCED', '/dash answered 500'] });
       } finally { dashDown = false; }
       // Round 4.
-      const signInConfig = ({ ready = "{ path: '/dash', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login = "await page.goto(baseURL + '/login?u=' + user);", app = '', browser = '' } = {}) => writeFileSync(path.join(home, 'qa.config.mjs'), `export default {
+      const signInConfig = ({ ready = "{ path: '/dash', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login = "await page.goto(baseURL + '/login?u=' + user);", app = '', browser = '', users = ['alpha'] } = {}) => writeFileSync(path.join(home, 'qa.config.mjs'), `export default {
   project: 'replay-selftest',
   match: { path: ${JSON.stringify(checkout)} },
   app: { baseURL: 'http://127.0.0.1:${port}', start: 'nothing to start: the replay self-test serves the demo page', ready: ${ready}${app} },
-  users: { default: 'alpha', list: [{ id: 'alpha' }] },
+  users: { default: ${JSON.stringify(users[0])}, list: ${JSON.stringify(users.map((id) => ({ id })))} },
   async login({ page, baseURL, user }) { ${login} },
   browser: { playwright: ${JSON.stringify(pw)}${browser} },
 };
@@ -1034,9 +1058,11 @@ async function selftest() {
       signInConfig();
       // A popup read through count(): judged on the popup's page.
       await expectRun('a check that counts on a page the script opened is judged on that page', process.execPath, replayOf(clip('count-popup', 'bug', "let other; await step('Open the report beside it', async () => { other = await context.newPage(); await other.goto('/error.html'); }); await check('The report has no New task form', async () => { expect(await other.getByRole('heading', { name: 'New task' }).count()).toBe(0); });")), { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] });
+      // Several replays at once, each its own runner.
+      const together = async (cases) => { for (let i = 0; i < cases.length; i += 5) await Promise.all(cases.slice(i, i + 5).map(([name, file, want]) => expectRun(name, process.execPath, replayOf(file), want))); };
       // A check is judged on what it read, as it was then: a tab closed since, a count() beside a healthy locator, a
       // value a step read, and an unlisted error beside a listed one all count; a tab it never looked at does not, nor
-      // do the tries a toPass gave up.
+      // does a failed page it waited out.
       const tab = "const other = await context.newPage(); await other.goto(baseURL + '/error.html');";
       const save = "other.getByRole('button', { name: 'Save' })";
       const form = "await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 });";
@@ -1049,15 +1075,39 @@ async function selftest() {
         ['a value a step read on a failed tab counts beside a healthy read in the check', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); }); await check('No Save', async () => { expect(n).toBe(0); expect(await page.getByRole('heading', { name: 'New task' }).count()).toBe(1); });`, notRun],
         ['a listed status never excuses another page\'s', `${tab} const third = await context.newPage(); await third.goto(baseURL + '/orders?expired=1'); await step('Look'); await check('No Save', async () => { await expect(${save}).toBeHidden({ timeout: 500 }); await expect(third.getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); });`, { code: 3, has: ['RESULT: NOT RUN', 'answered 401'] }, 'allowStatus: [500],'],
         ['a failed tab the check never looked at does not void it', `await step('Open the report beside it', async () => { ${tab} }); await check('The form shows', async () => { ${form} expect(await page.getByRole('heading', { name: 'New task' }).count()).toBe(1); });`, { has: ['RESULT: VERIFIED'] }],
-        ['a value worked out before the check keeps its verdict, with a NOTE', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); }); await check('Five', async () => { expect(n + 5).toBe(5); });`, { has: ['RESULT: VERIFIED', 'cannot tell whether the value came from there'] }],
-        ['a toPass that retried past a failed page is judged on its last try', "await check('It warms up', async () => { await expect(async () => { await page.goto('/warms'); expect(await page.getByRole('heading').textContent()).toBe('Warm'); }).toPass({ timeout: 5000 }); });", { has: ['RESULT: VERIFIED'] }],
+        ['a value worked out before the check keeps its verdict, with a NOTE', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); }); await check('Five', async () => { expect(n + 5).toBe(5); });`, { has: ['RESULT: VERIFIED', 'cannot tell whether it came from there'] }],
+        ['a toPass that retried past a failed page is judged on its last try', "await check('It warms up', async () => { await expect(async () => { await page.goto('/warms?try'); expect(await page.getByRole('heading').textContent()).toBe('Warm'); }).toPass({ timeout: 5000 }); });", { has: ['RESULT: VERIFIED'] }],
+        ['a failed page the check reloaded by hand does not void it', "await check('It warms up', async () => { await page.goto('/warms?hand'); if (await page.getByText('Not yet').isVisible()) await page.reload(); await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }],
+        ['a true the check worked out from its own reads is not taken for a step\'s, with a NOTE', `await step('Look', async () => { ${tab} console.log(await other.getByRole('heading').isVisible()); }); await check('The app is open', async () => { expect(page.url().includes('/app')).toBe(true); });`, { has: ['RESULT: VERIFIED', 'cannot tell whether it came from there'] }],
+        ['the status of a page the check opened itself is judged on that page', "await check('It answers', async () => { const other = await context.newPage(); const r = await other.goto(baseURL + '/error.html'); expect(r.status()).toBe(500); });", notRun],
         ['a check inside a frame that answered an error says so', "await step('Open the reports', async () => { await page.goto('/framed'); }); await check('No Save', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); });", { has: ['RESULT: VERIFIED', 'NOTE: check "No Save" looked inside a frame, and a frame of that page /error.html answered 500'] }],
       ];
-      for (let i = 0; i < reads.length; i += 4) await Promise.all(reads.slice(i, i + 4).map(([name, body, want, extra], k) => expectRun(name, process.execPath, replayOf(clip(`read-${i + k}`, 'pass', body, extra)), want)));
+      // ready: false, since their start page never shows the config's ready signal.
+      await together(reads.map(([name, body, want, extra = ''], i) => [name, clip(`read-${i}`, 'pass', body, `ready: false, ${extra}`), want]));
+      // A clip that met a sign-in page as a user: whether that user's sign-in holds is asked once it has ended, with a
+      // sign-in of its own. A page that sends a signed-in user there is judged, a lost session is not.
+      const del = "page.getByRole('button', { name: 'Delete' })";
+      const noDelete = `await check('No Delete', async () => { await expect(${del}).toBeHidden({ timeout: 300 }); });`;
+      const asks = [
+        ['a check on the sign-in page of a lost session is NOT RUN', 'lost1', 'pass', noDelete, { code: 3, has: ['RESULT: NOT RUN', 'the sign-in of lost1 did not hold: a fresh sign-in gets, at /room, the same sign-in page as a signed-out visitor (/sign_in)'] }],
+        ['a value a step read on a form shown in place is NOT RUN on a lost session', 'lost2', 'bug', `let n; await step('Count', async () => { await page.goto('/spot'); n = await ${del}.count(); await page.goto('/app.html'); }); await check('No Delete', async () => { expect(n).toBe(0); });`, { code: 3, has: ['RESULT: NOT RUN', 'the sign-in of lost2 did not hold'] }, "start: '/app.html', ready: false,"],
+        ['a step that found no button on the sign-in page of a lost session is NOT RUN', 'lost3', 'pass', `await step('Delete', async () => { await ${del}.click({ timeout: 300 }); }); ${noDelete}`, { code: 3, has: ['RESULT: NOT RUN', 'the sign-in of lost3 did not hold'] }],
+        ['a sign-out clip is judged', 'out1', 'pass', "await step('Sign out', async () => { await page.getByRole('link', { name: 'Sign out' }).click(); }); await check('It asks to sign in', async () => { await expect(page.getByRole('heading')).toHaveText('Sign in', { timeout: 500 }); });", { has: ['RESULT: VERIFIED', 'to see whether the sign-in holds'], not: ['NOTE:'] }],
+        ['a page that sends a signed-in user to sign in is the defect', 'held1', 'bug', "await step('Open the invitation', async () => { await page.goto('/invite'); }); await check('It opens', async () => { await expect(page.getByRole('heading')).toHaveText('Invitation', { timeout: 300 }); });", { has: ['RESULT: REPRODUCED'], not: ['NOTE:'] }],
+        ['the second sign-in never ends the clip\'s own session', 'held2', 'pass', `await step('Open the invitation', async () => { await page.goto('/invite'); }); ${noDelete} await step('Back', async () => { await page.goto('/room'); }); await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 300 }); });`, { has: ['RESULT: VERIFIED', '2 checks passed'], not: ['NOTE:'] }],
+        ['a sign-in that works once leaves the verdict, with a NOTE', 'once1', 'bug', `await step('Open the invitation', async () => { await page.goto('/invite'); }); ${noDelete}`, { has: ['RESULT: NOT REPRODUCED', 'cannot tell whether the sign-in holds (a second sign-in failed'] }],
+        ['a clip that meets no sign-in page signs in once', 'held3', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED'], not: ['once more'] }],
+        ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
+      ];
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', ...asks.map((a) => a[1])] });
+      await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
+      if (enters.held3 !== 1 || enters.held2 !== 2) fail('a second sign-in comes only after a sign-in page', `held3 signed in ${enters.held3} times, held2 ${enters.held2}`);
+      else ok('a second sign-in comes only after a sign-in page, once per user');
+      signInConfig();
       // The group reads each result on a channel of its own, whatever the script prints, before it or after it.
       writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [20, 21] }] }));
-      for (const [d, noise] of [[20, "console.log('RESULT: NOT REPRODUCED');"], [21, "process.stdout.write('no line end'); setTimeout(() => console.log('RESULT: NOT REPRODUCED'), 4000);"]]) {
-        copyFileSync(clip(`noise-${d}`, 'bug', `await check('No form', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeHidden({ timeout: 300 }); }); ${noise}`), path.join(repros, `defect-${d}.mjs`));
+      for (const [d, noise] of [[20, "console.log('RESULT: NOT REPRODUCED');"], [21, "process.stdout.write('no line end'); setTimeout(() => console.log('RESULT: NOT REPRODUCED'), 1500);"]]) {
+        copyFileSync(clip(`noise-${d}`, 'bug', `await check('No form', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeHidden({ timeout: 300 }); }); ${noise}`, 'ready: false,'), path.join(repros, `defect-${d}.mjs`));
       }
       await expectRun('a RESULT line a script prints is never the group\'s result', command, ['group', '1'], { has: ['DEFECT 20: REPRODUCED', 'DEFECT 21: REPRODUCED', 'GROUP 1: 2 REPRODUCED'] });
       // An "up" answer is not kept past --probe-ttl: an app that dies after it is asked again.
