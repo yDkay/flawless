@@ -176,7 +176,8 @@ here at the start. An unanswered question never holds a step (below).
   config (a repo config's only after that yes; run it when the yes
   comes, before the step 2 lead) and the run `sandbox` (item 3), run
   `node "<skill dir>/scripts/qa-config.mjs" migrate <base sha> --head <HEAD sha>`
-  (Bash timeout 600000; `<HEAD sha>` is the one item 1 recorded). It
+  (Bash timeout 600000; `<HEAD sha>` is the sha the run records now: item
+  1's, or the newer one the run has taken since). It
   applies only the migration files the branch adds
   since the merge base, in the working tree, committed or not
   (`references/config.md`, `app.migrate`), never the base branch's own
@@ -193,10 +194,12 @@ here at the start. An unanswered question never holds a step (below).
   that need the schema are ⬜ with its line. A line that quotes the
   apply's own words (`after it said "FAILED ..."`) is exit 1's finding
   when those are about one of the branch's migration files. When the line starts
-  `UNKNOWN the checkout`, it is no outage but the served-code check's
-  miss (`references/local-qa.md`, The served code): act on it as that
-  section says, and run `migrate` again only once the branch is back,
-  with the sha recorded then. Any other exit (64, or a signal's) is not
+  `UNKNOWN the checkout`, it is no outage. The same branch at a newer sha,
+  before the step 2 lead: no hold, run `migrate` again with that sha
+  (step 2 checks the checklist against it); later, the step's own rule
+  for moved commits first. Another branch: ask for the run's branch back
+  in the one question message, with `HOLD (branch changed)` only once no
+  lead runs, then run `migrate` again. Any other exit (64, or a signal's) is not
   the branch's either: the same as exit 2. With exit 1 or 2, a line that
   ends `stop it with: kill -TERM -<pid>` says part of an apply still
   runs: that is the user's step, never a command of yours and no defect

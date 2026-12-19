@@ -409,8 +409,8 @@ sent message), a read below the UI counts as evidence:
 
 When the branch adds a migration and the stack does not apply them on
 its own, the session applies the branch's own new ones before the
-cases, with `<cfg> migrate <base sha> --head <sha>` (`<sha>` is the run's
-`HEAD`, step 0 item 3; `references/config.md`): only
+cases, with `<cfg> migrate <base sha> --head <sha>` (`<sha>` is the sha under
+test: step 0 item 3's, in a re-test `<head sha>`; `references/config.md`): only
 with `app.migrate` in the config and writes allowed (`data.belowUiWrites`
 `sandbox`, and `data.sharedDatabase` true when the database is not on
 this machine; else exit 4's handling below, without running it),
@@ -428,7 +428,8 @@ line. A line that quotes the apply's own words (`after it said "FAILED
 ..."`) is exit 1's finding when those are about one of the branch's
 migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
 `SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
-`migrate` again only once the branch is back. Any other exit (64, or a
+`migrate` again only once the branch is back. At step 0, the same branch
+at a newer sha starts step 0 again from item 1 instead. Any other exit (64, or a
 signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
 it with: kill -TERM -<pid>` says part of an apply still runs: that is the
 user's step, never a command of yours and no defect of the branch. Give

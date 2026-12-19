@@ -121,7 +121,8 @@ it, Whose step). Then:
   reset or keep) takes the default the row names, or else the one that
   keeps testing, and is never a HOLD. A migration the branch adds that
   the database lacks is step 0's `<loader> migrate` command, `--head`
-  included, run once more now and read as step 0 reads it, unless the
+  (the sha the run records now) included, run once more now and read as
+  step 0 reads it, unless the
   run's base is uncertain: then no migration is applied in
   this run, and the items that need it are ⬜ as `references/hosts.md`
   (The base sha) says. A column or a table the branch
