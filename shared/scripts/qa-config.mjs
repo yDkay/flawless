@@ -983,20 +983,21 @@ async function signIn(cfg, root, user) {
 // ---------- a sign-in that did not hold ----------
 // A lost session answers like any page: a 200, often with the ready selector on it. Nor is a move off the ready
 // path proof: an app may send a signed-in user on (/ to /dashboard). What proves it lost is that the user gets the
-// very sign-in page a signed-out visitor gets. So: the ready path gives the user a page that asks for a sign-in (it
+// very sign-in page a signed-out visitor gets: the ready path gives the user a page that asks for a sign-in (it
 // moved to an address that reads so, or shows a password field), and a visitor with no session, in a browser
 // context of its own, ends at the same address with the same fields, buttons and links (the same text, on a page
-// with none). The visitor is opened only for such a page. Anything else, a page that does not open or a look that
-// breaks included, says nothing: null.
-const SIGN_IN_ADDRESS = /(^|[/_#!-])(log[-_]?(in|on)|sign[-_]?(in|on)|auth|sso|session)([/_?#.-]|$)/i;
+// with none). smoke asks it of the ready page it has open, and the clip runner of a fresh sign-in.
+const SIGN_IN = /(^|[/_#!-])(log[-_]?(in|on)|sign[-_]?(in|on)|auth|sso|session)([/_?#.-]|$)/i;
+const PASSWORD_FIELD = 'input[type="password"]:visible';
 // An address without its query; a hash router's route (#/login) is part of it.
 const routeOf = (u) => { const x = new URL(u); return { origin: x.origin, route: `${x.pathname.replace(/\/+$/, '') || '/'}${/^#!?\//.test(x.hash) ? x.hash.split('?')[0] : ''}` }; };
+const signInAddress = (u, baseURL) => SIGN_IN.test(pathUnder(u, baseURL) + (/#.*/.exec(routeOf(u).route)?.[0] || ''));
 const sameRoute = (a, b) => { const x = routeOf(a); const y = routeOf(b); return x.origin === y.origin && x.route === y.route; };
-async function asksToSignIn(page, asked) {
+async function asksToSignIn(page, baseURL, asked) {
   // An app that checks the session in the browser moves on a moment after it loads.
   await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
-  if (!sameRoute(page.url(), asked) && SIGN_IN_ADDRESS.test(routeOf(page.url()).route)) return true;
-  return (await page.locator('input[type="password"]:visible').count()) > 0;
+  if (!sameRoute(page.url(), asked) && signInAddress(page.url(), baseURL)) return true;
+  return (await page.locator(PASSWORD_FIELD).count()) > 0;
 }
 const CONTROLS = ['input', 'select', 'textarea', 'button', 'a[href]', '[role="button"]', '[role="link"]'].map((c) => `${c}:visible`).join(', ');
 // What a person can fill, click or follow on a page; with nothing of the kind, its text.
@@ -1008,34 +1009,49 @@ const controlsOf = async (page) => {
   const text = list.length ? '' : (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim();
   return text ? [`text ${text}`] : list;
 };
-// The same controls. Where both show a password field, one may have a few more (a cookie banner, a "session expired"
-// notice); with none, a page that differs at all may be the signed-in one (its sign-out link).
-const sameControls = (a, b) => {
-  const [few, many] = a.length <= b.length ? [a, b] : [b, a];
-  return few.length > 0 && few.every((c) => many.includes(c)) && (few.length === many.length || few.some((c) => c.startsWith('INPUT password ')));
+// The visitor's controls and the user's. Where both show a password field, either may have a few more (a cookie banner, a
+// "session expired" notice), but a link only the user has is a signed-in page's. With no password field, a page that
+// differs at all may be the signed-in one.
+const sameControls = (visitor, user) => {
+  const [few, many] = visitor.length <= user.length ? [visitor, user] : [user, visitor];
+  if (!few.length || !few.every((c) => many.includes(c))) return false;
+  return few.length === many.length || (few.some((c) => c.startsWith('INPUT password ')) && !user.some((c) => c.startsWith('A ') && !visitor.includes(c)));
 };
-async function lostSession(browser, page, cfg, ready) {
-  if (typeof cfg.login !== 'function') return null;
-  const asked = cfg.app.baseURL + ready.path;
+// What the ready path gave a user, open in page, beside what it gives a visitor: 'lost' (the same sign-in page), 'same'
+// (the same page, which asks nobody to sign in: it says nothing of the session) or 'holds' (another page). Throws when
+// it cannot look. app: { baseURL, ready, contextOptions, helpers }.
+async function besideVisitor(browser, page, { baseURL, ready, contextOptions, helpers }) {
+  const asked = baseURL + ready.path;
   const signal = async (p) => !ready.waitFor || (await p.locator(ready.waitFor).count()) > 0;
-  let context = null;
+  const asks = await asksToSignIn(page, baseURL, asked);
+  const context = await browser.newContext({ ...contextOptions, baseURL, storageState: undefined });
   try {
-    if (!(await asksToSignIn(page, asked))) return null;
-    context = await browser.newContext({ ...cfg.browser.contextOptions, baseURL: cfg.app.baseURL, storageState: undefined });
-    for (const h of cfg.browser.helpers) await context.addInitScript({ path: h });
-    await keepLocal(context, cfg.app.baseURL);
+    for (const h of helpers) await context.addInitScript({ path: h });
+    await keepLocal(context, baseURL);
     const visitor = await context.newPage();
     await visitor.goto(asked, { waitUntil: 'domcontentloaded', timeout: Math.min(ready.timeoutMs, 20000) });
-    // Either page may still be drawing itself: they must match within 3 s, and still match a second later. A loading
-    // text that is still there says nothing.
-    const matches = async () => (await asksToSignIn(visitor, asked)) && sameRoute(visitor.url(), page.url()) && (await signal(visitor)) === (await signal(page))
+    // Either page may still be drawing itself: they must match within 3 s, and still match a second later. A visitor
+    // whose page went quiet at another address has its answer. A loading text that is still there says nothing.
+    const matches = async () => (await asksToSignIn(visitor, baseURL, asked)) === asks && sameRoute(visitor.url(), page.url()) && (await signal(visitor)) === (await signal(page))
       && sameControls(await controlsOf(visitor), await controlsOf(page)) && !(ready.goneText && (await page.locator('body').innerText()).includes(ready.goneText));
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    for (const t0 = Date.now(); !(await matches()); await wait(250)) if (Date.now() - t0 > 3000) return null;
+    for (const t0 = Date.now(); !(await matches()); await wait(250)) {
+      const quiet = await visitor.waitForLoadState('networkidle', { timeout: 100 }).then(() => true, () => false);
+      if (Date.now() - t0 > 3000 || (quiet && !sameRoute(visitor.url(), page.url()))) return 'holds';
+    }
     await wait(1000);
-    if (!(await matches())) return null;
-    return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${pathUnder(page.url(), cfg.app.baseURL)}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
-  } catch { return null; } finally { if (context) await context.close().catch(() => {}); }
+    return !(await matches()) ? 'holds' : asks ? 'lost' : 'same';
+  } finally { await context.close().catch(() => {}); }
+}
+// smoke's question, asked only of a page that asks for a sign-in: null, or what to print. A look that breaks or takes
+// too long (a page whose script never yields) says nothing.
+async function lostSession(browser, page, cfg, ready) {
+  if (typeof cfg.login !== 'function') return null;
+  const app = { baseURL: cfg.app.baseURL, ready, contextOptions: cfg.browser.contextOptions, helpers: cfg.browser.helpers };
+  const within = (look, ms) => withTimeout(look, ms, 'the look at the ready page').catch(() => null);
+  if (!(await within(asksToSignIn(page, app.baseURL, app.baseURL + ready.path), 5000))) return null;
+  if ((await within(besideVisitor(browser, page, app), 40000)) !== 'lost') return null;
+  return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${pathUnder(page.url(), app.baseURL)}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
 }
 
 // ---------- commands ----------
@@ -1394,47 +1410,7 @@ async function cmdSmoke(cfg, root, userArg) {
   }
 }
 
-// login's look at the user's ready page, in a tab of its own: whether the sign-in holds, and nothing else. A page that
-// does not open, answers an error or never gets ready is smoke's to judge. Returns what lostSession() does.
-async function lookAtReady(s, cfg, ready) {
-  let tab = null;
-  // A token the page renews by a POST must arrive before the state is saved: the server may have dropped the old one.
-  const writes = new Set();
-  try {
-    tab = await s.context.newPage();
-    tab.on('request', (r) => { if (!['GET', 'HEAD', 'OPTIONS'].includes(r.method())) writes.add(r); });
-    for (const over of ['requestfinished', 'requestfailed']) tab.on(over, (r) => writes.delete(r));
-    await tab.goto(cfg.app.baseURL + ready.path, { waitUntil: 'domcontentloaded', timeout: Math.min(ready.timeoutMs, 20000) });
-    if (ready.waitFor) await tab.locator(ready.waitFor).first().waitFor({ state: 'attached', timeout: Math.min(ready.timeoutMs, 5000) }).catch(() => {});
-    return await lostSession(s.browser, tab, cfg, ready);
-  } catch { return null; } finally {
-    for (const t0 = Date.now(); writes.size && Date.now() - t0 < 5000;) await new Promise((r) => setTimeout(r, 50));
-    if (tab) await tab.close().catch(() => {});
-  }
-}
-
-// The state login saves, after its look: what the sign-in left (was), with the values the page renewed since (now: a
-// rotated cookie or token). What the page set for the first time (a tour marked seen) is left out, so a browser opened
-// with the state is a first visit. But when a value of the sign-in is gone, the page used it up (a one-time code it
-// traded for the session), so the state is saved as the page left it. An IndexedDB store of the sign-in is saved whole,
-// as it is now: its records may carry no key to match them by.
-const STATE_LISTS = ['cookies', 'origins', 'localStorage', 'indexedDB', 'stores'];
-function renewed(was, now) {
-  const idOf = (x) => JSON.stringify([x.name, x.domain, x.path, x.partitionKey, x.origin]);
-  let gone = false;
-  const take = (x, y) => {
-    const out = { ...y };
-    for (const k of STATE_LISTS.filter((l) => Array.isArray(x[l]))) {
-      out[k] = x[k].map((item) => { const same = (y[k] || []).find((z) => idOf(z) === idOf(item)); if (!same) gone = true; return same ? take(item, same) : item; });
-    }
-    return out;
-  };
-  const state = take(was, now);
-  return gone ? now : state;
-}
-
 async function cmdLogin(cfg, root, userArg, file) {
-  const t0 = Date.now();
   const user = userArg || cfg.users.default || null;
   let s;
   try {
@@ -1451,16 +1427,7 @@ async function cmdLogin(cfg, root, userArg, file) {
     // IndexedDB only when the config asks (browser.saveIndexedDB): some sign-ins keep their session
     // there (Firebase Auth by default), but Playwright saves a value that is not plain data (a
     // CryptoKey) as an empty object, which would replace the app's own key in every restored browser.
-    const keep = cfg.browser.saveIndexedDB ? { indexedDB: true } : {};
-    let storage = await s.context.storageState(keep);
-    // The look ends inside the 150 s lite-test and the kept helpers give a whole sign-in: with little left, or when it
-    // takes too long, the state is saved as the sign-in left it.
-    const left = Math.min(45000, 135000 - (Date.now() - t0));
-    if (typeof cfg.login === 'function' && left > 5000) {
-      const lost = await withTimeout(lookAtReady(s, cfg, readyFor(cfg, user)), left, 'the look at the ready page').catch(() => null);
-      if (lost) { console.error(`login failed: ${s.who}: ${lost}`); return 2; }
-      try { storage = renewed(storage, await withTimeout(s.context.storageState(keep), 5000, 'the saved state')); } catch { /* the state the sign-in left */ }
-    }
+    const storage = await s.context.storageState(cfg.browser.saveIndexedDB ? { indexedDB: true } : {});
     if (existsSync(out)) chmodSync(out, 0o600);
     writeFileSync(out, `${JSON.stringify(storage, null, 2)}\n`, { mode: 0o600 });
     chmodSync(out, 0o600);
@@ -3315,7 +3282,7 @@ async function main(argv) {
   return 64;
 }
 
-export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX, SIGN_IN_ADDRESS };
+export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX, PASSWORD_FIELD, signInAddress, besideVisitor, withTimeout };
 
 const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
 if (isMain) {

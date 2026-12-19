@@ -247,14 +247,15 @@ works: the loader runs it.
   storage state (cookies and local storage, plus IndexedDB with the config's
   `browser.saveIndexedDB`) to `<file>`; exit 0 ok, 1 no
   browser could start (Playwright or its browser build missing), 2 the
-  app does not answer, or the sign-in failed or did not hold, 5 no usable config (none
+  app does not answer or the sign-in failed, 5 no usable config (none
   for this checkout, more than one, or one `check` rejects), 64 a wrong
   command line (`config.md`). The browser sign-in line of `browser.md`
   loads that file into a CLI browser, opens the ready page, and waits
   for the ready signal.
 - The login evidence is the ready page itself: its URL is the ready path,
   not a redirect to a sign-in page, and the ready selector is there.
-  Nothing else is.
+  Nothing else is. It misses a form the app shows at the ready path
+  itself, when the selector is there too (`config.md`, `login`).
 - A sign-in that fails for one user makes that user's cases ⬜ with the
   reason. A sign-in that fails for every user while `health` passes is
   `ERROR <what, quoted>`, never `STACK DOWN`.
