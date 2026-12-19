@@ -424,7 +424,9 @@ schema are ⬜ with `migration <name> fails when applied`. Exit 2: the
 environment or the config (the database, a lock, a timeout, a `pending`
 list the loader cannot read), never the branch; try once more before
 the first case, then the cases that need it are ⬜ with the loader's
-line. When that line starts `UNKNOWN the checkout`, it is no outage but
+line. A line that quotes the apply's own words (`after it said "FAILED
+..."`) is exit 1's finding when those are about one of the branch's
+migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
 `SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
 `migrate` again only once the branch is back. Any other exit (64, or a
 signal's) is handled as exit 2.

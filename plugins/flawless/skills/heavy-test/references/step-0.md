@@ -190,7 +190,9 @@ here at the start. An unanswered question never holds a step (below).
   database, a lock another apply holds, a timeout, a `pending` list
   the loader cannot read), never the branch: run `migrate` once more
   right before the step 2 lead, and when it still fails the items
-  that need the schema are ⬜ with its line. When that line starts
+  that need the schema are ⬜ with its line. A line that quotes the
+  apply's own words (`after it said "FAILED ..."`) is exit 1's finding
+  when those are about one of the branch's migration files. When the line starts
   `UNKNOWN the checkout`, it is no outage but the served-code check's
   miss (`references/local-qa.md`, The served code): act on it as that
   section says, and run `migrate` again only once the branch is back,
