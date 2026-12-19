@@ -12,7 +12,9 @@
 //   node qa-config.mjs smoke [user]                  sign in headless, wait for the ready signal, run the probe
 //   node qa-config.mjs login [user] --state <file>   sign in and save the browser storage state
 //   node qa-config.mjs served <file> <text>          does the app serve the text the branch added to that file
-//   node qa-config.mjs migrate <base sha> [--dry-run] apply the branch's own pending migrations (app.migrate)
+//   node qa-config.mjs migrate <base sha> [--head <sha>] [--dry-run]
+//                                                    apply the branch's own pending migrations (app.migrate); --head is the
+//                                                    commit the run recorded: with another one checked out, nothing is applied
 //   node qa-config.mjs start --log <file> [--asked]  with app.restart, or --asked (the user asked for this start), start the app when nothing of it answers,
 //                                                    or, when it is partly up, apply the home config's app.repairs entry whose checks are the failing ones
 //   node qa-config.mjs approve                       approve this checkout's repo config (.claude/qa/, or QA_CONFIG's), as it is now
@@ -37,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import localGuard from './local-guard.cjs';
 
 const QA_HOME = path.resolve(expandHome(process.env.QA_HOME || '~/qa'));
-const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--dry-run] | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run] | --selftest';
+const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--head <sha>] [--dry-run] | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run] | --selftest';
 const APPROVED = path.join(QA_HOME, '.approved-repo-configs');
 const PW_NAMES = ['@playwright/test', 'playwright', 'playwright-core'];
 const PW_CLI_MIN = '1.63.0';
@@ -1439,7 +1441,7 @@ async function cmdServed(cfg, root, file, text) {
 // host, the pid of the command it runs, a token, and for start a deadline, until). The lock is stale when it
 // is over 30 minutes old, or when its owner ran on this machine and no longer runs, and either that
 // command's process group runs no more (a migrate killed with SIGKILL; never for an owner with hold, a
-// repair, which holds to its deadline) or the owner's deadline has passed (a start stopped while the app it
+// repair, or a migrate whose apply no kill reached, which hold to their deadline) or the owner's deadline has passed (a start stopped while the app it
 // launched still comes up, or never does). A waiter breaks a stale lock
 // only while holding a second, short-lived folder (<lock>.break), and judges the lock again under it, so two
 // waiters never both break it and none removes a lock another one has just taken. The owner removes only a lock that still holds its own token.
@@ -1474,9 +1476,10 @@ function lockState(lock) {
     if (past) return 'stale';
     if (!pidAlive(o.child, true)) {
       // hold: a repair whose command passed holds to its deadline, through its wait; one that failed, or was
-      // killed before it wrote its exit, holds nothing.
-      let passed = false;
-      if (o.hold === true) { try { passed = readFileSync(path.join(lock, `repair-exit-${o.token}`), 'utf8').trim() === '0'; } catch { /* none */ } }
+      // killed before it wrote its exit, holds nothing. A migrate's apply that outlived every kill (what: apply)
+      // holds to its deadline too: nothing here can see it end.
+      let passed = o.hold === true && o.what === 'apply';
+      if (o.hold === true && !passed) { try { passed = readFileSync(path.join(lock, `repair-exit-${o.token}`), 'utf8').trim() === '0'; } catch { /* none */ } }
       if (!passed) return 'stale';
     }
   }
@@ -1633,19 +1636,62 @@ function committedOnly(pending) {
   });
 }
 
+// Of the names pending printed, the ones the base already holds and the branch does not add: a base migration the
+// index lost (git rm --cached) or the branch put back untracked, or a pending that lists all the database lacks. A
+// name is a path, or a path's last part or one of its folders. The branch adds what the working tree holds,
+// committed or not, and the base lacks. A name neither holds is left alone, and so is every name when git cannot
+// list the two. A bare version (001) can also be the name of some unrelated folder of the base, so an added file
+// or folder that starts with it makes it the branch's.
+function baseHolds(names, base, root) {
+  const list = (...args) => execFileSync('git', [...args, '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+  const holds = (files, n) => files.some((f) => `/${f}/`.includes(`/${n}/`));
+  const version = (files, n) => /^v?\d[\d._-]*$/i.test(n) && files.some((f) => f.split('/').some((x) => x.startsWith(n) && /^[^a-z0-9]/i.test(x.slice(n.length))));
+  try {
+    const held = list('ls-tree', '-r', '--name-only', '--full-tree', base);
+    const old = names.filter((n) => holds(held, n));
+    if (!old.length) return [];
+    const onBase = new Set(held);
+    const added = [...list('diff', '--no-renames', '--name-only', '--diff-filter=A', base), ...list('ls-files', '--others', '--exclude-standard')].filter((f) => !onBase.has(f));
+    return old.filter((n) => !holds(added, n) && !version(added, n));
+  } catch { return []; }
+}
+
+// Which of the given migrations a result line of apply is about (its text after the word): the one it starts
+// with, then :, a space or nothing, as the contract has it. Else the only one its first word is a path of, or a
+// shorter name of (its last part, its version, or it without the extension). null: none, or not clear which.
+function migrationNamed(names, text) {
+  const exact = names.filter((n) => text.startsWith(n) && /^(?:[:\s]|$)/.test(text.slice(n.length)));
+  if (exact.length) return exact.reduce((a, b) => (b.length > a.length ? b : a));
+  const word = text.split(/\s/)[0].replace(/:.*$/, '');
+  if (!word) return null;
+  const short = (n) => { const last = n.split('/').pop(); return /\d/.test(word) && last.startsWith(word) && /^[._-]/.test(last.slice(word.length)); };
+  const like = names.filter((n) => `/${word}/`.includes(`/${n}/`) || n.endsWith(`/${word}`) || short(n));
+  return like.length === 1 ? like[0] : null;
+}
+
 // Applies the migrations this branch adds that the database has not recorded, with the config's own two
 // commands (app.migrate), so a run never pauses to ask for them. Only when data.belowUiWrites allows
 // writes; a repo config reaches here only once approved (locate). One apply at a time per project (the
 // project lock above; pending is read once without it, to return at once when nothing is pending, and again
 // under it, so a list read while another run applied is never used), and every outcome lands in
-// <project home>/migrations.log. A migrate stopped by SIGINT, SIGTERM or
-// SIGHUP stops its command's process group, logs the names it was applying as interrupted, and releases
-// the lock. --dry-run and a read-only config only read the list, without the lock.
+// <project home>/migrations.log. --dry-run and a read-only config only read the list, without the lock.
+//
+// The list, the apply and the log are all about the commit checked out when migrate starts, which must be the one
+// the run recorded (runHead, --head). Another one at any point until apply starts is another branch's code, or the
+// base merged in: nothing is applied, and "none pending" is never said of it. One that came in during apply makes
+// what apply said of any name it did not apply prove nothing.
+//
+// A command has ended when its output closed and its process group is gone, not when its first process exits: a
+// launcher can leave the worker that applies behind. A migrate stopped by SIGINT, SIGTERM or SIGHUP stops that
+// group and logs the names it was applying as interrupted. The lock is released once the apply ended, or applied
+// all it was given; otherwise it stays, for as long as the group runs (lockState), or to a deadline when what still
+// runs left the group.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
-// not tell or did not finish, or pending printed a list the loader cannot read (a line that is not one name,
-// a name twice, or more than it keeps): the environment or the config, never the branch's. 3: no app.migrate. 4: some are
-// pending but data.belowUiWrites is read-only. 5: the config is unusable. 128 + the signal: stopped.
-async function cmdMigrate(cfg, loc, base, dryRun) {
+// not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
+// a name twice, or more than it keeps), or the checkout is not, or did not stay, the run's: never the branch's.
+// 3: no app.migrate. 4: some are pending but data.belowUiWrites is read-only. 5: the config is unusable.
+// 128 + the signal: stopped.
+async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
   const m = cfg.app.migrate;
   if (!m) { console.log('no app.migrate in the config: this project\'s migrations are not a run\'s to apply'); return 3; }
   const root = loc.root || process.cwd();
@@ -1656,7 +1702,8 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   // The list comes from stdout only, so a warning on stderr never reads as a migration. A list that may be
   // cut, or a line that is not one name (a status table, a header, a separator, a colour code), is UNKNOWN,
   // never a guess: a name holds no whitespace or control character, starts with no -, ends with no :, and
-  // comes once.
+  // comes once. A name the base holds is left out (baseHolds), with one note.
+  let noted = false;
   const readPending = async (onChild) => {
     const p = await runShell(m.pending, { cwd: root, timeoutMs: 90000, env, onChild });
     if (p.code !== 0) return { code: 2, line: `UNKNOWN the pending command ${p.timedOut ? 'timed out' : `exited ${p.code}`}: ${oneLine(p.out)}` };
@@ -1668,10 +1715,30 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
     // pending that prints bare versions would hide two files that share one here, so it prints names.
     const twice = lines.find((s, i) => lines.indexOf(s) !== i);
     if (twice) return { code: 2, line: `UNKNOWN the pending command printed ${JSON.stringify(oneLine(twice, 120))} more than once; it must print each name once, a file or folder name, never a bare version (two files that share a version are the branch's to fix, at apply); nothing applied` };
-    return { names: lines };
+    const old = baseHolds(lines, base, root);
+    if (old.length && !noted) {
+      noted = true;
+      console.error(`note: left out ${old.slice(0, 5).join(', ')}${old.length > 5 ? `, and ${old.length - 5} more` : ''}: the base holds ${old.length > 1 ? 'them' : 'it'} and the branch adds no such file, so not the branch's to apply; app.migrate.pending should not list ${old.length > 1 ? 'them' : 'it'} (references/config.md)`);
+    }
+    return { names: lines.filter((n) => !old.includes(n)) };
+  };
+  const commit = () => git(['rev-parse', 'HEAD'], root);
+  const place = (sha) => `${git(['symbolic-ref', '-q', '--short', 'HEAD'], root) || 'no branch'} at ${sha ? sha.slice(0, 9) : 'no commit'}`;
+  const from = commit();
+  const fromPlace = place(from);
+  const back = 'check out the branch the run tests again (a newer commit of it: pass that one as --head), then run migrate again';
+  // null while the commit migrate started on is still the one checked out. The commit, not the branch's name: two
+  // names of one commit are the same code.
+  const moved = () => { const now = commit(); return now === from ? null : `UNKNOWN the checkout moved while migrate ran: it was ${fromPlace}, now it is ${place(now)}`; };
+  if (runHead && !(from && from.startsWith(runHead))) { console.log(`UNKNOWN the checkout is not the one the run tests: the run recorded ${runHead.slice(0, 9)}, now it is ${fromPlace}; nothing applied; ${back}`); return 2; }
+  // Judged before the list is: another branch's empty list is not this one's "none pending".
+  const readSteady = async (onChild) => {
+    const p = await readPending(onChild);
+    const gone = moved();
+    return gone ? { code: 2, line: `${gone}; nothing applied; ${back}` } : p;
   };
   if (dryRun || cfg.data.belowUiWrites !== 'sandbox') {
-    const p = await readPending();
+    const p = await readSteady();
     if (!p.names) { console.log(p.line); return p.code; }
     if (!p.names.length) { console.log('none pending'); return 0; }
     if (dryRun) { for (const n of p.names) console.log(`PENDING ${n}`); return 0; }
@@ -1683,41 +1750,68 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
   mkdirSync(home, { recursive: true });
   const lock = path.join(home, '.migrate.lock');
   const logFile = path.join(home, 'migrations.log');
-  const head = () => git(['rev-parse', '--short', 'HEAD'], root) || 'unknown';
+  const at = (from && git(['rev-parse', '--short', from], root)) || 'unknown';
   const owner = { pid: process.pid, host: os.hostname(), started: new Date().toISOString(), token: randomBytes(8).toString('hex'), child: null };
   let held = false;
-  let child = null; // the pending or apply command running now
+  let child = null; // the last pending or apply command
+  let open = false; // whether its output is still open
   let names = null; // the names given to apply, once it runs
-  const sofar = { applied: new Set(), failed: new Set() }; // what apply printed before a stop
+  let keepLock = false; // an apply that did not end keeps the lock past this call
+  // What apply said, as it came. A name is applied or failed when only that was said of it: with both, or neither,
+  // only the database knows. A line about no name it was given decides nothing (stray); extra: the migrations it
+  // says it applied without being asked.
+  const said = { applied: new Set(), failed: new Map(), stray: new Set(), extra: new Set() };
+  const hear = (line) => {
+    const word = ['APPLIED', 'FAILED'].find((w) => line.startsWith(`${w} `));
+    if (!word) return;
+    const rest = line.slice(word.length).trim();
+    if (word === 'APPLIED' && names.includes(rest)) { said.applied.add(rest); return; }
+    const n = migrationNamed(names, rest);
+    if (word === 'FAILED' && n) { said.failed.set(n, [...(said.failed.get(n) || []), line]); return; }
+    if (word === 'APPLIED' && !n && !/\s/.test(rest)) said.extra.add(rest);
+    else said.stray.add(line);
+  };
+  const both = (n) => said.applied.has(n) && said.failed.has(n);
+  const outcome = (n) => (both(n) ? 'unknown' : said.applied.has(n) ? 'applied' : said.failed.has(n) ? 'failed' : null);
+  const track = (c) => {
+    child = c;
+    open = true;
+    c.once('close', () => { if (child === c) open = false; });
+    owner.child = c.pid;
+    if (held) writeLockOwner(lock, owner);
+  };
+  const running = () => !!child && (open || stillRuns(child));
+  // Keeps the lock for a process of the apply that no kill reaches, for the apply's own time limit.
+  const applyMs = Math.min(m.timeoutMs || 300000, 300000);
+  const holdLock = () => { keepLock = true; Object.assign(owner, { what: 'apply', hold: true, until: Date.now() + applyMs }); writeLockOwner(lock, owner); };
   let stopped = null;
   const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
   const onStop = async (sig) => {
     if (stopped) return;
     stopped = sig;
-    const c = child;
-    if (c && c.exitCode === null && c.signalCode === null) {
-      try { process.kill(-c.pid, 'SIGTERM'); } catch { /* gone */ }
-      await Promise.race([new Promise((r) => c.once('close', r)), new Promise((r) => setTimeout(r, 3000))]);
-      try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ }
+    for (const [kill, ms] of [['SIGTERM', 3000], ['SIGKILL', 2000]]) {
+      if (!running()) break;
+      if (stillRuns(child)) try { process.kill(-child.pid, kill); } catch { /* gone */ }
+      for (const end = Date.now() + ms; running() && Date.now() < end;) await new Promise((r) => setTimeout(r, 100));
     }
+    const over = !names || !running();
     if (held && names) {
       const when = new Date().toISOString();
-      const at = head();
-      const state = (n) => (sofar.applied.has(n) ? 'applied' : sofar.failed.has(n) ? 'failed' : 'interrupted');
-      try { appendFileSync(logFile, names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${state(n) === 'interrupted' ? `\tmigrate was stopped by ${sig} while apply ran; apply was stopped, so the database may hold it` : ''}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
+      const why = `\tmigrate was stopped by ${sig} while apply ran; ${over ? 'apply was stopped, so the database may hold it' : 'a process it started still runs and may apply it yet'}`;
+      try { appendFileSync(logFile, names.map((n) => `${when}\t${at}\t${outcome(n) || 'interrupted'}\t${n}${outcome(n) ? '' : why}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
     }
-    if (held) dropLock(lock, owner.token);
-    console.log(`UNKNOWN migrate was stopped by ${sig}${names ? ` while applying ${names.join(', ')}; the apply command was stopped` : ''}${held ? '; the lock is released' : ''}`);
+    if (held && over) dropLock(lock, owner.token);
+    else if (held) holdLock();
+    console.log(`UNKNOWN migrate was stopped by ${sig}${names ? ` while applying ${names.join(', ')}; ${over ? 'the apply command was stopped' : 'a process it started outside its process group still runs and may still apply them'}` : ''}${!held ? '' : over ? '; the lock is released' : `; the lock stays until ${localTime(owner.until)}`}`);
     process.exit(128 + SIGNALS[sig]);
   };
   for (const s of Object.keys(SIGNALS)) process.on(s, onStop);
-  const track = (c) => { child = c; owner.child = c.pid; if (held) writeLockOwner(lock, owner); };
   // A stop in flight owns the ending: the flow waits for its exit.
   const settle = () => (stopped ? new Promise(() => {}) : null);
   try {
     // A first read without the lock: with nothing pending, or a list it cannot read, there is nothing to
     // wait for, so a run on another branch never waits on this project's apply.
-    const first = await readPending(track);
+    const first = await readSteady(track);
     await settle();
     if (!first.names) { console.log(first.line); return first.code; }
     if (!first.names.length) { console.log('none pending'); return 0; }
@@ -1725,37 +1819,45 @@ async function cmdMigrate(cfg, loc, base, dryRun) {
     if (!held) { console.log(`UNKNOWN another apply holds ${lock} (a second run on this project, or a lock left behind); nothing applied`); return 2; }
     // Read again under the lock, and use only this list: the first could name a migration another run
     // applied while this one waited.
-    const p = await readPending(track);
+    const p = await readSteady(track);
     await settle();
     if (!p.names) { console.log(p.line); return p.code; }
+    // Another run only takes names off the list, so a new one means the files changed under the same commit.
+    const late = p.names.filter((n) => !first.names.includes(n));
+    if (late.length) { console.log(`UNKNOWN the pending list gained ${late.slice(0, 5).join(', ')}${late.length > 5 ? ', ...' : ''} while migrate ran, so the migration files changed under it; nothing applied; run migrate again once they stay as they are`); return 2; }
     if (!p.names.length) { console.log('none pending'); return 0; }
     names = p.names;
-    const kept = [];
-    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: Math.min(m.timeoutMs || 300000, 300000), env, onChild: track, onLine: (s) => {
-      if (s.startsWith('APPLIED ')) { sofar.applied.add(s.slice(8).trim()); kept.push(s); }
-      if (s.startsWith('FAILED ')) { const f = s.slice(7); const n = names.find((x) => f === x || f.startsWith(`${x}:`)); if (n) sofar.failed.add(n); kept.push(s); }
-    } });
+    const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: applyMs, env, onChild: track, onLine: hear });
     await settle();
-    const applied = new Set(kept.filter((s) => s.startsWith('APPLIED ')).map((s) => s.slice(8).trim()));
-    const failed = kept.filter((s) => s.startsWith('FAILED '));
+    const missing = names.filter((n) => !said.applied.has(n));
+    const allApplied = r.code === 0 && !missing.length && !said.failed.size;
+    let still = '';
+    if (r.open) { holdLock(); still = `; a process the apply command started outside its process group still runs and may still apply them, so the lock stays until ${localTime(owner.until)}`; }
+    else if (!allApplied && running()) { keepLock = true; still = `; what the apply command started still runs in process group ${child.pid} and may still apply them, so the lock stays while it does`; }
+    const gone = missing.length || said.failed.size ? moved() : null;
+    const state = (n) => { const o = outcome(n); return o === 'failed' && gone ? 'unknown' : o || 'not applied'; };
+    const why = (n) => { const f = said.failed.has(n) ? said.failed.get(n)[0].slice(7).trim() : ''; return f && `\t${oneLine(f.startsWith(n) ? f.slice(n.length).replace(/^[\s:]+/, '') : f)}`; };
     const when = new Date().toISOString();
-    const at = head();
-    const log = names.map((n) => {
-      const f = failed.find((s) => s.slice(7).startsWith(`${n}:`) || s.slice(7) === n);
-      return `${when}\t${at}\t${applied.has(n) ? 'applied' : f ? 'failed' : 'not applied'}\t${n}${f ? `\t${oneLine(f.slice(7 + n.length).replace(/^:\s*/, ''))}` : ''}`;
-    });
-    appendFileSync(logFile, log.join('\n') + '\n');
-    for (const n of names) if (applied.has(n)) console.log(`APPLIED ${n}`);
-    for (const f of failed) console.log(f);
-    if (failed.length) return 1;
-    if (r.code === 0 && names.every((n) => applied.has(n))) return 0;
-    const missing = names.filter((n) => !applied.has(n));
-    console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.length} not applied (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}): ${oneLine(r.out)}`);
+    appendFileSync(logFile, [...names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n');
+    for (const n of names) if (outcome(n) === 'applied') console.log(`APPLIED ${n}`);
+    for (const n of [...said.extra].slice(0, 5)) console.log(`note: the apply command also printed APPLIED ${oneLine(n, 120)}, a migration it was not given`);
+    const stray = [...said.stray];
+    for (const l of stray.slice(0, 5)) console.log(`note: the apply command also printed ${JSON.stringify(oneLine(l))}, which names no migration it was given`);
+    if (stray.length > 5) console.log(`note: and ${stray.length - 5} more such lines`);
+    if (gone) { console.log(`${gone}, so what apply said of ${names.filter((n) => outcome(n) !== 'applied').join(', ')} proves nothing about the run's branch: ${oneLine(r.out) || '(no output)'}${still}; ${back}`); return 2; }
+    const failed = names.filter((n) => outcome(n) === 'failed');
+    for (const n of failed) for (const l of said.failed.get(n)) console.log(l);
+    const unsure = names.filter(both);
+    if (unsure.length) console.log(`UNKNOWN the apply command printed both APPLIED and FAILED for ${unsure.join(', ')} (${said.failed.get(unsure[0])[0]})${failed.length ? '' : still}; the next migrate reads from the database which holds`);
+    if (failed.length) { if (still) console.log(`note: the apply command did not end${still}`); return 1; }
+    if (unsure.length) return 2;
+    if (allApplied) return 0;
+    console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.length} not applied (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}): ${oneLine(r.out) || '(no output)'}${still}`);
     return 2;
   } finally {
     if (!stopped) {
       for (const s of Object.keys(SIGNALS)) process.removeListener(s, onStop);
-      if (held) dropLock(lock, owner.token);
+      if (held && !keepLock) dropLock(lock, owner.token);
     }
   }
 }
@@ -2980,7 +3082,7 @@ for n in "$@"; do echo "$n" >> ${sh(applyLog)}; sleep "\${QA_SELFTEST_MIG_SLEEP:
   [ "$QA_SELFTEST_MIG" = chatty ] && awk 'BEGIN{for(i=0;i<2500;i++)print "INSERT 0 1"}'
 done; exit 0
 `);
-  put(path.join(migHome, 'qa.config.mjs'), `export default { project: 'mig', match: { path: ${JSON.stringify(migCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: process.env.QA_SELFTEST_MIG_PENDING || ${JSON.stringify(`sh ${sh(pendingSh)}`)}, apply: ${JSON.stringify(`sh ${sh(applySh)}`)} } }, data: { belowUiWrites: 'sandbox' }, login: null };
+  put(path.join(migHome, 'qa.config.mjs'), `export default { project: 'mig', match: { path: ${JSON.stringify(migCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: process.env.QA_SELFTEST_MIG_PENDING || ${JSON.stringify(`sh ${sh(pendingSh)}`)}, apply: process.env.QA_SELFTEST_MIG_APPLY || ${JSON.stringify(`sh ${sh(applySh)}`)}, timeoutMs: Number(process.env.QA_SELFTEST_MIG_TIMEOUT || 300000) } }, data: { belowUiWrites: 'sandbox' }, login: null };
 `);
   const migReset = (...files) => {
     for (const d of ['files', 'applied']) { rmSync(path.join(migDb, d), { recursive: true, force: true }); mkdirSync(path.join(migDb, d)); }
@@ -3102,6 +3204,172 @@ done; exit 0
     if (pid > 1) try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
   }
 
+  // What apply's lines say of a name it was given: each name is judged once, for the exit and the log alike.
+  const migLog = path.join(migHome, 'migrations.log');
+  const logTail = () => (existsSync(migLog) ? readFileSync(migLog, 'utf8').trim().split('\n').map((l) => l.split('\t').slice(2).join(' ')) : []);
+  const did = `did() { touch ${appliedDir}/"$1"; echo "APPLIED $1"; }`;
+  const applySays = (name, script, code, has, log, hasNot = null) => {
+    migReset('001_a.sql', '002_b.sql');
+    rmSync(migLog, { force: true });
+    const o = run(name, ['migrate', migBase], { ...migAs('', { QA_SELFTEST_MIG_APPLY: `${did}; f() { ${script}; }; f` }), code, has });
+    migCheck(`${name}: the log agrees`, JSON.stringify(logTail()) === JSON.stringify(log) && !(hasNot && o.includes(hasNot)), `log ${logTail().join(' ; ')}; ${o.trim()}`);
+  };
+  applySays('a FAILED line about no given name decides nothing and is shown', 'did "$1"; did "$2"; echo "FAILED job-17: mail queue" >&2', 0, ['APPLIED 001_a.sql', 'APPLIED 002_b.sql', 'note: the apply command also printed "FAILED job-17: mail queue"'], ['applied 001_a.sql', 'applied 002_b.sql']);
+  applySays('a real failure beside such a line is still a failure', 'did "$1"; echo "FAILED job-17: mail queue"; echo "FAILED $2: boom" >&2; exit 1', 1, ['APPLIED 001_a.sql', '\nFAILED 002_b.sql: boom'], ['applied 001_a.sql', 'failed 002_b.sql boom']);
+  applySays('such a line when the database goes away is no failure of the branch', 'echo "FAILED job-17: mail queue"; echo "could not connect" >&2; exit 2', 2, ['UNKNOWN the apply command exited 2 with 2 not applied'], ['not applied 001_a.sql', 'not applied 002_b.sql']);
+  applySays('a name both FAILED and APPLIED is unknown', 'echo "FAILED $1: lock timeout"; did "$1"; did "$2"', 2, ['APPLIED 002_b.sql', 'UNKNOWN the apply command printed both APPLIED and FAILED for 001_a.sql (FAILED 001_a.sql: lock timeout)'], ['unknown 001_a.sql lock timeout', 'applied 002_b.sql'], 'APPLIED 001_a.sql\n');
+  applySays('an APPLIED line for a name it was not given is shown and logged', 'did "$1"; did "$2"; echo "APPLIED 010_held.sql"', 0, ['note: the apply command also printed APPLIED 010_held.sql, a migration it was not given'], ['applied 001_a.sql', 'applied 002_b.sql', 'applied, not asked for 010_held.sql']);
+  applySays('a failure named by its path is still a failure', 'did "$1"; echo "FAILED db/migrate/$2:3: boom"; exit 1', 1, ['FAILED db/migrate/002_b.sql:3: boom'], ['applied 001_a.sql', 'failed 002_b.sql db/migrate/002_b.sql:3: boom']);
+  {
+    const names = ['001_a.sql', '20260101_add', 'svc/0002_b.sql', '001_a.sql.x'];
+    const want = { '001_a.sql: boom': '001_a.sql', '001_a.sql.x: boom': '001_a.sql.x', 'prisma/migrations/20260101_add/migration.sql: boom': '20260101_add', '0002_b.sql boom': 'svc/0002_b.sql', '20260101: boom': '20260101_add', '0002_b: boom': 'svc/0002_b.sql', 'job-17: mail': null, '001: boom': null, ': boom': null, 'add: boom': null };
+    const got = Object.fromEntries(Object.keys(want).map((t) => [t, migrationNamed(names, t)]));
+    migCheck('a FAILED line finds its migration by name, path or version, and only when one fits', JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  }
+
+  // An apply whose first process exits while its worker applies: the worker is the apply. work: 2 s a name, its pid
+  // and its start and end recorded. own: the worker in a session of its own, out of a group kill's reach.
+  const workLog = path.join(migDb, 'work');
+  const workSh = path.join(migDb, 'work.sh');
+  put(workSh, `echo "start $$" >> ${sh(workLog)}; sleep 2; touch ${appliedDir}/"$1"; echo "end $$" >> ${sh(workLog)}; echo "APPLIED $1"\n`);
+  const works = () => (existsSync(workLog) ? readFileSync(workLog, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const workSteps = () => works().map((l) => l.split(' ')[0]).join(' ');
+  const ownSession = `${sh(process.execPath)} -e ${sh(`require("child_process").spawn("sh", [${JSON.stringify(workSh)}, process.argv[1]], { detached: true, stdio: "inherit" }).unref()`)}`;
+  const leaving = { group: `f() { sh ${sh(workSh)} "$1" & exit 0; }; f`, own: ownSession, quiet: `f() { sh ${sh(workSh)} "$1" >/dev/null 2>&1 & exit 0; }; f` };
+  const workReset = () => { migReset('001_a.sql'); rmSync(workLog, { force: true }); };
+  const untilWork = async (n) => { const end = Date.now() + 15000; while (works().length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 50)); };
+  for (const [shape, sig, code] of [['group', 'SIGTERM', 143], ['group', 'SIGINT', 130], ['group', 'SIGHUP', 129], ['own', 'SIGTERM', 143]]) {
+    workReset();
+    const extra = { QA_SELFTEST_MIG_APPLY: leaving[shape], QA_SELFTEST_MIG_TIMEOUT: '20000' };
+    const a = migSpawn(extra);
+    await untilWork(1);
+    await new Promise((r) => setTimeout(r, 300));
+    // own: its worker is held for longer than migrate tries to stop it, so it outlives the stop.
+    if (shape === 'own') try { process.kill(Number(works()[0].split(' ')[1]), 'SIGSTOP'); } catch { /* gone */ }
+    a.child.kill(sig);
+    const ra = await a.done;
+    const first = Number(works()[0].split(' ')[1]);
+    if (shape === 'group') {
+      migCheck(`a migrate stopped by ${sig} after its launcher exited stops the worker too`, ra.code === code && !pidAlive(first) && ra.o().includes('; the apply command was stopped; the lock is released') && !existsSync(migLock), `exit ${ra.code}; worker ${pidAlive(first) ? 'still running' : 'gone'}; ${ra.o()}`);
+    } else {
+      migCheck('a migrate stopped while a worker outside its group still applies says so and keeps the lock', ra.code === code && pidAlive(first) && /a process it started outside its process group still runs and may still apply them; the lock stays until/.test(ra.o()) && lockState(migLock) === 'held', `exit ${ra.code}; worker ${pidAlive(first) ? 'still running' : 'gone'}; lock ${lockState(migLock)}; ${ra.o()}`);
+      try { process.kill(first, 'SIGCONT'); } catch { /* gone */ }
+      await untilWork(2);
+      migCheck('   and the lock is free once its deadline is past', (() => { const o = lockOwner(migLock); writeLockOwner(migLock, { ...o, until: Date.now() - 1 }); return !!o && lockState(migLock) === 'stale'; })(), lockState(migLock));
+    }
+  }
+  {
+    // No signal: the launcher ends at once with nothing said, and a second migrate waits for the worker it left.
+    workReset();
+    const extra = { QA_SELFTEST_MIG_APPLY: leaving.quiet };
+    const a = await migSpawn(extra).done;
+    const b = await migSpawn(extra).done;
+    migCheck('a migrate right after one whose apply left its worker running waits for it and applies nothing twice', a.code === 2 && /still runs in process group \d+ and may still apply them, so the lock stays while it does/.test(a.o()) && b.code === 0 && b.o() === 'none pending' && workSteps() === 'start end', `exits ${a.code}, ${b.code}; ${workSteps()}; ${a.o()} | ${b.o()}`);
+    workReset();
+    const t0 = Date.now();
+    const c = await migSpawn({ QA_SELFTEST_MIG_APPLY: `${did}; f() { sleep 20 >/dev/null 2>&1 & did "$1"; }; f` }).done;
+    migCheck('an apply that applied everything frees the lock, whatever it left running', c.code === 0 && !existsSync(migLock) && Date.now() - t0 < 15000, `exit ${c.code}; lock ${existsSync(migLock) ? 'left' : 'gone'}; ${c.o()}`);
+  }
+  {
+    workReset();
+    const t0 = Date.now();
+    const holder = path.join(migDb, 'holder');
+    const a = await migSpawn({ QA_SELFTEST_MIG_APPLY: `f() { ${sh(process.execPath)} -e ${sh(`const c = require("child_process").spawn("sleep", ["25"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(${JSON.stringify(holder)}, String(c.pid)); c.unref()`)}; }; f`, QA_SELFTEST_MIG_TIMEOUT: '1500' }).done;
+    const secs = Math.round((Date.now() - t0) / 1000);
+    migCheck('the time limit ends migrate though a process outside the group holds the output, and the lock stays', a.code === 2 && secs < 15 && /timed out with 1 not applied .* outside its process group still runs .* the lock stays until/.test(a.o()) && lockState(migLock) === 'held', `exit ${a.code} after ${secs} s; lock ${lockState(migLock)}; ${a.o()}`);
+    try { process.kill(Number(readFileSync(holder, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+  }
+  migReset();
+
+  // The checkout under migrate: base adds 001, feature 002, other 011, plain nothing, and late is the base moved on
+  // (010) merged into feature. QA_SELFTEST_AT: the pending call (1, 2) or the apply (apply) that runs QA_SELFTEST_DO
+  // once it has printed, as another terminal would.
+  {
+    const co = path.join(tmp, 'move-co');
+    const home = path.join(qaHome, 'move');
+    const w = (f, t = 'x\n') => put(path.join(co, f), t);
+    const gc = (...a) => (g(co, ...a).stdout || '').trim();
+    const add = (f) => { w(f); gc('add', '-A'); gc('commit', '-q', '-m', f); };
+    mkdirSync(co, { recursive: true });
+    gc('init', '-q');
+    gc('checkout', '-q', '-b', 'trunk');
+    add('db/001_base.sql');
+    const at = gc('rev-parse', 'HEAD');
+    gc('branch', 'plain');
+    gc('checkout', '-q', '-b', 'other'); add('db/011_other.sql');
+    gc('checkout', '-q', 'trunk'); add('db/010_held.sql');
+    gc('checkout', '-q', '-b', 'feature', at); add('db/002_feature.sql');
+    const head = gc('rev-parse', 'HEAD');
+    gc('branch', 'same');
+    gc('checkout', '-q', '-b', 'late'); gc('merge', '-q', '--no-edit', 'trunk');
+    gc('checkout', '-q', 'feature');
+    const recorded = path.join(tmp, 'move-db');
+    const n = path.join(tmp, 'move-n');
+    const pend = path.join(tmp, 'move-pending.sh');
+    const appl = path.join(tmp, 'move-apply.sh');
+    put(pend, `echo x >> ${sh(n)}; { git diff --no-renames --name-only --diff-filter=A "$QA_BASE" -- ':(glob)db/*.sql'; git ls-files --others --exclude-standard -- ':(glob)db/*.sql'; } | while read -r f; do f=$(basename "$f"); [ -e ${sh(recorded)}/"$f" ] || echo "$f"; done
+[ "$QA_SELFTEST_AT" = "$(($(wc -l < ${sh(n)})))" ] && eval "$QA_SELFTEST_DO" >/dev/null 2>&1; exit 0\n`);
+    put(appl, `for f in "$@"; do [ -f "db/$f" ] || { echo "FAILED $f: no such file"; exit 1; }; touch ${sh(recorded)}/"$f"; echo "APPLIED $f"; [ "$QA_SELFTEST_AT" = apply ] && eval "$QA_SELFTEST_DO" >/dev/null 2>&1; done; exit 0\n`);
+    put(path.join(home, 'qa.config.mjs'), `export default { project: 'move', match: { path: ${JSON.stringify(co)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: ${JSON.stringify(`sh ${sh(pend)}`)}, apply: ${JSON.stringify(`sh ${sh(appl)}`)} } }, data: { belowUiWrites: 'sandbox' }, login: null };\n`);
+    const moves = (name, { when = '', then = '', args = [], code = 2, has, applied = '', on = 'feature' }) => {
+      for (const d of [recorded, n]) rmSync(d, { recursive: true, force: true });
+      mkdirSync(recorded);
+      gc('checkout', '-q', on);
+      run(name, ['migrate', at, ...args], { cwd: co, runs: 'home', extra: { QA_SELFTEST_AT: when, QA_SELFTEST_DO: then }, code, has });
+      const got = readdirSync(recorded).sort().join(' ');
+      migCheck(`${name}: what was applied`, got === applied, `applied ${got || 'nothing'}; want ${applied || 'nothing'}`);
+      gc('checkout', '-q', 'feature');
+    };
+    const switched = ['UNKNOWN the checkout moved while migrate ran: it was feature at ', 'nothing applied'];
+    moves('migrate applies the run\'s branch with its commit as --head', { args: ['--head', head], code: 0, has: ['APPLIED 002_feature.sql'], applied: '002_feature.sql' });
+    moves('   and with a short sha of it', { args: ['--head', head.slice(0, 7)], code: 0, has: ['APPLIED 002_feature.sql'], applied: '002_feature.sql' });
+    moves('migrate on another branch than the run\'s applies nothing', { on: 'other', args: ['--head', head], has: [`UNKNOWN the checkout is not the one the run tests: the run recorded ${head.slice(0, 9)}, now it is other at `, 'nothing applied'] });
+    moves('a dry run on another branch lists nothing', { on: 'other', args: ['--head', head, '--dry-run'], has: ['UNKNOWN the checkout is not the one the run tests'] });
+    moves('a switch between the two reads applies nothing', { when: '1', then: 'git checkout -q other', has: [...switched, 'now it is other at '] });
+    moves('a switch to a branch that adds none is not none pending', { when: '1', then: 'git checkout -q plain', has: switched });
+    moves('a switch during the second read applies nothing', { when: '2', then: 'git checkout -q other', has: switched });
+    moves('the base merged in between the two reads applies nothing', { when: '1', then: 'git reset -q --hard late', has: switched });
+    gc('reset', '-q', '--hard', head);
+    moves('another name of the same commit is the same code', { when: '1', then: 'git checkout -q same', code: 0, has: ['APPLIED 002_feature.sql'], applied: '002_feature.sql' });
+    moves('a name the second list gained applies nothing', { when: '1', then: 'echo x > db/003_new.sql', has: ['UNKNOWN the pending list gained 003_new.sql while migrate ran', 'nothing applied'] });
+    rmSync(path.join(co, 'db/003_new.sql'), { force: true });
+    rmSync(path.join(home, 'migrations.log'), { force: true });
+    moves('a switch once all was applied is still exit 0', { when: 'apply', then: 'git checkout -q other', code: 0, has: ['APPLIED 002_feature.sql'], applied: '002_feature.sql' });
+    migCheck('the log names the commit that was applied', (readFileSync(path.join(home, 'migrations.log'), 'utf8').split('\t')[1] || '-').startsWith(head.slice(0, 7)), readFileSync(path.join(home, 'migrations.log'), 'utf8').trim());
+    w('db/003_more.sql');
+    gc('add', '-A'); gc('commit', '-q', '-m', 'more');
+    moves('a file a switch took away during apply is no failure of the branch', { when: 'apply', then: 'git checkout -q other', has: ['APPLIED 002_feature.sql', 'UNKNOWN the checkout moved while migrate ran: ', 'what apply said of 003_more.sql proves nothing'], applied: '002_feature.sql' });
+    for (const bad of [['--head'], ['--head', 'feature'], ['--head', '--dry-run']]) run(`migrate ${bad.join(' ')} is a usage error`, ['migrate', at, ...bad], { cwd: co, runs: '', code: 64, has: ['usage: qa-config.mjs migrate <base sha> [--head <sha>] [--dry-run]'] });
+    rmSync(home, { recursive: true, force: true });
+  }
+
+  // A name the base holds is never applied, whatever pending prints; one the branch adds under the same name is.
+  {
+    const co = path.join(tmp, 'held-co');
+    const home = path.join(qaHome, 'held');
+    for (const f of ['db/001_base.sql', 'db/with space/007 odd name.sql', 'svc-a/0001_init.sql', 'prisma/20260101_old/migration.sql', 'docs/20260103/readme.md']) put(path.join(co, f), 'x\n');
+    g(co, 'init', '-q'); g(co, 'add', '-A'); g(co, 'commit', '-q', '-m', 'base');
+    const at = (g(co, 'rev-parse', 'HEAD').stdout || '').trim();
+    g(co, 'rm', '-q', '--cached', 'db/001_base.sql');
+    for (const f of ['svc-b/0001_init.sql', 'db/002_new.sql', 'db/20260103_add.sql', 'prisma/20260104_new/migration.sql']) put(path.join(co, f), 'y\n');
+    const lists = (...names) => put(path.join(home, 'qa.config.mjs'), `export default { project: 'held', match: { path: ${JSON.stringify(co)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: ${JSON.stringify(`printf '%s\\n' ${names.map(sh).join(' ')}`)}, apply: ${JSON.stringify(`f() { for n in "$@"; do echo "APPLIED $n"; done; }; f`)} } }, data: { belowUiWrites: 'sandbox' }, login: null };\n`);
+    const dry = (name, want, left) => {
+      const o = run(name, ['migrate', at, '--dry-run'], { cwd: co, runs: 'home', has: left ? [`note: left out ${left}: the base holds `] : [] });
+      const got = o.split('\n').filter((l) => l.startsWith('PENDING ')).map((l) => l.slice(8)).join(' ');
+      migCheck(`${name}: the list`, got === want && (left || !o.includes('note: left out')), o.trim());
+    };
+    lists('001_base.sql', '002_new.sql', '0001_init.sql', '20260101_old', '20260104_new');
+    dry('migrate leaves out a file and a folder the base holds and the branch does not add', '002_new.sql 0001_init.sql 20260104_new', '001_base.sql, 20260101_old');
+    lists('db/001_base.sql', 'db/002_new.sql', 'svc-a/0001_init.sql', 'svc-b/0001_init.sql');
+    dry('   and the same for names that are paths', 'db/002_new.sql svc-b/0001_init.sql', 'db/001_base.sql, svc-a/0001_init.sql');
+    lists('20260102', '20260103', '99_unknown.sql');
+    dry('   and leaves alone a bare version and a name neither holds', '20260102 20260103 99_unknown.sql', '');
+    lists('001_base.sql');
+    const o = run('   and says none pending when nothing else is left', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending', 'note: left out 001_base.sql'] });
+    migCheck('   with one note', o.split('note: left out').length === 2, o.trim());
+    rmSync(home, { recursive: true, force: true });
+  }
+
   // The request guard follows redirects itself and checks each hop before it is sent. A stand-in for
   // Playwright's request context records what would have been sent; nothing is.
   const app = 'http://localhost:3000';
@@ -3202,7 +3470,7 @@ const LOOSE_FLAGS = ['smoke', 'login', 'get'];
 const MAX_ARGS = { where: 0, get: 1, check: 0, browsers: 0, health: 0, smoke: 1, login: 1, served: Infinity, migrate: 1, start: 0, approve: 0, tidy: Infinity };
 const COMMAND_FLAGS = {
   where: [], get: [], check: [], browsers: ['--json'], health: [], smoke: [], login: ['--state'], served: [],
-  migrate: ['--dry-run'], start: ['--log', '--asked'], approve: [], tidy: ['--dry-run'],
+  migrate: ['--head', '--dry-run'], start: ['--log', '--asked'], approve: [], tidy: ['--dry-run'],
 };
 
 async function main(argv) {
@@ -3214,6 +3482,7 @@ async function main(argv) {
   const args = [];
   let stateFile = null;
   let logFile = null;
+  let runHead = null;
   let ended = plain;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
@@ -3222,6 +3491,7 @@ async function main(argv) {
     flags.push(a);
     if (a === '--state') stateFile = rest[++i] || null;
     if (a === '--log') logFile = rest[++i] || null;
+    if (a === '--head') runHead = rest[++i] || '';
   }
 
   if (cmd === '--selftest') return cmdSelftest();
@@ -3248,7 +3518,7 @@ async function main(argv) {
   if (!CONFIG_EXIT[cmd]) { console.error(USAGE); return 64; }
   if (cmd === 'login' && !stateFile) { console.error('usage: qa-config.mjs login [user] --state <file>'); return 64; }
   if (cmd === 'served' && args.length < 2) { console.error('usage: qa-config.mjs served <file> <text>'); return 64; }
-  if (cmd === 'migrate' && (args.length !== 1 || !/^[0-9a-f]{7,40}$/.test(args[0]))) { console.error('usage: qa-config.mjs migrate <base sha> [--dry-run]'); return 64; }
+  if (cmd === 'migrate' && (args.length !== 1 || ![args[0], runHead ?? args[0]].every((x) => /^[0-9a-f]{7,40}$/.test(x)))) { console.error('usage: qa-config.mjs migrate <base sha> [--head <sha>] [--dry-run]'); return 64; }
   if (cmd === 'start' && !logFile) { console.error('usage: qa-config.mjs start --log <file> [--asked]'); return 64; }
 
   let loc;
@@ -3285,7 +3555,7 @@ async function main(argv) {
   }
   if (cmd === 'login') return cmdLogin(cfg, loc.root, args[0], stateFile);
   if (cmd === 'served') return cmdServed(cfg, loc.root, args[0], args.slice(1).join(' '));
-  if (cmd === 'migrate') return cmdMigrate(cfg, loc, args[0], flags.includes('--dry-run'));
+  if (cmd === 'migrate') return cmdMigrate(cfg, loc, args[0], flags.includes('--dry-run'), runHead);
   if (cmd === 'start') return cmdStart(cfg, loc.root, logFile, flags.includes('--asked'), loc.source);
   return 64;
 }
