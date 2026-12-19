@@ -482,7 +482,8 @@ section 10, read in full now, filled from the report and nothing else:
   word as in the report.
 - **To do** (10.3), each kind only when it applies: the branch moved
   during the run, or files were edited (item 2: `<files> changed during
-  the run, and cases <list> ran before that.`), left-out `code:` included; the `It covers <t> of
+  the run, and cases <list> ran before that.`), left-out `code:`
+  included, but not a schema dump the run's own `migrate` wrote; the `It covers <t> of
   <N> cases, and <u> of the <S> stated cases were not tested` line under `none, most of the change could not be tested`
   (item 4); each `Resting on a product rule alone` and `Page disagrees`
   defect (item 5); with a filed defect, the suggested severities line

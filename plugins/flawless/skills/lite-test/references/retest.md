@@ -835,7 +835,7 @@ left out when empty:
 ````markdown
 **Verdict (suggested):** <the verdict option's words>, <the clause of R5: fixed, still happen, new, the names, the questions when above zero>.
 
-**Re-test of** `<branch>` at HEAD `<head sha>`<, fast-forwarded from `<old head>` / already there>, anchored on `<anchor>` (`<the record's file name>`<, as posted on the ticket <date>>), <TICKET>, PR <id> / no PR
+**Re-test of** `<branch>` at HEAD `<head sha>`<, fast-forwarded from `<old head>` / already there><, <files> edited during the round><, edits left out: <the paths `compare` gives>>, anchored on `<anchor>` (`<the record's file name>`<, as posted on the ticket <date>>), <TICKET>, PR <id> / no PR
 **Took:** <m> min of work<, plus <p> min waiting on you> (worked out as `SKILL.md` step 6 says, from the round folder's `started` and `pauses`)
 
 <the code-check message of R2, as printed>
@@ -877,7 +877,8 @@ nothing else:
 
 - **The verdict**: `**Verdict (suggested):**` and its clause, word for
   word.
-- **To do** (10.3): with `qa`, the untestable defects, which the round
+- **To do** (10.3): files edited or left out, as in a run (`output.md`
+  9.2, item 2); with `qa`, the untestable defects, which the round
   comment leaves out (item 9); each `Resting on a product rule alone`
   and `Page disagrees` defect (item 5); with a new defect, the
   suggested severities line (item 6); with `qa`, the chat drafts

@@ -315,8 +315,13 @@ const RULES = [
     ['run brief', RB, '- **The run started clean:**', '- **The run started dirty:**'],
     ['heavy phase 2, attribution', P2, "- It reads the branch's code by the run brief's code-read rule", 'A return whose `ATTRIBUTION` contradicts'],
     ['heavy re-test', RETEST, 'Its code reads follow `references/run-brief.md`', 'With a dirty start'],
+    ['heavy report', REPORT, '**Reading code.**', 'the texts still cite the recorded sha'],
     ['heavy audit', P3, '- **Code is read at the recorded sha.**', '- **No verdict without evidence.**'],
   ].map(([where, file, start, end]) => ({ name: `${where}: a code read takes a left-out file at the sha`, file, start, end, must: [file === RETEST ? 'no `skip` line that covers it' : 'no `skip` line of `<run folder>/tree-id.txt` covers it'] })),
+  ...[['run brief', RB], ["lite's run brief", LITE_RB]].map(([where, file]) => ({
+    name: `${where}: a browser subagent may write the identity file, through skip`,
+    file, start: '- Write only in the run folder', end: '## Served code', must: ['the identity file through `tree-id.mjs skip`'],
+  })),
   {
     name: 'heavy audit: `BRANCH CHANGED` goes as phase 2 says, and a miss that was gone runs its items again',
     file: P3, start: 'A `NOT RUN` code is mapped first', end: 'Then weigh each item',
@@ -325,12 +330,17 @@ const RULES = [
   {
     name: 'heavy final message: code left out of the check is a To do line',
     file: REPORT, start: '- **To do** (10.3), from the report', end: '- **The comments** (10.2)',
-    must: ['`compare` gives as left-out `code:` (item 2)'],
+    must: ["`compare` gives as left-out `code:`, but not a schema dump the run's own `migrate` wrote (item 2)"],
   },
   {
     name: 'lite final message: code left out of the check is a To do line',
     file: LITE_OUT, start: '- **To do** (10.3), each kind only when it applies', end: '- **The comments** (10.2)',
-    must: ['left-out `code:` included'],
+    must: ["left-out `code:` included, but not a schema dump the run's own `migrate` wrote"],
+  },
+  {
+    name: "lite re-test: the round's final message names files edited or left out",
+    file: LITE_RT, start: '- **To do** (10.3)', end: '- **The comments** (10.2)',
+    must: ['files edited or left out, as in a run (`output.md` 9.2, item 2)'],
   },
   {
     name: 'lite step 0: the tree is recorded with the run folder',

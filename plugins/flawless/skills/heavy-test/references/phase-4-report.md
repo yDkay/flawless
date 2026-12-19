@@ -155,7 +155,8 @@ with the dispatch's `HEAD:` sha, never the working tree, which another
 session may be changing. Base code is read at the merge base,
 `git show <base sha>:<file>` (`references/hosts.md`, The base sha),
 never the tip of the base branch. When the working tree is dirty in a
-file a citation needs, and that file differs from the recorded sha,
+file a citation needs, that file differs from the recorded sha, and no
+`skip` line of `<run folder>/tree-id.txt` covers it,
 what was served may not be what the sha shows. Then a subagent returns
 `BRANCH CHANGED` for that file and you note it the same way; the texts
 still cite the recorded sha, and the report names the file under
@@ -1476,7 +1477,8 @@ the report of 6.1 and the files this phase wrote; nothing in it is new.
   a ruling under "For you to rule on" whose other reading changes the
   verdict words, a defect, or a severity (item 1); the files a code
   read found changed, that were edited after the audit, or that
-  `compare` gives as left-out `code:` (item 2); the
+  `compare` gives as left-out `code:`, but not a schema dump the run's
+  own `migrate` wrote (item 2); the
   `It covers <t> of <N> items` line of a run under `none, most of the
   change could not be tested` (item 4); each `Resting on a product rule
   alone` and `Page disagrees` defect (item 5); with

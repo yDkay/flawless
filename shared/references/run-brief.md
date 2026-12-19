@@ -186,7 +186,8 @@ helper you send names that file as the first one to read.
   (local-qa.md, Data).
 - Write only in the run folder (your scripts, the run record, what the
   CLI writes there, a line of the stack flag, a new helper in `lib/`
-  through the builder's `add`) and your agents file at
+  through the builder's `add`, the identity file through
+  `tree-id.mjs skip`) and your agents file at
   the path your dispatch
   names, and never over a file an earlier dispatch wrote. Your Bash
   calls start at the repo root and only `<pw>` changes into the run

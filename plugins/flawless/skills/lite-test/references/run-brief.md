@@ -146,7 +146,8 @@ names them and does not repeat them.
   condition, or ⬜ when none does. Never restart the app to get a clean
   start.
 - Write only in the run folder (your scripts, the run record, what the
-  CLI writes there, a new helper in `lib/` through the builder's `add`)
+  CLI writes there, a new helper in `lib/` through the builder's `add`,
+  the identity file through `tree-id.mjs skip`)
   and your agents file at the path your dispatch names, and never over a file an earlier dispatch wrote. Name every
   run folder file by its absolute path outside a `<pw>` call.
 - No em dashes or en dashes in anything you write or return.
