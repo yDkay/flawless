@@ -484,21 +484,84 @@ function libraryOf(opts) {
   return where.pageHelpers;
 }
 
-function withLock(dir, fn) {
-  fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, '.lock');
-  const until = Date.now() + 15000;
-  for (;;) {
-    try { fs.mkdirSync(lock); break; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let age = 0;
-      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > 60000) { try { fs.rmdirSync(lock); } catch { /* another run took it */ } continue; }
-      if (Date.now() > until) throw new Usage(`the kept library ${dir} has been locked by another run for 15 s; run keep again`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
+// One writer at a time in a library: <library>/.lock, a folder with an owner file (pid, host, token), as the
+// loader's project lock. keep holds it through its sign-in and checks, which take minutes, so its owner says
+// when it is stale, not its age: at once when that process is gone on this host, else after 30 minutes. One
+// with no owner that reads (a kill between the two writes, or an older version's) is stale after 60 s.
+function lockOwner(lock) {
+  try { const o = JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')); return o && Number.isInteger(o.pid) && o.pid > 0 ? o : null; } catch { return null; } // none, or not whole
+}
+function lockStale(lock) {
+  const age = Date.now() - fs.statSync(lock).mtimeMs;
+  const o = lockOwner(lock);
+  if (!o) return age > 60000;
+  if (o.host === os.hostname()) { try { process.kill(o.pid, 0); } catch (e) { if (e.code === 'ESRCH') return true; } }
+  return age > 30 * 60000;
+}
+
+// Takes a stale lock away, judged again under a second, short-lived folder (<lock>.break), so two waiters never
+// both do it and none removes a lock another has just taken. True when it is gone; throws when it cannot be
+// removed, as when it holds anything but its owner file, which is never deleted.
+function breakLock(lock) {
+  const brk = `${lock}.break`;
+  try { fs.mkdirSync(brk); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    if (Date.now() - fs.statSync(brk).mtimeMs > 60000) fs.rmdirSync(brk); // left by a run killed in these milliseconds
+    return false;
   }
-  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch { /* gone */ } }
+  try {
+    if (!lockStale(lock)) return false;
+    if (fs.readdirSync(lock).join() === 'owner') fs.unlinkSync(path.join(lock, 'owner'));
+    fs.rmdirSync(lock);
+    return true;
+  } finally { try { fs.rmdirSync(brk); } catch { /* gone */ } }
+}
+
+// Waits up to waitMs for a run that holds the lock and names itself, and 15 s for anything else in its place.
+// keep's 120 s is what its 600 s Bash call leaves over its own work at its caps: the sign-in (150 s), the ready
+// page (120 s by default), 10 checks of 20 s, and 10 s for the rest. Giving up throws a Usage whose why is the reason alone,
+// for the warm-up, where running keep again is no advice.
+function withLock(dir, fn, waitMs = 120000, oddMs = 15000) {
+  const lock = path.join(dir, '.lock');
+  const ownerFile = path.join(lock, 'owner');
+  const token = `${process.pid}-${Date.now()}-${Math.random()}`;
+  const giveUp = (why, then) => { throw Object.assign(new Usage(`${why}${then}`), { why }); };
+  const since = Date.now();
+  let odd = null; // since when no run that names itself holds it
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { giveUp(`the kept library ${dir} cannot be made (${e.code})`, ''); }
+  for (;;) {
+    let made = false;
+    try {
+      fs.mkdirSync(lock);
+      made = true;
+      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, host: os.hostname(), token }));
+      break;
+    } catch (e) {
+      if (made) fs.rmSync(lock, { recursive: true, force: true });
+      if (made || e.code !== 'EEXIST') giveUp(`the kept library ${dir} cannot be locked (${e.code})`, ': nothing was changed in it');
+    }
+    // Only a lock really taken away goes on at once; whatever else is there is waited for, and named at the end.
+    let why = '';
+    try { if (lockStale(lock) && breakLock(lock)) continue; } catch (e) { if (fs.lstatSync(lock, { throwIfNoEntry: false })) why = e.code || e.message; }
+    const o = why ? null : lockOwner(lock);
+    const now = Date.now();
+    odd = o ? null : odd ?? now;
+    if (now - since > waitMs || (odd !== null && now - odd > oddMs)) {
+      if (why) giveUp(`the lock ${lock} cannot be removed (${why})`, '; when no other run keeps helpers, remove it and run keep again');
+      const at = fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? now;
+      const clock = (ms) => new Date(ms).toTimeString().slice(0, 8);
+      const held = `the kept library ${dir} is locked by another run`;
+      if (!o) giveUp(`${held}, which has not named itself (${lock}, since ${clock(at)})`, '; wait a minute and run keep again');
+      const who = `${held} (pid ${o.pid} on ${o.host}, since ${clock(at)}; waited ${Math.round((now - since) / 1000)} s)`;
+      if (o.host === os.hostname()) giveUp(who, `; wait a minute and run keep again. If pid ${o.pid} is not a keep or a warm-up, remove ${lock}`);
+      giveUp(who, `; this machine cannot see whether that run still works. Wait a minute and run keep again; if it is over, remove ${lock}, which is otherwise taken over at ${clock(at + 30 * 60000)}`);
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  try { return fn(); } finally {
+    // Its own lock only: one broken after 30 minutes may be another run's by now.
+    try { if (JSON.parse(fs.readFileSync(ownerFile, 'utf8')).token === token) fs.rmSync(lock, { recursive: true, force: true }); } catch { /* gone */ }
+  }
 }
 
 // The file a path leads to, links followed, also when that file is not there (yet).
@@ -1679,7 +1742,8 @@ export function warmup(opts = {}) {
     const kept = [];
     const out = [];
     const lineCount = (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length;
-    withLock(library, () => {
+    // A library it cannot lock or write keeps no starter; the map below is written all the same.
+    const store = () => withLock(library, () => {
       let total = readFolder(library).reduce((n, k) => n + lineCount(k.raw), 0);
       for (const k of fitted) {
         const r = result.get(k.name);
@@ -1693,11 +1757,19 @@ export function warmup(opts = {}) {
           kept.push(k.name);
           out.push(`ok ${k.name}: ${r.said}`);
         } catch (e) {
-          if (e.code !== 'EEXIST') throw e;
+          if (e.code !== 'EEXIST') { fs.rmSync(path.join(library, `${k.name}.js`), { force: true }); throw e; } // no empty or cut file stays
           out.push(`left as it is ${k.name}: another run added one of that name`);
         }
       }
-    });
+    }, opts.lockWaitMs || 15000);
+    try { store(); } catch (e) {
+      const why = e.why || e.message;
+      problems.push(`starters not kept: ${why}`);
+      for (const k of fitted.slice(out.length)) { // each starter done has its line
+        const r = result.get(k.name);
+        out.push(r.skip ? `left as it is ${k.name}: the library has its own` : `left out ${k.name}: ${r.ok ? why : r.notChecked ? `not checked: ${r.why}` : r.why}`);
+      }
+    }
     lines.push(...out);
     const leftOut = fitted.filter((k) => !result.get(k.name).skip && !kept.includes(k.name)).map((k) => k.name);
     const candidatesN = fitted.filter((k) => !result.get(k.name).skip).length;
@@ -1948,6 +2020,73 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
     expect('keep: a kept helper that passed gets the new stamp', fs.readFileSync(path.join(library, 'pageTitle.js'), 'utf8').split('\n')[0], `// pageTitle(page): pageTitle for the test. Touches: any page. Checked on ${sha} (${today()}).`);
     expect('keep: the last line is for the record', kl[kl.length - 1], /^Page helpers: 2 of 7 kept helpers passed the start check \(off this run: alerts, broken, homeCount, homeLine, slow\)\. Added: rowCount, homeCountV2, toCents, usesRow\. Dropped: .*homeCount.*\. Held back: .*teamRows.*\. The library holds 6 helpers in \d+ lines\.$/);
     expect('keep: no lock is left', fs.existsSync(path.join(library, '.lock')), false);
+
+    // The library's lock: held by its owner for as long as that runs, taken at once when it is gone, and
+    // anything else in its place waited for to the deadline, named, and left there.
+    {
+      const lib = path.join(tmp, 'locked');
+      const lock = path.join(lib, '.lock');
+      const gone = spawnSync('true').pid;
+      const aged = (ms) => { const t = new Date(Date.now() - ms); fs.utimesSync(lock, t, t); };
+      const owned = (o, ms) => { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'owner'), o); aged(ms); };
+      const owner = (pid, host = os.hostname()) => JSON.stringify({ pid, host, token: 'theirs' });
+      const take = (...waits) => {
+        const t0 = Date.now();
+        const cpu = process.cpuUsage();
+        let said = '';
+        try { said = withLock(lib, () => 'took it', ...(waits.length ? waits : [600])); } catch (e) { said = e.message; }
+        const spent = process.cpuUsage(cpu);
+        return { said, ms: Date.now() - t0, quick: Date.now() - t0 < 5000 && (spent.user + spent.system) / 1000 < 400 };
+      };
+      fs.mkdirSync(lib);
+      for (const [name, put, want] of [
+        ['a live run\'s, 5 minutes old', () => owned(owner(process.pid), 300000), new RegExp(`is locked by another run \\(pid ${process.pid} on ${os.hostname()}, since \\d\\d:\\d\\d:\\d\\d; waited 1 s\\); wait a minute and run keep again\\. If pid ${process.pid} is not a keep or a warm-up, remove .*\\.lock$`)],
+        ['another machine\'s, 5 minutes old', () => owned(owner(gone, 'other-host.example'), 300000), /is locked by another run \(pid \d+ on other-host\.example, since .*cannot see whether that run still works\. Wait a minute and run keep again; if it is over, remove .*\.lock, which is otherwise taken over at \d\d:\d\d:\d\d$/],
+        ['a run\'s that is gone, new', () => owned(owner(gone), 0), /^took it$/],
+        ['one over 30 minutes old', () => owned(owner(process.pid), 31 * 60000), /^took it$/],
+        ['one with half an owner file, 2 minutes old', () => owned('{"pi', 120000), /^took it$/],
+        ['an empty one, new', () => fs.mkdirSync(lock), /locked by another run, which has not named itself \(.*\.lock, since .*\); wait a minute and run keep again$/],
+        ['an empty one, 2 minutes old', () => { fs.mkdirSync(lock); aged(120000); }, /^took it$/],
+        ['a file, old', () => { fs.writeFileSync(lock, 'x'); aged(120000); }, /\.lock cannot be removed \(ENOTDIR\)/],
+        ['a folder with a file of someone\'s, old', () => { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'mine.txt'), 'mine'); aged(120000); }, /\.lock cannot be removed \(ENOTEMPTY\)/],
+        ['a link to nowhere', () => fs.symlinkSync(path.join(tmp, 'nowhere'), lock), /\.lock cannot be removed \(ENOENT\)/],
+      ]) {
+        put();
+        const r = take();
+        expect(`lock: ${name}`, [want.test(r.said) || r.said, r.quick, !!fs.lstatSync(lock, { throwIfNoEntry: false }), fs.existsSync(`${lock}.break`)], [true, true, !want.test('took it'), false]);
+        fs.rmSync(lock, { recursive: true, force: true });
+      }
+      owned(owner(process.pid), 0);
+      const named = take(1500, 300).ms;
+      fs.rmSync(lock, { recursive: true });
+      fs.mkdirSync(lock);
+      const nameless = take(1500, 300).ms;
+      fs.rmSync(lock, { recursive: true });
+      expect('lock: a run that names itself is waited for longer than anything else in its place', [named >= 1500, nameless < 1200], [true, true]);
+      withLock(lib, () => {
+        expect('lock: it names this process while it is held', JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')).pid, process.pid);
+        fs.writeFileSync(path.join(lock, 'owner'), owner(process.pid));
+      });
+      expect('lock: a lock that is another run\'s by now is not released', fs.existsSync(lock), true);
+      const waiting = spawn(process.execPath, [fileURLToPath(import.meta.url), 'keep', run, '--library', lib, '--base', base, '--sha', sha], { cwd: repo, stdio: 'ignore' });
+      const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
+      await new Promise((done) => setTimeout(done, 1500));
+      waiting.kill('SIGTERM');
+      const how = await Promise.race([ended, new Promise((done) => { setTimeout(() => done('still running'), 5000).unref(); })]);
+      waiting.kill('SIGKILL');
+      expect('lock: SIGTERM ends a keep that waits for it', how, 'SIGTERM');
+      if (!(process.getuid && process.getuid() === 0)) {
+        fs.chmodSync(lib, 0o555);
+        fs.utimesSync(path.join(lock, 'owner'), new Date(), new Date());
+        fs.writeFileSync(path.join(lock, 'owner'), owner(gone));
+        expect('lock: a stale one in a read-only library', take().said, /\.lock cannot be removed \(EACCES\)/);
+        fs.chmodSync(lib, 0o755);
+        fs.rmSync(lock, { recursive: true });
+        fs.chmodSync(lib, 0o555);
+        expect('lock: a read-only library with none', take().said, /^the kept library .* cannot be locked \(EACCES\): nothing was changed in it$/);
+        fs.chmodSync(lib, 0o755);
+      }
+    }
 
     // A helper that failed on a file the branch changes stays; the caps hold.
     const run2 = path.join(tmp, 'run2');
@@ -2383,6 +2522,25 @@ m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, librar
     warmup({ ...wopts, notes: halfNotes, again: true });
     const half = fs.readFileSync(halfNotes, 'utf8');
     expect('warm-up: every line is written again, and a role that could not sign in keeps its place', [half.split('\n').find((x) => x.startsWith('- `/team`')), /Old label|Casey/.test(half)], ['- `/team`: admin, viewer (member gets 403). Nav: a link in the nav. Ready: a table.', false]);
+
+    // A library it cannot write, or that a keep still holds, keeps no starter, and stops nothing: each starter is
+    // left out with why, and the map and the last line come all the same.
+    const stopped = [['a live keep holds it', (lib) => { fs.mkdirSync(path.join(lib, '.lock')); fs.writeFileSync(path.join(lib, '.lock', 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'theirs' })); }, /is locked by another run \(pid \d+ on .*; waited \d+ s\)$/]];
+    if (!(process.getuid && process.getuid() === 0)) stopped.push(['it is read-only', (lib) => fs.chmodSync(lib, 0o555), /cannot be locked \(EACCES\)$/]);
+    for (const [name, put, why] of stopped) {
+      const home = path.join(tmp, `whome-${stopped.findIndex((s) => s[0] === name)}`);
+      const lib = path.join(home, 'helpers', 'page');
+      const notesFile = path.join(home, 'notes.md');
+      fs.mkdirSync(lib, { recursive: true });
+      write(notesFile, '## Words\n');
+      put(lib);
+      let w = [];
+      try { w = warmup({ ...wopts, library: lib, notes: notesFile, lockWaitMs: 300 }); } catch (e) { w = [`it threw: ${e.message}`]; }
+      fs.chmodSync(lib, 0o755);
+      const line = (n) => w.find((x) => x.startsWith(`left out ${n}: `)) || '';
+      expect(`warm-up: ${name}: the starters that passed are left out with why, the others with their own reason`, [why.test(line('pageTitle')) || line('pageTitle'), why.test(line('byTestId')), line('needsTable'), w.some((x) => /^ok |run keep again/.test(x))], [true, true, 'left out needsTable: no table on the ready page', false]);
+      expect(`warm-up: ${name}: the map is written, and the last line says both`, [/^## Screens$/m.test(fs.readFileSync(notesFile, 'utf8')), fs.readFileSync(notesFile, 'utf8').includes('- `/team`'), /^Warm-up: 0 of 5 starter helpers kept .*; 5 screens mapped for .*; starters not kept: /.test(w[w.length - 1]) || w[w.length - 1]], [true, true, true]);
+    }
     expect('map: a label loses its count badge', [safeLabel('Inbox (3)'), safeLabel('Inbox3'), safeLabel('Review')], ['Inbox', 'Inbox', 'Review']);
     expect('map: a heading with a digit or an email is left out', [safeText('Team of 3'), safeText('Hello ada@example.test'), safeText('Review')], [null, null, 'Review']);
     // R09: lines an older version leaked are checked again when the map is merged. A line goes only for an
