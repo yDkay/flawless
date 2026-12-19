@@ -22,6 +22,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/dashboard
 
 When it is 404 and the page works, add `allowStatus: [404]` to `app.ready` in your config (or to that user's own `ready`). Every other error status still fails. `check` refuses 401, 403 and any 5xx in the list: those mean the sign-in did not hold or the app failed, and no page that works answers them.
 
+## Smoke, a clip or a replay says the sign-in did not hold
+
+`the sign-in did not hold: /dashboard gives this user the same sign-in page as a signed-out visitor (/login)` means the config's `login` ran without an error, and the app still treats the user as signed out: the ready page showed a sign-in page, and a browser with no session got the same one. Open the app by hand as that user. Signed out too: the session is the problem (a cookie name or a seed that changed, a stale token, a user the seed no longer creates), so fix it, or the config's `login` with `/flawless:setup`. A session kept only in the browser's session storage never reaches a saved state. Signed in: your ready page looks the same to everyone, so set `ready.path` to a page only a signed-in user gets, or `ready.waitFor` to something only a signed-in user sees (the sign-out link, say).
+
 ## A clip or a replay says NOT RUN for an error page
 
 The clip runner never draws a verdict from a page the app failed on. When a page a clip judges answers 400 or more (one `app.ready.allowStatus` does not list), or the browser shows its own error page (the dev server stopped answering), the runner opens the ready page once to see whether the app is up:

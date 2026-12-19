@@ -122,7 +122,7 @@ Add `import { readFileSync } from 'node:fs'; import { createRequire } from 'node
 What a loaded page looks like right after sign-in:
 
 - `path`: a page every signed-in user can open, usually `/`. When roles land on different pages, give each entry of `users.list` its own `ready: { path, waitFor }`.
-- `waitFor`: a Playwright selector that exists only once the app has mounted: a CSS selector (`main`, `#root > :not(.loading)`) or `text=...` with words from the signed-in page (`text=Dashboard`). It is checked as attached, so a menu item hidden in a closed drawer still counts.
+- `waitFor`: a Playwright selector that exists only once the app has mounted: a CSS selector (`main`, `#root > :not(.loading)`) or `text=...` with words from the signed-in page (`text=Dashboard`). It is checked as attached, so a menu item hidden in a closed drawer still counts. Best is one a signed-out visitor never gets, such as the sign-out link.
 - `goneText`: the words of a loading placeholder that the app replaces when it mounts, when it has one.
 - `timeoutMs`: how long a cold first load may take. Dev servers that compile on first request need a minute or two.
 

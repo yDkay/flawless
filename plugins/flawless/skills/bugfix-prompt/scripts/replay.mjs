@@ -995,7 +995,8 @@ async function selftest() {
       // The ready page in a browser of its own, asked once: its cookie never reaches the clip.
       dashHits = 0;
       await expectRun('the ready page is opened once, in a browser of its own', process.execPath, replayOf(clip('probe-once', 'pass', "await step('Open the removed task', async () => { await page.goto('/removed.html'); }); await check('Gone, once', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); }); await step('Open it again', async () => { await page.goto('/removed.html?again'); }); await check('Gone, twice', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); }); await step('Open the seen page', async () => { await page.goto('/seen'); }); await check('The ready page left nothing behind', async () => { await expect(page.getByRole('heading', { name: 'Not seen yet' })).toBeVisible({ timeout: 500 }); });")), { has: ['RESULT: VERIFIED', '3 checks passed'] });
-      if (dashHits !== 1) fail('the ready page is opened once', `the ready page was opened ${dashHits} times`);
+      // Once by the loader's login, which looks whether the sign-in holds; once for the two checks on an error page.
+      if (dashHits !== 2) fail('the ready page is opened once', `the ready page was opened ${dashHits} times, the sign-in's look included`);
       else ok('the ready page was opened once for two checks');
       // The ready page is the page under test: the health check tells its own 500 from the app being down.
       dashDown = true;

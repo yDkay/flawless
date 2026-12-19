@@ -274,8 +274,8 @@ config's `app.ready.path`, or the user's own `ready.path` when its entry
 in `users.list` has one. `--browser=chromium` is not optional: without
 it the CLI looks for Google Chrome. The `login`'s exit 0 is the sign-in
 evidence, nothing else is; never narrate how the sign-in works. Its
-exit 2 means the app does not answer or the sign-in failed: run
-`<loader> health`; a `FAIL` line is `STACK DOWN`, all `ok` is
+exit 2 means the app does not answer, or the sign-in failed or did not
+hold: run `<loader> health`; a `FAIL` line is `STACK DOWN`, all `ok` is
 `ERROR sign-in failed for <user>` (local-qa.md's Known failures has the
 row). Its exit 1 is `CHROMIUM MISSING`; its exit 5 (no usable config) is
 `ERROR no usable config`. Before the first item the page must load

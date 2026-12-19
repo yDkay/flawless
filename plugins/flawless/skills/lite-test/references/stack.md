@@ -42,7 +42,8 @@ browser.
   ready signal (`app.ready`), and runs the signed-in probe (`app.probe`)
   when the config has one. Exit 0 ok; 1 no browser could start
   (Playwright or its browser missing); 2 the app does not answer, the
-  sign-in fails, or the ready page answers 401, 403 or 5xx; 3 the page
+  sign-in fails or does not hold (the ready page shows a signed-out
+  visitor's sign-in page), or the ready page answers 401, 403 or 5xx; 3 the page
   never gets ready, or the ready page answers another 4xx (a wrong ready
   path, or a route the branch renamed); 4 the probe fails. The ready
   page's own answer counts whatever the page shows, unless
@@ -246,7 +247,7 @@ works: the loader runs it.
   storage state (cookies and local storage, plus IndexedDB with the config's
   `browser.saveIndexedDB`) to `<file>`; exit 0 ok, 1 no
   browser could start (Playwright or its browser build missing), 2 the
-  app does not answer or the sign-in failed, 5 no usable config (none
+  app does not answer, or the sign-in failed or did not hold, 5 no usable config (none
   for this checkout, more than one, or one `check` rejects), 64 a wrong
   command line (`config.md`). The browser sign-in line of `browser.md`
   loads that file into a CLI browser, opens the ready page, and waits

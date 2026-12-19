@@ -732,7 +732,7 @@ On the result:
 |---|---|
 | `NOT RUN`: no project config | Run from inside the checkout; else the user runs `/flawless:setup` |
 | `NOT RUN`: the project config is not valid (a non-local `app.baseURL`, a removed key, or another problem) | `<cfg> check` lists each problem; the user fixes it with `/flawless:setup` (a repo config is the team's) |
-| `NOT RUN`: sign-in failed | The app is down or the user id is wrong: `<cfg> health`, then `<cfg> smoke <user>` (with the Bash timeout section 3 gives) |
+| `NOT RUN`: sign-in failed | The app is down, the user id is wrong, or the sign-in did not hold (the message says so): `<cfg> health`, then `<cfg> smoke <user>` (with the Bash timeout section 3 gives) |
 | `NOT RUN`: the app or this account is down (`... and the ready page ... answered 503 too`) | A page answered an error and the app's ready page failed too: tell the user, who starts the app again (`<cfg> smoke <user>` shows which part is down); record again once it answers. Do not edit the script |
 | `NOT RUN`: a check passed on a page the app failed on (`<path> answered 500 (the app failed), so nothing was judged`, or the browser's own error page) | The app is up but that page failed: tell the user, with the `DETAIL` line. Only when the Expected or the Actual is that error page, list its status in the script's `allowStatus` |
 | `NOT RUN`: a page answered 401 in a signed-in clip (`a signed-in clip never judges a page that asks it to sign in`) | The sign-in did not hold: `<cfg> smoke <user>` shows why; record again once it holds. Only when the claim is that sign-in page, list 401 in the script's `allowStatus` |

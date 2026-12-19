@@ -139,7 +139,7 @@ The full text is in [docs/WHAT-IT-RUNS.md](docs/WHAT-IT-RUNS.md), and the privac
 
 ### Sign-in fails in smoke
 
-The setup's smoke check signs in once as a test user. Exit 2 means the app did not answer, the sign-in failed, or the ready page answered 401, 403 or 5xx: compare `login` in your config with your repo's own sign-in helper, and let `/flawless:setup` fix it. Exit 3 means the page never got ready (the `ready` selector or its timeout, or a ready path that answers 404), and exit 4 that the probe failed.
+The setup's smoke check signs in once as a test user. Exit 2 means the app did not answer, the sign-in failed or did not hold (the ready page showed the sign-in page), or the ready page answered 401, 403 or 5xx: compare `login` in your config with your repo's own sign-in helper, and let `/flawless:setup` fix it. Exit 3 means the page never got ready (the `ready` selector or its timeout, or a ready path that answers 404), and exit 4 that the probe failed.
 
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) has the rest, Playwright and ffmpeg missing among them.
 

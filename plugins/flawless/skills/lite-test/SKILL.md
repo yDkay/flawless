@@ -472,8 +472,8 @@ file is never re-attached.
      once the stack is up.
    - Smoke exit 1 (no browser could start): stop with the step `stack.md`
      gives (Exit 1, no browser).
-   - Smoke exit 2 (the app does not answer, the sign-in fails, or the
-     ready page answers 401, 403 or 5xx), 3 (the page never gets ready, or
+   - Smoke exit 2 (the app does not answer, the sign-in fails or does not
+     hold, or the ready page answers 401, 403 or 5xx), 3 (the page never gets ready, or
      the ready page answers another 4xx), or 4 (the signed-in probe
      fails). In this order, the first that matches decides. A symptom
      that matches an `app.repairs` entry gets that repair, then the

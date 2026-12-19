@@ -154,7 +154,7 @@ user is a second browser (below).
 |---|---|---|
 | 0 | signed in, state saved | load it in the user's browser |
 | 1 | no browser could start (Playwright or its browser build missing) | a subagent returns `CHROMIUM MISSING`; the owning session sets `HOLD (Chromium build missing)` (`references/stack.md`) |
-| 2 | the app does not answer, or the sign-in failed | run `<loader> health`: a `FAIL` line is the stack (`STACK DOWN`); all `ok` is the sign-in (Known failures, below) |
+| 2 | the app does not answer, or the sign-in failed or did not hold (the user's ready page shows the sign-in page) | run `<loader> health`: a `FAIL` line is the stack (`STACK DOWN`); all `ok` is the sign-in (Known failures, below) |
 | 5 | no usable config | a subagent returns `ERROR no usable config`; the owning session sets `HOLD (config unusable)` with the step `/flawless:setup` (`references/stack.md`) |
 
 **One browser per user.** After the state loads, go to the user's ready
@@ -274,7 +274,7 @@ The rows this skill keeps for every project:
 | A CLI command answers `does not handle the modal state` | A dialog is open: `<pw> -s=<browser> dialog-accept` (or `dialog-dismiss`), then repeat the command | driver |
 | A command fails with `net::ERR_BLOCKED_BY_CLIENT`, the page shows that error, or the page is titled "Blocked: left this machine" | The run folder's guard stopped a navigation to a host that is not this machine (a link, a redirect, a hard-coded URL): never work around it. A step that needs that host is ⬜ with the host named; an app that sends a local flow off this machine is a finding to record | driver |
 | A helper's calls are undefined in the page | The browser was opened outside the run folder's `pw`, or the run folder lost `.playwright/cli.config.json`: write the wrapper again (`make-pw.sh`, which rewrites the file), close this browser by name, and reopen it with the reopen steps | driver |
-| `<loader> login` exits 2 while `<loader> health` is all `ok` | The sign-in failed for that user: check the id against `users.list` (a typo, a user the seed does not create), then return `ERROR sign-in failed for <user>`; a `FAIL` line instead is `STACK DOWN` | driver; a stack that is down is the user's |
+| `<loader> login` exits 2 while `<loader> health` is all `ok` | The sign-in failed for that user, or did not hold: check the id against `users.list` (a typo, a user the seed does not create), then return `ERROR sign-in failed for <user>`; a `FAIL` line instead is `STACK DOWN` | driver; a stack that is down is the user's |
 | `<loader> login` exits 1, or an `open` names a missing browser build | No browser could start: `CHROMIUM MISSING`; the user runs `/flawless:setup` again, or `node <playwright>/cli.js install chromium` with the `playwright` folder `<loader> where` prints | user |
 
 ## Email and other side channels

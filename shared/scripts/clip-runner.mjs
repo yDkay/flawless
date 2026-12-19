@@ -41,7 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { guardRequest, homeInRepository, isLocalHost, keepLocal, QA_HOME, SANDBOX } from './qa-config.mjs';
+import { guardRequest, homeInRepository, isLocalHost, keepLocal, QA_HOME, SANDBOX, SIGN_IN_ADDRESS } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -1008,7 +1008,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // elsewhere) the runner could not tell.
     const downWhy = (down) => (/set ready\.path/.test(down) ? 'so the runner could not tell whether the app is up' : 'the app or this account is down');
     // A sign-in page, by its address: what a lost session is sent to.
-    const signInPage = (u) => /(^|[/_-])(log-?in|sign-?in|auth|sso|session)([/_?#.-]|$)/i.test(pathOfURL(u));
+    const signInPage = (u) => SIGN_IN_ADDRESS.test(pathOfURL(u));
     // Any HTTP answer from the server (a connection that did not fail): the app is up, whatever the page says.
     const serverAnswers = (u) => new Promise((resolve) => {
       let url;

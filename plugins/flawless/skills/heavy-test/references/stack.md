@@ -76,7 +76,7 @@ says what failed:
 |---|---|---|
 | 0 | the app answers, the sign-in holds, the page is ready, the probe passed | the stack is up: use it as it is |
 | 1 | no browser could start (Playwright or its browser build missing) | not a stack repair: `HOLD (Chromium build missing)` with the step `<loader> where` makes plain (run /flawless:setup again, or `node <playwright>/cli.js install chromium` with the `playwright` folder it prints) |
-| 2 | the app does not answer, the sign-in fails or does not hold, or the ready page answers 401, 403 or 5xx | When it fails, below |
+| 2 | the app does not answer, the sign-in fails or does not hold (the ready page shows a signed-out visitor's sign-in page), or the ready page answers 401, 403 or 5xx | When it fails, below |
 | 3 | the page never became ready, or the ready page answers another 4xx (a wrong ready path, or a route the branch renamed) | When it fails, below |
 | 4 | the probe (a signed-in call) failed | When it fails, below |
 | 5 | no usable config (none for this checkout, more than one, or one `check` rejects) | not a stack repair: `HOLD (config unusable)`, with the step: run `/flawless:setup`, or fix what `<loader> check` prints |
