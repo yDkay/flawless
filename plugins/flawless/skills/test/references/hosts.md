@@ -16,7 +16,7 @@ What the judge needs from a PR: its state (open, closed, merged), whether it is 
 - **Unresolved review threads:**
   `gh api graphql -F o='{owner}' -F r='{repo}' -F n=<n> -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login} body path}}}}}}}'`.
   Keep the nodes with `isResolved` false.
-- **A fork's head** not in the clone: `sh "<skill>/scripts/base-ref.sh" --fetch <remote> pull/<n>/head`.
+- **A fork's head** not in the clone: `SKILL.md` step 1's `--fetch <remote>`, with `pull/<n>/head` after it.
 
 ### `gitlab` (the `glab` CLI)
 
@@ -27,7 +27,7 @@ What the judge needs from a PR: its state (open, closed, merged), whether it is 
 - **CI** from `head_pipeline.status`: failing for `failed`, `canceling`, or `canceled` (name the pipeline); running for `created`, `waiting_for_resource`, `waiting_for_callback`, `preparing`, `pending`, `running`, or `scheduled`; passing for `success`; none when there is no pipeline or it is `skipped` or `manual`.
 - **Review decision:** `glab api projects/:id/merge_requests/<n>/approvals`; `approved` true is approved, else no approval yet.
 - **Unresolved review threads:** `glab api --paginate "projects/:id/merge_requests/<n>/discussions?per_page=100"`; keep the discussions with a note that has `resolvable` true and `resolved` false, and read the first note's `author.username`, `position.new_path`, and `body`. The same answer holds the MR's comments: every note with `system` false.
-- **A fork's head** not in the clone: `sh "<skill>/scripts/base-ref.sh" --fetch <remote> merge-requests/<n>/head`.
+- **A fork's head** not in the clone: `SKILL.md` step 1's `--fetch <remote>`, with `merge-requests/<n>/head` after it.
 
 ### `bitbucket`
 
