@@ -11,8 +11,9 @@
 // untracked migrations count; an editor's swap, backup and lock files, a file in a subfolder, a migration the
 // working tree deleted, the old name of one it renumbered and a base migration the index lost do not, and a name
 // with accents or spaces prints as it is. Last, the base those migrations are read against: every document that
-// runs base-ref.sh and base-sha.mjs says what base-ref.sh's exits 3 and 4 change, and the base check of lite-test
-// and test fetches the branch it names. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
+// runs base-ref.sh says its exits 3 and 4 go on, every one that then runs base-sha.mjs says what they change, the
+// base check of lite-test and test fetches the branch it names, and no other fetch a run makes can empty the record
+// of the user's own (FETCH_HEAD), which base-ref.sh reads. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -66,20 +67,27 @@ for (const p of places) {
   check(`${p.name} names the working tree's two commands`, p.text && !missing.length && !committedOnly,
     !p.text ? 'the text was not found: update this check to the new wording' : committedOnly ? 'it still names the committed-only <base> HEAD form' : `missing ${missing.join(' and ')}; found ${cmds.join(' | ') || 'none'}`);
 }
-// base-ref.sh's exit 3 or 4 (a base it could not confirm) reaches base-sha.mjs in every document that runs both.
+// base-ref.sh's exit 3 or 4 (a base it could not confirm) is no stop in any document that runs it, and reaches
+// base-sha.mjs in every one that runs both: its flags are named there, or hosts.md's rule or step 0's is.
 const docs = (dir) => readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? docs(`${dir}/${e.name}`) : e.name.endsWith('.md') ? [`${dir}/${e.name}`] : []));
-const both = [...docs('shared/references'), ...docs('plugins/flawless/skills')].filter((f) => { const s = read(f); return !/Generated from shared\//.test(s) && s.includes('base-ref.sh') && s.includes('base-sha.mjs'); });
+const own = [...docs('shared/references'), ...docs('plugins/flawless/skills')].filter((f) => !/Generated from shared\//.test(read(f)));
+const runs = own.filter((f) => /sh "[^"]*scripts\/base-ref\.sh"/.test(read(f)));
+check('the documents that run base-ref.sh are found', runs.length >= 9, runs.join(' '));
+for (const f of runs) check(`${f} goes on after base-ref.sh's exits 3 and 4`, /\b[Ee]xits? 3\b.{0,60}\b4\b.{0,60}\b(?:go(?:es)? on|print)|Two exits are no stop.{0,120}\b3\b.{0,160}; 4\b/.test(flat(read(f))), 'no sentence says both go on');
+const both = own.filter((f) => { const s = read(f); return s.includes('base-ref.sh') && s.includes('base-sha.mjs'); });
 check('the documents that run both base scripts are found', both.length >= 9, both.join(' '));
-const tied = (s, n, flag) => new RegExp(`\\b${n}\\b.{0,160}\`${flag}\`|\`${flag}\`.{0,60}exited ${n}\\b`).test(s);
-for (const f of both) {
-  const s = flat(read(f));
-  // A re-test reads step 0's own rule: it names where that is.
-  const by = /retest\.md$/.test(f) ? /`base-sha\.mjs`[^.]*(?:hosts\.md, The base sha|as item 4 reads)/.test(s) : tied(s, 3, '--stale') && tied(s, 4, '--guess');
-  check(`${f} passes base-ref.sh's exit 3 and 4 to base-sha.mjs`, by, 'no sentence ties exit 3 to --stale and exit 4 to --guess');
+const FLAGS = /\b3\b.{0,160}`--stale`.{0,160}`--guess`/;
+for (const f of both) check(`${f} passes base-ref.sh's exits 3 and 4 to base-sha.mjs`, FLAGS.test(flat(read(f))) || (f.includes('/heavy-test/') && /hosts\.md, The base sha/.test(flat(read(f)))) || (/lite-test\/references\/retest/.test(f) && /as item 4 reads/.test(flat(read(f)))), 'it names neither the two flags nor the rule in hosts.md or step 0');
+// A failed plain fetch empties FETCH_HEAD, and with it the record of the fetch the user made to settle the base.
+for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`/g)) check(`${f}: ${m[0]} leaves FETCH_HEAD alone`, m[0].includes('--no-write-fetch-head'), 'a failed one loses the record');
+for (const k of ['heavy', 'lite']) {
+  const s = flat(read(`plugins/flawless/skills/${k}-test/references/retest.md`));
+  check(`${k} retest: its own fetch leaves FETCH_HEAD alone`, s.includes('`git fetch --prune --no-write-fetch-head <remote>`'), 'a failed one loses the record');
+  check(`${k} retest: the base is read again after a fetch the user made`, /fetch[^.]{0,120}`base-ref\.sh`[^.]{0,30}(?:again|once more)|`base-ref\.sh` and `base-sha\.mjs` again/.test(s), 'a resumed round keeps an uncertain base');
 }
 for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md']) {
   const s = flat(read(f)), i = s.indexOf('**The base check**'), part = s.slice(i, s.indexOf('git rev-list --count <its sha>', i));
-  check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*--stale/.test(part), 'the base check reads a branch nothing fetched');
+  check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*the flag of its exit/.test(part), 'the base check reads a branch nothing fetched');
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
 

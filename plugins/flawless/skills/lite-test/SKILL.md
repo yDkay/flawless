@@ -379,9 +379,8 @@ file is never re-attached.
    Then `sh "<skill>/scripts/base-ref.sh" <remote> <that branch>` prints
    the base ref, and `<base>` is that ref without its `<remote>/`. Each
    line it prints on stderr goes on the checklist message as it reads;
-   exit 3 (not confirmed: it may be stale) and 4 (the remote's default
-   stands in for a base not here) go on, with `--stale` and `--guess` in
-   item 4; exit 2 stops with its line. A dirty tree is served as it is: name its
+   exit 3 (it may be stale) and 4 (the remote's default stands in) go on,
+   with `--stale` and `--guess` on its `base-sha.mjs`; exit 2 stops with its line. A dirty tree is served as it is: name its
    real source files, modified or untracked (not lockfiles, logs, build
    output, generated files, or binaries), on the checklist message and
    the Run on line. With the base branch itself checked out, there is
@@ -389,8 +388,8 @@ file is never re-attached.
 4. **The base sha**,
    `node "<skill>/scripts/base-sha.mjs" <remote>/<base>`, with
    `--first <the PR's first commit>` for a merged PR (`tracker.md` says
-   how to read it), and with `--stale` or `--guess`, and `--first` for an
-   open PR too, after item 3's exit 3 or 4: the commit the diff is measured from and the base
+   how to read it) and, with item 3's `--stale` or `--guess`, for an open
+   one too: the commit the diff is measured from and the base
    code every blame reads (`git show <base sha>:<file>`), never the tip
    of `<remote>/<base>`, which holds the branch's own code once the PR
    is merged. It prints the merge base of `<remote>/<base>` and HEAD
@@ -419,7 +418,7 @@ file is never re-attached.
    for a branch deleted after its merge). For each one left, run
    `sh "<skill>/scripts/base-ref.sh" <remote> '<x>'`, which fetches it, then
    `node "<skill>/scripts/base-sha.mjs" '<the ref it printed>'`, with
-   `--stale` after its exit 3 (never a bare
+   the flag of its exit (item 3; never a bare
    `git merge-base`, which takes one of a criss-cross's merge bases by
    date and does not see a merged branch); an exit 4 or 2 leaves `<x>`
    out. Count `git rev-list --count <its sha>..HEAD` and take the fewest

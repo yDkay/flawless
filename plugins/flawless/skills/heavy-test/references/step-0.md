@@ -49,9 +49,7 @@ for the config's tracker and code host kinds.
    the state file.
 2. **The base sha.** The base ref from item 1 (`base-ref.sh` fetched
    the base once), then `base-sha.mjs` on it (hosts.md, The base sha),
-   with `--first` for a merged PR, `--stale` when `base-ref.sh` exited 3
-   and `--guess` when it exited 4 (either with `--first` for an open PR
-   too), and its exit as hosts.md reads it.
+   with the flags and its exit as hosts.md reads them.
    With the base uncertain (exit 3), the `BASE:` field says
    `(base uncertain)` after its sha (with any other note of the field
    inside the same parentheses, after a `; `), the migrations item below

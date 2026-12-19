@@ -20,13 +20,15 @@
 # `remotes/origin/main` (or `heads/main`), which names only the right one. The
 # base branch is the ref without `remotes/` (or `heads/`) and `<remote>/`.
 # Notes go to stderr, one line each: a fetch that failed (the remote ref is
-# used as it stands), the remote's default standing in for a <base> the remote
-# lacks, a local base, and a name another ref shares.
+# used as it stands), a branch the remote deleted, the remote's default
+# standing in for a <base> the remote lacks, a local base, and a name another
+# ref shares.
 # Exit 0: the ref is confirmed. The fetch worked; or it failed, and the last
-# fetch of this repo (the newest FETCH_HEAD of its worktrees, such as the
-# user's own `git fetch` a moment ago) brought that branch as it stands, so
-# HEAD holds no newer base work; or the repo has no remote at all, so its local
-# base is the only one. 3: the ref is not confirmed: any other failed fetch, or
+# fetch of this repo (the newest FETCH_HEAD of its worktrees: this script's, or
+# the user's own `git fetch` a moment ago) brought that branch as it stands, so
+# no newer commit of it reached HEAD; or the remote answered that it no longer has the
+# branch, so no fetch can bring more; or the repo has no remote at all, so its
+# local base is the only one. 3: the ref is not confirmed: any other failed fetch, or
 # a local base that stands in for a remote one. It may be older than base work
 # HEAD holds, so base-sha.mjs takes --stale with it. 4: the fetch failed, <base>
 # is not here, and the remote's default stands in, so the branch may have left
@@ -34,30 +36,39 @@
 # nothing exists to compare against, or a usage error.
 #
 # Run it from inside the repo. It fetches and reads; it changes no branch,
-# no working tree, and no config, and its own fetch leaves FETCH_HEAD as it was
-# (a git before 2.29 writes it).
+# no working tree, and no config. FETCH_HEAD names the branch after a fetch that
+# worked, and stays as it was after one that failed (a git before 2.29 empties it).
 set -u
 
 usage() { grep '^#   base-ref.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
+# One branch, with no tags and no submodules: a tag that moved or a submodule
+# whose remote is gone would fail a fetch that did bring the branch. A fetch
+# that works is recorded, so a later offline run knows what came last.
 fetch_branch() {
-  spec="+refs/heads/$2:refs/remotes/$1/$2"
-  GIT_TERMINAL_PROMPT=0 git fetch -q --no-write-fetch-head "$1" "$spec" >/dev/null 2>&1
-  code=$?
-  [ $code = 129 ] || return $code # 129: a git before 2.29, which lacks the option
-  GIT_TERMINAL_PROMPT=0 git fetch -q "$1" "$spec" >/dev/null 2>&1
+  for keep in --no-write-fetch-head ''; do
+    said=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags --no-recurse-submodules $keep "$1" "+refs/heads/$2:refs/remotes/$1/$2" 2>&1 >/dev/null)
+    code=$?
+    [ $code = 129 ] || break # 129: a git before 2.29, which lacks the option
+  done
+  [ $code = 0 ] || return $code
+  fetched_line "$1" "$2" 2>/dev/null > "$(git rev-parse --git-path FETCH_HEAD)"
+  return 0
+}
+
+# The line FETCH_HEAD holds for <remote>'s <branch> at the commit its remote ref
+# holds: the branch, and the remote's URL with no user and no .git.
+fetched_line() {
+  printf "%s\t\tbranch '%s' of %s\n" "$(git rev-parse "refs/remotes/$1/$2")" "$2" \
+    "$(git remote get-url "$1" | sed -e 's|^\([A-Za-z+]*://\)\{0,1\}[^/@]*@|\1|' -e 's|/*$||' -e 's|\.git$||')"
 }
 
 # Whether the last fetch of this repo, from any of its worktrees, brought
-# <remote>'s <branch> at the commit its remote ref holds. FETCH_HEAD names each
-# branch a fetch brought, and the remote's URL with no user and no .git.
+# <remote>'s <branch> as it stands here.
 last_fetch_has() {
   common=$(git rev-parse --git-common-dir)
   last=$(ls -t "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD 2>/dev/null | head -n1)
-  [ -n "$last" ] || return 1
-  url=$(git remote get-url "$1" | sed -e 's|^\([A-Za-z+]*://\)\{0,1\}[^/@]*@|\1|' -e 's|/*$||' -e 's|\.git$||')
-  sed 's/not-for-merge//' "$last" \
-    | grep -qxF "$(printf "%s\t\tbranch '%s' of %s" "$(git rev-parse "refs/remotes/$1/$2")" "$2" "$url")"
+  [ -n "$last" ] && sed 's/not-for-merge//' "$last" | grep -qxF "$(fetched_line "$1" "$2")"
 }
 
 # The name to print for a full ref: its short one, unless another ref has it too.
@@ -78,8 +89,10 @@ resolve() {
     if git rev-parse --verify -q "refs/remotes/$remote/$base" >/dev/null; then
       code=0
       if [ $fetched = 0 ]; then
-        if last_fetch_has "$remote" "$base"; then
-          echo "Could not fetch $remote $base: using $remote/$base as the last fetch here left it, which holds all the base work this checkout can hold." >&2
+        if echo "$said" | grep -q 'find remote ref'; then
+          echo "The branch $base is gone from $remote: using $remote/$base as it last stood here." >&2
+        elif last_fetch_has "$remote" "$base"; then
+          echo "Could not fetch $remote $base: using $remote/$base as the last fetch here left it, with nothing fetched since." >&2
         else
           echo "Could not fetch $remote $base: using $remote/$base as it stands; it may be stale." >&2
           code=3
@@ -98,7 +111,7 @@ resolve() {
         fetched=1
         note="$remote has no $base branch: using $remote/$branch, its default branch."
       else
-        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale."
+        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale. To settle it, run \`git fetch $remote +refs/heads/$base:refs/remotes/$remote/$base\` in your own terminal, then start again."
       fi
       if git rev-parse --verify -q "refs/remotes/$remote/$branch" >/dev/null; then
         echo "$note" >&2
@@ -159,6 +172,23 @@ self_test() {
   mv "$t/off" "$t/up"; sleep 1; (cd "$t/side" && g fetch origin release); mv "$t/up" "$t/off"
   want '   a later fetch of another branch, in any worktree, unsettles it: exit 3' "$t/known" origin/main 3 'it may be stale' origin main
   mv "$t/off" "$t/up"
+  # This script's own fetch counts too, until it brings another branch.
+  (cd "$t/known" && sh "$me" origin main >/dev/null 2>&1); mv "$t/up" "$t/off"
+  want '   this script brought it: exit 0' "$t/known" origin/main 0 'as the last fetch here left it' origin main
+  mv "$t/off" "$t/up"; (cd "$t/known" && sh "$me" origin release >/dev/null 2>&1); mv "$t/up" "$t/off"
+  want '   then another branch: exit 3' "$t/known" origin/main 3 'it may be stale' origin main
+  (cd "$t/known" && g update-ref -d refs/remotes/origin/release)
+  way=$(cd "$t/known" && sh "$me" origin release 2>&1 >/dev/null | sed -n 's/.*run `\(.*\)` in your own terminal.*/\1/p')
+  mv "$t/off" "$t/up"; (cd "$t/known" && eval "$way" >/dev/null 2>&1); mv "$t/up" "$t/off"
+  want '   a base not here: the command its note gives settles it' "$t/known" origin/release 0 'as the last fetch here left it' origin release
+  mv "$t/off" "$t/up"
+  # Online, a fetch that brings the branch works whatever else the repo's settings add to it.
+  g clone -q "$t/up" "$t/tags" && (cd "$t/up" && g tag nightly) && (cd "$t/tags" && g fetch --tags && g config remote.origin.tagOpt --tags)
+  (cd "$t/up" && g commit -q --allow-empty -m more && g tag -f nightly)
+  want 'a tag that moved on the remote, with every tag fetched by config: exit 0' "$t/tags" origin/main 0 '' origin main
+  # A branch the remote deleted, whose ref is still here: no fetch can bring more of it.
+  (cd "$t/up" && g branch epic) && (cd "$t/tags" && g fetch --no-tags origin) && (cd "$t/up" && g branch -D epic)
+  want 'a branch the remote deleted: its ref as it last stood, exit 0' "$t/tags" origin/epic 0 'The branch epic is gone from origin' origin epic
   tip=$(cd "$t/known" && git rev-parse origin/main)
   for u in git@127.0.0.1:acme/shop.git ssh://me@127.0.0.1:1/acme/shop.git/; do
     (cd "$t/known" && g remote set-url origin "$u")

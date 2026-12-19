@@ -189,8 +189,8 @@ node "${CLAUDE_SKILL_DIR}/scripts/clip-runner.mjs" --check
   what `sh "${CLAUDE_SKILL_DIR}/scripts/base-ref.sh" <remote> <base>`
   prints, with `<remote>` and `<base>` from `<cfg> get git.remote` and
   `<cfg> get git.base`: the remote branch, else the remote's default,
-  else the local branch. When it exits 2, the `git status` check stands
-  alone.
+  else the local branch. Exits 3 and 4 print the ref too: use it. When it
+  exits 2, the `git status` check stands alone.
 - A `FAIL` from `health`: the app is not up. Ask the user to start it
   (`<cfg> get app.start` says how) and wait. Never start, restart or
   repair the stack yourself, except the bounded diagnosis start

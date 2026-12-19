@@ -108,8 +108,9 @@ take it from the state file, never from the sha. `<pw>` is its wrapper,
   step 1, never forced and never by a subagent. Fetches: `local-head`
   fetches the base once at step 0 (`base-ref.sh`, `references/step-0.md`
   item 1);
-  `remote-fast-forward` runs `git fetch --prune <remote>` at step 0 and
-  at a restart, never between the code check and the merge. A fetch that
+  `remote-fast-forward` runs `git fetch --prune --no-write-fetch-head <remote>`
+  (a failed one then leaves the record of the user's own fetch, which
+  `base-ref.sh` reads) at step 0 and at a restart, never between the code check and the merge. A fetch that
   fails (no network, an SSH agent with no identity loaded, an HTTPS
   remote with no credentials) is never retried with other credentials,
   and none is ever asked for: say so once and carry on with the refs as
@@ -329,7 +330,7 @@ never asked mid-round.
   the one updated last, and the step-0 message lists the others.
 - **The head under re-test**, fixed once here. `local-head`:
   `<head sha>` is `git rev-parse --short HEAD`. `remote-fast-forward`:
-  `git fetch --prune <remote>` runs first, before item 1's `base-ref.sh`
+  that fetch runs first, before item 1's `base-ref.sh`
   (every branch, so the branch's remote head is current and branches
   deleted on the remote are gone), and `<head sha>` is
   `git rev-parse --short refs/remotes/<remote>/<branch>`.
@@ -775,7 +776,8 @@ the user to run `git fetch --prune <remote>` in their own terminal
 record `git rev-parse refs/remotes/<remote>/<branch>` as it stands in that message.
 When they answer, read the ref again: moved means a restart at step 0;
 unchanged, with the user saying their fetch ran, means the local ref is
-current: resume and carry on as if the fetch had worked. Either way
+current: run `base-ref.sh` and `base-sha.mjs` again (items 1 and 2),
+then resume and carry on as if the fetch had worked. Either way
 their fetch counts as this round's from then on: no second fetch HOLD on
 the same ground, and the final message's Fetch line reads
 `by you at <when>` (left out when a restart's fetch worked). If they

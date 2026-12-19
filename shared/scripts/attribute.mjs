@@ -681,15 +681,21 @@ function untrackedIndex(top, base, causes, gone) {
       if (enter.size > RENAME_CAP || total > TEXT_CAP) { tooMany = 'too many other untracked files to tell'; break; }
     }
   }
-  const dir = mkdtempSync(path.join(tmpdir(), 'attribute-index-'));
-  tmpDirs.add(dir);
-  const copy = path.join(dir, 'index');
   const index = path.resolve(top, git(top, ['rev-parse', '--git-path', 'index']).trim());
-  if (existsSync(index)) {
-    copyFileSync(index, copy);
-    // git re-reads a file changed as late as the index was written; a newer copy would hide that, so it keeps the time.
-    const at = Math.floor(statSync(index).mtimeMs / 1000);
-    utimesSync(copy, at, at);
+  let dir, copy;
+  try {
+    dir = mkdtempSync(path.join(tmpdir(), 'attribute-index-'));
+    tmpDirs.add(dir);
+    copy = path.join(dir, 'index');
+    if (existsSync(index)) {
+      copyFileSync(index, copy);
+      // git re-reads a file changed as late as the index was written; a newer copy would hide that, so it keeps the time.
+      const at = Math.floor(statSync(index).mtimeMs / 1000);
+      utimesSync(copy, at, at);
+    }
+  } catch (e) {
+    console.error(`attribute: the index cannot be copied to the temp folder ${tmpdir()}: ${e.message}`);
+    process.exit(2);
   }
   const env = { GIT_INDEX_FILE: copy };
   const empty = git(top, ['hash-object', '--stdin'], { input: '' }).trim();

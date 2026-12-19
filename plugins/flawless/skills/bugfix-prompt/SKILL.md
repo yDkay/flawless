@@ -261,8 +261,8 @@ before you read or write anything in it:
    remote's default branch, else the local `<base>`, with a stderr line
    for a failed fetch or a fallback. Exit 2 means there is nothing to
    compare against: every Base branch line says the base could not be
-   read. Exit 3 (the ref may be stale) gives `base-sha.mjs` below
-   `--stale`, and exit 4 (the default stands in, unfetched) `--guess`. Then read each defect's code at the base sha: the
+   read. Exit 3 (it may be stale) and 4 (the default stands in) go on,
+   with `--stale` and `--guess` on `base-sha.mjs` below. Then read each defect's code at the base sha: the
    `merge base <sha>` a bugfix prompt's header names when item 1 above gave
    the base (the one the run blamed against), else what
    `node "${CLAUDE_SKILL_DIR}/scripts/base-sha.mjs" <base ref> --head <tested sha>`

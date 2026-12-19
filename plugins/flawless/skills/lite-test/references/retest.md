@@ -11,9 +11,11 @@ changes:
   remote's default, else the local base). `<base ref>` below is the ref
   it printed, written out as it printed it, and each stderr line it
   printed goes on the code-check message. With
-  `retestHead=remote-fast-forward`, `git fetch --prune <remote>` runs
-  first (every branch, so the branch's remote head is current). Nothing
-  below fetches again.
+  `retestHead=remote-fast-forward`,
+  `git fetch --prune --no-write-fetch-head <remote>` runs first (every
+  branch, so the branch's remote head is current; the option keeps the
+  record of the user's own fetch, which `base-ref.sh` reads, when this
+  one fails). Nothing below fetches again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and
@@ -266,7 +268,8 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   asking the user to run `git fetch --prune <remote>` in their own
   terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
-  (reading `<head sha>` again). Never a second fetch pause. Otherwise
+  (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha
+  read again). Never a second fetch pause. Otherwise
   stop with one line: nothing to re-test, no commit since the report
   (and, in `local-head` with a dirty tree, that the fix may not be
   committed yet). With notes, go on: every defect will be DECLINED,
@@ -457,7 +460,8 @@ once, as for `local-head`. Then:
 - Every command a pause here hands over starts with
   `git fetch --prune <remote>` when step 0's fetch failed and the user
   has not fetched since. On the answer to any pause in R3, start R3
-  again from the head compare above, since their commands may have moved
+  again from the head compare above (with the base uncertain and their
+  fetch run, `base-ref.sh` and the base sha first, once more), since their commands may have moved
   `<remote>/<branch>` or `HEAD`.
 
 **After the merge,** `HEAD` is `<head sha>`, so R0's base sha, read

@@ -9,7 +9,7 @@
 // <base ref> is what base-ref.sh printed (origin/main), or another <remote>/<branch>: it is read as the
 // remote branch even when a tag or a local branch has that same name. --head is the commit under test (default HEAD).
 // --stale: base-ref.sh exited 3, so the ref is as some earlier fetch left it (rule 1). --guess: it exited 4, so the
-// ref is another branch, standing in for a base that is not here: no sha read from it is certain, and the exit is 3
+// ref is another branch, standing in for a base that is not here: the rules below give a guess, and the exit is 3
 // unless --first settles it as in rule 1.
 // --first is the PR's first commit, as the code host lists it, only when the PR was read: it is needed
 // only when HEAD sits on the base ref's own line, or with --stale or --guess, and it is never fetched here.
@@ -21,11 +21,13 @@
 // note names both bases and that merge). Otherwise no rule tells which one holds the base's work: git's own pick is printed
 // as a guess, and the exit is 3, here and wherever a merge base is taken below.
 //   1. The merge base of the base ref and HEAD, when it is not HEAD itself: the branch is not merged.
-//      With --stale this holds only while HEAD lacks the ref's own tip: the branch then left the base
-//      before that tip, and a newer tip changes nothing. A HEAD that holds the tip may hold newer base
-//      work too (a branch cut from, or merged with, a base newer than the last fetch), so the tip is a
-//      guess and the exit is 3, unless --first settles it: with no merge of other work since the parent
-//      of the PR's first commit, that parent is the base. The note then gives the user's way out: the fetch to run.
+//      With --stale the ref may lack base work HEAD holds. With no merge of other work since the parent of the
+//      PR's first commit, --first settles it: that parent is the base, when it holds the merge base. Without
+//      --first, a HEAD that lacks the ref's own tip keeps the merge base: the branch left the base before that tip,
+//      so newer base commits change nothing, except another branch this one was cut from or merged that landed in
+//      the base since the last fetch, which then reads as this one's. A HEAD that holds the tip may hold newer base
+//      work too (a branch cut from, or merged with, a base newer than the last fetch), so the tip is a guess and the
+//      exit is 3. The note then gives the user's way out: the fetch to run.
 //   2. Otherwise HEAD is already inside the base ref. M is the oldest commit on the base ref's
 //      first-parent line that holds HEAD. When HEAD came into M through a parent other than its first,
 //      that parent's own first-parent line is searched the same way, and so on down. With one such
@@ -77,14 +79,14 @@ function makeGit(repo) {
   };
   // A base ref: <remote>/<branch> is the remote branch, whatever tag or local branch shares that name.
   const baseRef = (r) => (r.includes('/') && commit(`refs/remotes/${r}`)) || commit(r);
-  // The command that brings the base ref up to date, for the user's own terminal; null for a local base. A clone
-  // of one branch has no refspec for the others, so there it names the ref it fills.
+  // The command that brings the base ref up to date, for the user's own terminal; null for a local base. It names
+  // the ref it fills, since a clone's own refspec may not cover that branch.
   const fetchOf = (r) => {
     const name = r.replace(/^(?:refs\/)?remotes\//, '');
     const remote = run(['remote']).stdout.split('\n').filter((x) => x && name.startsWith(`${x}/`)).sort((x, y) => y.length - x.length)[0];
     if (!remote || !commit(`refs/remotes/${name}`)) return null;
     const b = name.slice(remote.length + 1);
-    return `git fetch ${remote} ${run(['config', '--get-all', `remote.${remote}.fetch`]).stdout.includes('*') ? b : `+${b}:refs/remotes/${name}`}`;
+    return `git fetch ${remote} +refs/heads/${b}:refs/remotes/${name}`;
   };
   // Whether a is an ancestor of b (or b itself).
   const holds = (b, a) => {
@@ -147,25 +149,24 @@ export function baseSha({ repo = process.cwd(), ref, head = 'HEAD', first = null
     const pF = g.parents(F)[0];
     return pF ? { F, pF, merges: g.out(['rev-list', '--merges', `${pF}..${H}`]).split('\n').filter(Boolean).filter((x) => g.parents(x).some((p) => !g.holds(p, F))) } : null;
   };
+  // The parent of the PR's first commit, when it settles a base ref that was not confirmed: it holds the merge
+  // base, and no merge since brought other work in.
+  const own = (stale || guess) && first ? ownLine(first) : null;
+  const settled = own && !own.merges.length && (guess || g.holds(own.pF, mb.sha)) ? own.pF : null;
+  const byFirst = (why) => ({ sha: settled, code: 0, note: `${why}: the base is the parent of the pull request's first commit, ${g.short(settled)}, with no merge of other work between them.` });
   if (guess) {
-    const own = first ? ownLine(first) : null;
-    const why = `the base could not be fetched and is not here, so ${ref} stands in for it`;
-    if (own && !own.merges.length) return { sha: own.pF, code: 0, note: `${why[0].toUpperCase()}${why.slice(1)}: the base is the parent of the pull request's first commit, ${g.short(own.pF)}, with no merge of other work between them.` };
-    const b = mb.all.includes(H) ? null : mb;
-    if (!b) throw new Exit(4, `${head} is inside ${ref}, and ${why}: there is no base to compare against.`);
-    return { sha: b.sha, code: 3, note: `Base uncertain: ${why}, and work of the true base may read as the branch's. Using ${g.short(b.sha)} as a guess. To settle it, fetch the base in your own terminal, then start again.` };
+    if (settled) return byFirst(`The base could not be fetched and is not here`);
+    const { sha } = baseSha({ repo, ref, head, first });
+    return { sha, code: 3, note: `Base uncertain: the base could not be fetched and is not here, so ${ref} stands in for it, and work of the true base may read as the branch's. Using ${g.short(sha)} as a guess. To settle it, fetch the base in your own terminal, then start again.` };
   }
   // 1. Not merged yet.
   if (!mb.all.includes(H)) {
     if (mb.tie) return { sha: mb.sha, code: 3, note: tied(mb, `${ref} and ${head}`) };
-    if (stale && mb.all.includes(R)) {
+    if (stale) {
       const cmd = g.fetchOf(ref);
-      const why = `${ref} ${cmd ? 'could not be fetched' : 'is a local branch that may be behind its remote'}, and ${head} holds all of it`;
-      const own = first ? ownLine(first) : null;
-      if (own && !own.merges.length && g.holds(own.pF, R)) {
-        return { sha: own.pF, code: 0, note: `${why}: the base is the parent of the pull request's first commit, ${g.short(own.pF)}, with no merge of other work between them.` };
-      }
-      return { sha: mb.sha, code: 3, note: `Base uncertain: ${why}, so ${head} may hold newer base work too, which would read as the branch's. Using ${g.short(mb.sha)}, ${ref} as it stands, as a guess. To settle it, ${cmd ? `run \`${cmd}\` in your own terminal` : "set git.remote in the project's config to the remote that has the base branch"}, then start again.` };
+      const why = `${ref} ${cmd ? 'could not be fetched' : 'is a local branch that may be behind its remote'}`;
+      if (settled && (settled !== mb.sha || settled === R)) return byFirst(why);
+      if (mb.all.includes(R)) return { sha: mb.sha, code: 3, note: `Base uncertain: ${why}, and ${head} holds all of it, so ${head} may hold newer base work too, which would read as the branch's. Using ${g.short(mb.sha)}, ${ref} as it stands, as a guess. To settle it, ${cmd ? `run \`${cmd}\` in your own terminal` : "set git.remote in the project's config to the remote that has the base branch"}, then start again.` };
     }
     return { sha: mb.sha, code: 0, note: mb.join ? joined(mb, `${ref} and ${head}`) : null };
   }
@@ -430,6 +431,19 @@ function selfTest() {
     expect('   --stale with the first commit: its parent, U, is the base', old({ stale: true, first: x.s.F1 }), 'U (exit 0)');
     x = build('staleahead', 'none');
     row('--stale, and HEAD lacks the tip: the fork point stands', x, { stale: true }, 0, 'M0');
+    row('   with the first commit too', x, { stale: true, first: x.s.F1 }, 0, 'M0');
+    // Cut from another branch B, which landed in main since the last fetch: HEAD lacks the stale tip U.
+    x = build('stacked', 'none');
+    x.g('checkout', '-q', '-b', 'stack', 'feature'); x.w('s.js', 's\n'); x.g('add', '.'); x.g('commit', '-qm', 'S1'); x.s.S1 = x.sha('stack');
+    row('--stale, cut from another branch that landed since: without the first commit, the fork point', x, { stale: true }, 0, 'M0');
+    row("   with it, its parent, that branch's tip", x, { stale: true, first: x.s.S1 }, 0, 'F2');
+    x.g('checkout', '-q', '-b', 'stack2', x.s.U); x.g('merge', '-q', '--no-edit', 'stack'); x.s.S2 = x.sha('stack2');
+    row('   a merge of other work since it: not settled, HEAD holds the tip', x, { stale: true, first: x.s.S1 }, 3, 'U');
+    x = build('guessmerged', 'none');
+    x.g('checkout', '-q', 'main'); x.g('merge', '-q', '--no-ff', '--no-edit', 'feature'); x.g('checkout', '-q', 'feature');
+    row('--guess, and the branch is already in the stand-in: the base its merge gives, uncertain', x, { guess: true }, 3, 'M0');
+    row('   on its own line with no first commit: no base', x, { guess: true, head: x.sha('main') }, 4, 'none');
+    x = build('staleahead2', 'none');
     // --guess: another branch stands in for a base that is not here, so no merge base with it is certain.
     r = row('--guess, the same branch: base uncertain', x, { guess: true }, 3, 'M0');
     expect('   and its note says what stands in', /^Base uncertain: the base could not be fetched and is not here, so main stands in for it/.test(r.note || ''), true);
@@ -442,13 +456,11 @@ function selfTest() {
       expect(`a ${kind} named origin/main: the remote branch is read`, `${name(x, o.sha)} (exit ${o.code})`, 'U (exit 0)');
       x.g(kind, kind === 'tag' ? '-d' : '-D', 'origin/main');
     }
-    // The way out a stale remote base names: the fetch, with the ref it fills in a clone of one branch.
+    // The way out a stale remote base names: the fetch.
     x.g('remote', 'add', 'origin', path.join(tmp, 'gone'));
     const wayOut = (ref) => /run `([^`]+)` in your own terminal, then start again/.exec(run(x, ref, { stale: true }).note || '')?.[1];
-    expect('--stale: the note gives the fetch to run', wayOut('origin/main'), 'git fetch origin main');
-    expect('   for the long form of the ref too', wayOut('remotes/origin/main'), 'git fetch origin main');
-    x.g('config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
-    expect('   and in a clone of one branch', wayOut('origin/main'), 'git fetch origin +main:refs/remotes/origin/main');
+    expect('--stale: the note gives the fetch to run, with the ref it fills', wayOut('origin/main'), 'git fetch origin +refs/heads/main:refs/remotes/origin/main');
+    expect('   for the long form of the ref too', wayOut('remotes/origin/main'), 'git fetch origin +refs/heads/main:refs/remotes/origin/main');
     const lone = path.join(tmp, 'lone');
     execFileSync('git', ['init', '-q', '-b', 'other', lone], { env });
     const l = mk(lone); l.w('x', 'x\n'); l.g('add', '.'); l.g('commit', '-qm', 'lone');
