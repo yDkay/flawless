@@ -107,8 +107,8 @@ const tagExpect = (e) => { if (e && typeof e === 'object') { try { Object.define
 
 // replay.mjs reads the result on a channel of its own (the open file descriptor this variable names), never from
 // the printed lines, which a script's own output can imitate or run into.
-// Beside it, "holds <user>" for each user whose sign-in it asked about and did not find lost: the group's later
-// replays get those in FLAWLESS_HOLDS (a JSON list) and do not ask again.
+// Beside it, "holds <user>" for each user whose sign-in it asked about and found to hold, never for one it could not
+// tell: the group's later replays get those in FLAWLESS_HOLDS (a JSON list) and do not ask again.
 const RESULT_FD = Number(process.env.FLAWLESS_RESULT_FD || 0);
 const HOLDS = (() => { try { return new Set(JSON.parse(process.env.FLAWLESS_HOLDS || '[]')); } catch { return new Set(); } })();
 delete process.env.FLAWLESS_RESULT_FD;
@@ -1237,7 +1237,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       let ready;
       const open = async () => {
         const file = path.join(stateDir, `again-${randomUUID()}.json`);
-        const got = await loaderAsync(['login', ...(id ? [id] : []), '--state', file], 45000);
+        // A sign-in that ends after the run (the visitor's page failed first) leaves no session behind.
+        const got = await loaderAsync(['login', ...(id ? [id] : []), '--state', file], 45000).finally(() => { if (!browser) rmSync(stateDir, { recursive: true, force: true }); });
         if (got.code !== 0 || !existsSync(file)) throw new Error(`a second sign-in failed: ${tail(got.err || got.out)}`);
         ctx = await browser.newContext({ ...project.contextOptions, baseURL, storageState: file });
         await keepLocal(ctx, baseURL);
@@ -1707,7 +1708,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         log(`not run: ${detail}`);
         return;
       }
-      tellResult(`holds ${user}`);
+      if (!said[i]) tellResult(`holds ${user}`);
       if (said[i] && at) console.log(`NOTE: the clip met a sign-in page (${at}) as ${nameOf(user)}, and the runner cannot tell whether the sign-in holds (${said[i].why}): the result stands. See that this user's ready page opens signed in`);
       else if (said[i]?.same) log(`could not tell whether the sign-in of ${nameOf(user)} held: ${said[i].why}. Set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`);
     });

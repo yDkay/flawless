@@ -170,8 +170,8 @@ function checkProject() {
 }
 
 // One replay: the runner's own lines pass through, and its result comes on a channel of its own (fd 3), so a line
-// the script printed is never read as the verdict. holds: the users whose sign-in a replay of this command found not
-// lost, so a group asks once per user.
+// the script printed is never read as the verdict. holds: the users whose sign-in a replay of this command found to
+// hold, so a group asks once per user.
 const holds = new Set();
 function runReplay(script) {
   return new Promise((resolve) => {
@@ -849,7 +849,7 @@ async function selftest() {
   let dashHits = 0;
   const warm = new Set();
   // A project with one session per user: /enter signs in and drops the user's earlier session (a user named lost...
-  // gets one the app never knew, and once... can enter one time only), /room shows Delete, /spot asks for a sign-in at
+  // gets one the app never knew, and once... can enter one time only; lost_cut is turned away the second time), /room shows Delete, /spot asks for a sign-in at
   // its own address, /invite sends everyone to sign in, /staff fails for a user named viewer.
   const sessions = {};
   const enters = {};
@@ -890,7 +890,7 @@ async function selftest() {
     if (where === '/enter') {
       const u = new URL(req.url, 'http://x').searchParams.get('u');
       enters[u] = (enters[u] || 0) + 1;
-      if (u.startsWith('once') && enters[u] > 1) return html(res, 410, '<h1>This link was used</h1>');
+      if ((u.startsWith('once') && enters[u] > 1) || (u === 'lost_cut' && enters[u] === 2)) return html(res, 410, '<h1>This link was used</h1>');
       if (!u.startsWith('lost')) sessions[u] = String(enters[u]);
       return html(res, 200, '<h1>Welcome</h1>', { 'set-cookie': `sess=${u}.${enters[u]}; Path=/` });
     }
@@ -1115,14 +1115,17 @@ async function selftest() {
           .map(([what, at, body], i) => [`good news from ${what} on a lost session is NOT RUN`, `lost${i + 4}`, i % 2 ? 'pass' : 'bug', body, { code: 3, has: ['RESULT: NOT RUN', `the sign-in of lost${i + 4} did not hold`], not: ['NOTE:'] }, `start: '${at}',`]),
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'held5', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'held5', 'lost_cut', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
       if (enters.held2 !== 2 || enters.held3 !== 2 || enters.held4 !== 1) fail('one more sign-in per user, at the end', `held2 signed in ${enters.held2} times, held3 ${enters.held3}, held4 ${enters.held4}`);
       else ok('one more sign-in per user, at the end, and none for a reproduction');
       // A group asks once per user: two replays of good news are three sign-ins.
-      writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [22, 23] }] }));
+      writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [22, 23] }, { group: 2, defects: [24, 25] }] }));
       for (const d of [22, 23]) copyFileSync(clip(`shared-${d}`, 'bug', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, "user: 'held5', start: '/room',"), path.join(repros, `defect-${d}.mjs`));
       await expectRun('a group asks about a user once', command, ['group', '1'], { has: ['GROUP 1: 2 NOT REPRODUCED'] });
+      // The first replay's question is cut (its sign-in is turned away), so the second asks for itself, and finds it lost.
+      for (const d of [24, 25]) copyFileSync(clip(`cut-${d}`, 'bug', noDelete, "user: 'lost_cut', start: '/shelf',"), path.join(repros, `defect-${d}.mjs`));
+      await expectRun('a group never shares that it could not tell', command, ['group', '2'], { code: 3, has: ['DEFECT 24: NOT REPRODUCED', 'DEFECT 25: NOT RUN', 'the sign-in of lost_cut did not hold'] });
       if (enters.held5 !== 3) fail('a group asks about a user once', `held5 signed in ${enters.held5} times, not 3`);
       signInConfig();
       // The group reads each result on a channel of its own, whatever the script prints, before it or after it.
