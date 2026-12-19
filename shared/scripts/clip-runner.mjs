@@ -33,7 +33,7 @@
 // ready page never got ready).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import https from 'node:https';
@@ -97,6 +97,12 @@ const tag = (e, sym) => { if (e && typeof e === 'object') { try { Object.defineP
 const callChain = new AsyncLocalStorage();
 const tagExpect = (e) => { if (e && typeof e === 'object') { try { Object.defineProperty(e, FROM_EXPECT, { value: true, configurable: true }); } catch { /* a frozen error */ } } return e; };
 
+// replay.mjs reads the result on a channel of its own (the open file descriptor this variable names), never from
+// the printed lines, which a script's own output can imitate or run into.
+const RESULT_FD = Number(process.env.FLAWLESS_RESULT_FD || 0);
+delete process.env.FLAWLESS_RESULT_FD;
+const tellResult = (result) => { if (RESULT_FD > 2) { try { writeSync(RESULT_FD, `${result}\n`); } catch { /* nobody listens there */ } } };
+
 // A promise the script left running that rejected (an expect() or an action it did not await), or a throw
 // from a callback of its own, while a clip runs: kept for the run (lateErrors), so the process never dies
 // with no RESULT line. An expect() left running, or any error that comes before a check reached a verdict,
@@ -113,6 +119,7 @@ const onLate = (e) => {
   if (process.argv.includes('--selftest')) { console.log(`FAIL an error between the self-test's runs: ${firstLine(e?.stack || e?.message || e)}`); process.exitCode = 1; return; }
   if (printed) { console.error(`[clip] an error after the result: ${firstLine(e?.stack || e?.message || e)}`); return; }
   printed = true;
+  tellResult('SCRIPT ERROR');
   console.log('RESULT: SCRIPT ERROR');
   console.log(`DETAIL: the runner stopped on an error outside a check: ${firstLine(e?.message || e) || 'no message'}`);
   console.log(`RUNNER: verdict logic ${VERDICT_LOGIC}`);
@@ -1521,6 +1528,7 @@ const EXIT = { REPRODUCED: 0, NOT_REPRODUCED: 0, VERIFIED: 0, FAILED: 1, SCRIPT_
 
 function printResult(r) {
   printed = true;
+  tellResult(LABEL[r.status]);
   console.log(`RESULT: ${LABEL[r.status]}`);
   console.log(`DETAIL: ${r.detail}`);
   if (r.passMode) for (const c of r.checks || []) console.log(`CHECK: ${c.ok ? 'passed' : 'FAILED'} · ${c.label}`);

@@ -295,7 +295,7 @@ Run the command from inside the checkout under test:
 "<home>/tickets/<TICKET>/repros/replay"            # list the defect scripts and the groups
 ```
 
-Flags after the defect or the group go to the runner (`--headed`, `--slow=<ms>`, `--size=WxH`, `--out=<dir>`, `--playwright=<dir>`). Before it replays anything, the command checks that this checkout belongs to the ticket folder's project (the loader's `home`), so a defect never replays against another app. Each replay is one runner run with `--replay`, whose lines pass through. Then the command prints one line per defect, and for a group one more:
+Flags after the defect or the group go to the runner (`--headed`, `--slow=<ms>`, `--size=WxH`, `--out=<dir>`, `--playwright=<dir>`). Before it replays anything, the command checks that this checkout belongs to the ticket folder's project (the loader's `home`), so a defect never replays against another app. Each replay is one runner run with `--replay`, whose lines pass through, with its result on a channel of its own, so no line a script prints is read as the verdict. Then the command prints one line per defect, and for a group one more:
 
 ```
 DEFECT 3: REPRODUCED | NOT REPRODUCED | SCRIPT ERROR | NOT RUN    the replay's RESULT

@@ -169,17 +169,19 @@ function checkProject() {
   return 0;
 }
 
-// One replay: the runner's own lines pass through, and its RESULT line is kept for the summary.
+// One replay: the runner's own lines pass through, and its result comes on a channel of its own (fd 3), so a line
+// the script printed is never read as the verdict.
 function runReplay(script) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [RUNNER, script, '--replay', ...flags], { stdio: ['ignore', 'pipe', 'inherit'] });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; process.stdout.write(d); });
+    const child = spawn(process.execPath, [RUNNER, script, '--replay', ...flags], { stdio: ['ignore', 'pipe', 'inherit', 'pipe'], env: { ...process.env, FLAWLESS_RESULT_FD: '3' } });
+    let told = '';
+    child.stdout.on('data', (d) => process.stdout.write(d));
+    child.stdio[3].on('data', (d) => { told += d; });
     child.on('error', (e) => resolve({ result: 'NOT RUN', code: 3, detail: e.message }));
     child.on('close', (code) => {
-      const m = out.match(/^RESULT: (.+)$/m);
-      if (m) resolve({ result: m[1].trim(), code: code ?? 3 });
-      else resolve({ result: 'SCRIPT ERROR', code: code || 2, detail: `the runner printed no RESULT line (exit ${code})` });
+      const result = told.trim();
+      if (Object.keys(EXIT).includes(result)) resolve({ result, code: code ?? 3 });
+      else resolve({ result: 'SCRIPT ERROR', code: code || 2, detail: `the runner ended with no result (exit ${code})` });
     });
   });
 }
@@ -1028,6 +1030,12 @@ async function selftest() {
       signInConfig();
       // A popup read through count(): judged on the popup's page.
       await expectRun('a check that counts on a page the script opened is judged on that page', process.execPath, replayOf(clip('count-popup', 'bug', "let other; await step('Open the report beside it', async () => { other = await context.newPage(); await other.goto('/error.html'); }); await check('The report has no New task form', async () => { expect(await other.getByRole('heading', { name: 'New task' }).count()).toBe(0); });")), { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] });
+      // The group reads each result on a channel of its own, whatever the script prints, before it or after it.
+      writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [20, 21] }] }));
+      for (const [d, noise] of [[20, "console.log('RESULT: NOT REPRODUCED');"], [21, "process.stdout.write('no line end'); setTimeout(() => console.log('RESULT: NOT REPRODUCED'), 4000);"]]) {
+        copyFileSync(clip(`noise-${d}`, 'bug', `await check('No form', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeHidden({ timeout: 300 }); }); ${noise}`), path.join(repros, `defect-${d}.mjs`));
+      }
+      await expectRun('a RESULT line a script prints is never the group\'s result', command, ['group', '1'], { has: ['DEFECT 20: REPRODUCED', 'DEFECT 21: REPRODUCED', 'GROUP 1: 2 REPRODUCED'] });
       // An "up" answer is not kept past --probe-ttl: an app that dies after it is asked again.
       try {
         await expectRun('an app that dies after an earlier "up" is asked again', process.execPath, [...replayOf(clip('dies', 'bug', "await step('The app dies', async () => { await page.goto('/die'); await page.goto('/app.html'); }); await check('The New task form shows', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 }); });", "start: '/removed.html',")), '--probe-ttl=0'], { code: 3, has: ['RESULT: NOT RUN', 'answered 503 too'] });
