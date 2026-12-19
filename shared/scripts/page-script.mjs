@@ -46,7 +46,7 @@
 // block (the file is written only for a syntax error, so its lines can be read).
 //
 // Exit 2 on a usage error. make and add write only in the run folder; module writes only the script.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -163,18 +163,19 @@ function runsAtLoad(body) {
   return null;
 }
 
-function withLock(run, fn) {
+function withLock(run, fn, waitMs = 10000) {
   const dir = path.join(run, 'lib');
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, '.lock');
-  const until = Date.now() + 10000;
+  const until = Date.now() + waitMs;
   for (;;) {
     try { fs.mkdirSync(lock); break; } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      let age = 0;
-      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > 30000) { try { fs.rmdirSync(lock); } catch {} continue; } // left by an add that died
-      if (Date.now() > until) throw new Refused('lib/ has been locked by another add for 10 s; run the add again');
+      // One over 30 s old was left by an add that died. Only one really taken away goes on at once; whatever else
+      // is there (a file, a folder that is not empty, a link to nowhere) is waited for, and named at the end.
+      let why = '';
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 30000) { fs.rmdirSync(lock); continue; } } catch (x) { if (fs.lstatSync(lock, { throwIfNoEntry: false })) why = x.code || x.message; }
+      if (Date.now() > until) throw new Refused(why ? `the lock ${lock} cannot be removed (${why}); when no other add runs, remove it and run the add again` : 'lib/ has been locked by another add for 10 s; run the add again');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     }
   }
@@ -564,6 +565,32 @@ async function selfTest() {
     fs.utimesSync(lock, old, old);
     expect('a lock left by an add that died is taken over', tryAdd('// lateHelper(page): x. Touches: any page.\nconst lateHelper = (page) => 1;').code, 0);
     expect('the lock is gone after an add', fs.existsSync(lock), false);
+    for (const [name, put, why] of [
+      ['a file', () => { fs.writeFileSync(lock, 'x'); fs.utimesSync(lock, old, old); }, 'ENOTDIR'],
+      ['a folder that holds a file', () => { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'mine.txt'), 'mine'); fs.utimesSync(lock, old, old); }, 'ENOTEMPTY'],
+      ['a link to nowhere', () => fs.symlinkSync(path.join(run, 'nowhere'), lock), 'ENOENT'],
+    ]) {
+      put();
+      const t0 = Date.now();
+      const cpu = process.cpuUsage();
+      let said = 'it ran';
+      try { withLock(run, () => {}, 600); } catch (e) { said = e.message; }
+      const spent = process.cpuUsage(cpu);
+      expect(`${name} in the lock's place: given up at the deadline, named, not busy, left there`, [said.startsWith(`the lock ${lock} cannot be removed (${why})`) || said, Date.now() - t0 < 5000, (spent.user + spent.system) / 1000 < 400, !!fs.lstatSync(lock, { throwIfNoEntry: false })], [true, true, true, true]);
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
+    fs.mkdirSync(lock);
+    {
+      const waiting = spawn(process.execPath, [fileURLToPath(import.meta.url), 'add', run], { stdio: ['pipe', 'ignore', 'ignore'] });
+      waiting.stdin.end('// waits(page): x. Touches: any page.\nconst waits = (page) => 1;\n');
+      const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
+      await new Promise((done) => setTimeout(done, 1500));
+      waiting.kill('SIGTERM');
+      const how = await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 5000))]);
+      waiting.kill('SIGKILL');
+      expect('SIGTERM ends an add that waits for the lock', how, 'SIGTERM');
+    }
+    fs.rmdirSync(lock);
 
     // The module mode: clip and replay scripts.
     const library = path.join(run, 'library');
