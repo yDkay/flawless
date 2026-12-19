@@ -1915,9 +1915,6 @@ function rewritesFor(ticket, prefixesFor, moves, pointers) {
   return out;
 }
 
-// Two names of one file that is no link.
-const oneFile = (a, b) => { try { const x = lstatSync(a); const y = lstatSync(b); return x.isFile() && x.ino === y.ino && x.dev === y.dev; } catch { return false; } };
-
 // Moves src to dst only when nothing is there, as the disk reads names (abc and ABC can be one file, and so
 // can two forms of an accent): false when the place is taken, nothing moved. A file goes by a hard link and
 // the removal of its old name, which no file that appears meanwhile can slip under; on a disk with no hard
@@ -1925,8 +1922,6 @@ const oneFile = (a, b) => { try { const x = lstatSync(a); const y = lstatSync(b)
 // after the check.
 function moveNew(src, dst) {
   mkdirSync(path.dirname(dst), { recursive: true });
-  // A move stopped between its two steps left one file under both names: it is finished.
-  if (oneFile(src, dst)) { unlinkSync(src); return true; }
   if (lexists(dst)) return false;
   if (!isLink(src) && isFile(src)) {
     let linked = false;
@@ -1967,7 +1962,7 @@ function planTidy(ticket, given) {
   const move = (from, to, kit = false) => {
     guard(from);
     guard(to);
-    if ((lexists(path.join(ticket, to)) && !oneFile(path.join(ticket, from), path.join(ticket, to))) || plan.moves.some((m) => onePlace(m, to))) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
+    if (lexists(path.join(ticket, to)) || plan.moves.some((m) => onePlace(m, to))) { plan.left.push(`left at the top: ${from} (${to} is there already)`); return false; }
     plan.moves.push({ from, to, kit });
     if (!to.startsWith('superseded/')) plan.pointers.push({ from, to });
     return true;
@@ -2308,14 +2303,14 @@ function tidySelftest(tmp, base, self) {
     const texts = readdirSync(t, { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => readFileSync(path.join(t, f), 'utf8'));
     check(`two prompts whose names differ only by ${what} are both kept`, real.code === 0 && texts.includes('the first\n') && texts.includes('the second\n') && n(dry.out) === n(real.out), `exit ${real.code}: ${dry.out}${real.out}`);
   }
-  // A move stopped between the link and the unlink: one file under both names.
+  // A move stopped between the link and the unlink leaves one file under both names: both stay, and are named.
   {
     const t = path.join(qaHome, 'p', 'tickets', 'T-HALF');
     put(path.join(t, 'brief-abc.md'), 'the prompt\n');
     mkdirSync(path.join(t, 'bugfix-prompts'));
     linkSync(path.join(t, 'brief-abc.md'), path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc.md'));
     const x = tidy([t]);
-    check('a move that was stopped halfway is finished', x.code === 0 && !existsSync(path.join(t, 'brief-abc.md')) && readFileSync(path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc.md'), 'utf8') === 'the prompt\n' && x.out.includes('1 moved'), `exit ${x.code}: ${x.out}`);
+    check('a move that was stopped halfway loses nothing and is named', x.code === 0 && readFileSync(path.join(t, 'brief-abc.md'), 'utf8') === 'the prompt\n' && readFileSync(path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc.md'), 'utf8') === 'the prompt\n' && x.out.includes('left at the top: brief-abc.md'), `exit ${x.code}: ${x.out}`);
   }
   // A prompt another session writes while the replay command is installed again, between the plan and the moves.
   if (canInstall) {
