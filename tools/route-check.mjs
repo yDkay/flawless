@@ -250,13 +250,13 @@ const RULES = [
   {
     name: 'local-qa.md: an edit that cannot change what the app does is no miss, and the run goes on',
     file: QA, start: '**An edit that is no miss.**', end: 'A miss (another branch or sha',
-    must: ['The run stops only for an edit that can change what the app does', 'that a tool or the app wrote', 'or that the app does not serve (docs, tests, CI files), is none', 'in doubt it is a miss', 'Whoever runs the check leaves it out, until its next change, and goes on', 'tree-id.mjs" skip <repo root> <identity file> <path> ...`'],
+    must: ['The run stops only for an edit that can change what the app does', 'that a tool or the app wrote', 'or that the app does not serve (docs, tests, CI files), is none', 'in doubt it is a miss', 'Whoever runs the check leaves it out and goes on', 'tree-id.mjs" skip <repo root> <identity file> <path> ...` (or a folder the app alone fills, ending in `/`)'],
     not: [/\bHOLD\b/],
   },
   {
     name: 'local-qa.md: a miss that is gone is no HOLD, and new code gets a new identity file with its sha',
     file: QA, start: 'A miss (another branch or sha', end: '## The sign-in',
-    must: ['when it passes now, the rest goes out again with no HOLD', '(they kept their edits: the run is a dirty one from here on', "the session that works the step (a full run's lead, sent again) records the new sha and a new identity file (`tree-id.mjs renew <repo root> <identity file>`)", 'every later dispatch carries both'],
+    must: ['when it passes now, the rest goes out again with no HOLD', '(they kept their edits: the run is a dirty one from here on', "the session that works the step (a full run's lead, sent again) records the new sha and a new identity file (`tree-id.mjs renew <repo root> <identity file>`), for every later dispatch", 'Once that rule has the files `compare` names'],
     not: [/on a dirty run/i, 'the new sha (or a new identity file'],
   },
   {
@@ -308,14 +308,15 @@ const RULES = [
   {
     name: 'heavy re-test: the tree is compared with the head, and recorded again after the fast-forward',
     file: RETEST, start: '**The head is still the one checked.**', end: '**What step 0 noted missing.**',
-    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved`, `renew` the file", 'an edit they kept is the restart too'],
+    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved`, `renew` the file", 'an edit they kept is the restart too', 'gets the check above. It passes: send it again'],
   },
   // A file left out differs from the sha for the rest of the run: a code read that returned it would go round.
   ...[
     ['run brief', RB, '- **The run started clean:**', '- **The run started dirty:**'],
     ['heavy phase 2, attribution', P2, "- It reads the branch's code by the run brief's code-read rule", 'A return whose `ATTRIBUTION` contradicts'],
+    ['heavy re-test', RETEST, 'Its code reads follow `references/run-brief.md`', 'With a dirty start'],
     ['heavy audit', P3, '- **Code is read at the recorded sha.**', '- **No verdict without evidence.**'],
-  ].map(([where, file, start, end]) => ({ name: `${where}: a code read takes a left-out file at the sha`, file, start, end, must: ['no `skip` line of `<run folder>/tree-id.txt` covers it'] })),
+  ].map(([where, file, start, end]) => ({ name: `${where}: a code read takes a left-out file at the sha`, file, start, end, must: [file === RETEST ? 'no `skip` line that covers it' : 'no `skip` line of `<run folder>/tree-id.txt` covers it'] })),
   {
     name: 'heavy audit: `BRANCH CHANGED` goes as phase 2 says, and a miss that was gone runs its items again',
     file: P3, start: 'A `NOT RUN` code is mapped first', end: 'Then weigh each item',

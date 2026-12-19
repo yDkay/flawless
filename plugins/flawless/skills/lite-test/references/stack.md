@@ -244,14 +244,14 @@ what the app does.
 - A file a tool or the app wrote (build output, a generated file or
   schema dump, data the app saves), or that the app does not serve (docs,
   tests, CI files), is no miss: read the change (`git diff HEAD -- <file>`,
-  or a new file itself). Whoever runs the check leaves it out, until its next change, and goes on:
+  where empty is no miss, or a new file itself). Whoever runs the check leaves it out and goes on:
   `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
-  (a folder, ending in `/`, when more will come).
+  (or a folder the app alone fills, ending in `/`).
 - Any other edit, before a case has run: the session takes it in with no
   pause (`tree-id.mjs renew '<repo root>' '<run folder>/tree-id.txt'`),
   and the file joins the dirty files.
-- Later, it pauses, once a run: the user finishes the edits or puts
-  them back, and says "continue". Files still named are taken in: marked
+- Later, it pauses, once a run: the user finishes the edits, uncommitted,
+  or puts them back, and says "continue". Files still named are taken in: marked
   cases whose code they reach run again, and other marks' `## Cases`
   lines add `tested before the edits to <files>`. From then on the tree
   part is out of the command; `compare` runs once before step 6, for

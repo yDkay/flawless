@@ -41,19 +41,19 @@
 // skip is for files compare named that cannot change what the app does (local-qa.md, The served code). A file
 // gets a `skip:<hash> <path>` line, the bytes it has now: it counts again once they change, so no later edit of
 // it is hidden. A path that ends in `/` gets `skip <path>` and covers its folder, the files still to come
-// included; a folder in which HEAD tracks source code, outside the folders an app writes into, is refused. No
-// other line changes, so an edit to any other file still counts. Paths are read as record reads them: from the
+// included; a folder in which HEAD tracks any file, or the identity records one, is refused, so it is only for
+// a folder the app alone fills. No other line changes, so an edit to any other file still counts. Paths are read as record reads them: from the
 // repo root, absolute, or with `./`. A path that compare does not name, and that is not left out already, is
 // refused. A refusal is exit 2, and then nothing is written.
 //
 // What is left out is printed by compare, after `same` or on a line of its own: `(left out: <paths>)`, with
-// `; code: <paths>` in it for source code that is no test.
+// `; code: <paths>` in it for source that is no test: code, markup, templates, styles, SQL, GraphQL and YAML.
 //
 // renew keeps the identity file as <name>-<n>.txt beside it and writes a new record in its place. A path left
 // out stays so, unless it is clean now, has changed since, or is a folder skip would refuse now: those are
 // recorded like any other.
 //
-// Read-only on the repo and on git: git rev-parse, rev-list, ls-tree, status and hash-object. skip and renew
+// Read-only on the repo and on git: git rev-parse, ls-tree, status and hash-object. skip and renew
 // write the identity file.
 // Exit 2 on a usage or git error.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -87,7 +87,8 @@ function git(repo, args, input) {
   }
 }
 
-const topOf = (repo) => git(repo, ['rev-parse', '--show-toplevel']).trim();
+const tops = new Map();
+const topOf = (repo) => tops.get(repo) ?? tops.set(repo, git(repo, ['rev-parse', '--show-toplevel']).trim()).get(repo);
 const headOf = (top) => git(top, ['rev-parse', 'HEAD']).trim();
 
 // Every path `git status` lists, with its two-letter code. With --no-renames a rename or a copy lists as a
@@ -156,8 +157,8 @@ function mayBeSource(rel, abs) {
 
 // The paths a snapshot holds: every status path but the noise, and of the untracked ones those that may be
 // source.
-function snapshotPaths(top) {
-  return statusPaths(top)
+function snapshotPaths(top, listed = statusPaths(top)) {
+  return listed
     .filter(({ code, path: p }) => !noise(p) && (code !== '??' || mayBeSource(p, path.join(top, p))))
     .map(({ path: p }) => p);
 }
@@ -196,8 +197,9 @@ export function compare(repo, identityText) {
   const diffs = [];
   const now = headOf(top);
   if (now !== was) diffs.push(`HEAD moved: ${was} to ${now}`);
-  const status = new Map(statusPaths(top).map(({ code, path: p }) => [p, code]));
-  const added = snapshotPaths(top).filter((p) => !recorded.has(p));
+  const listed = statusPaths(top);
+  const status = new Map(listed.map(({ code, path: p }) => [p, code]));
+  const added = snapshotPaths(top, listed).filter((p) => !recorded.has(p));
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
   const out = [...recorded.keys()].filter((p) => recorded.get(p) === 'skip' && p.endsWith('/')); // the folders
@@ -229,8 +231,9 @@ function modeOnly(top, paths, current) {
   return new Set(paths.filter((p) => inHead.get(p) === current.get(p)));
 }
 
-// The source code HEAD tracks in a folder, but for what sits in a folder an app writes into.
-const codeIn = (folder, inHead) => [...inHead.keys()].filter((p) => p.startsWith(folder) && CODE_EXT.test(p) && !APP_WRITES.test(p) && !noise(p));
+const heldIn = (folder, paths) => paths.find((p) => p.startsWith(folder));
+// What the app may serve beside code: markup, templates, styles, SQL, GraphQL and YAML.
+const MARKUP_EXT = /\.(?:x?html?|mdx|hbs|handlebars|mustache|ejs|pug|jade|haml|slim|twig|liquid|j2|jinja2?|njk|cshtml|razor|jsp|ftl|[lh]?eex|s?css|sass|less|styl|sql|graphqls?|gql|ya?ml)$/i;
 const TEST = /(^|\/)(?:__tests__|__mocks__|tests?|specs?|e2e|cypress)\/|[._-](?:test|spec|cy|e2e)s?\.[^/]+$|(^|\/)test_[^/]+$/i;
 
 const linesOf = (identityText) => {
@@ -259,10 +262,11 @@ export function skipLines(repo, identityText, named) {
   const differs = compare(repo, identityText).filter((l) => !l.startsWith('HEAD ')).map(diffPath);
   const stray = paths.filter((p) => !p || (!covered(p, already) && !differs.some((d) => covered(d, [p]))));
   if (stray.length) throw new Usage(`compare names no such path, nothing left out: ${stray.map((p) => p || './').join(', ')} (it names ${differs.join(', ') || 'none'}; end a folder with /)`);
-  const inHead = paths.some((p) => p.endsWith('/')) ? headTree(top) : null;
-  for (const p of paths.filter((x) => x.endsWith('/'))) {
-    const code = codeIn(p, inHead);
-    if (code.length) throw new Usage(`${p} holds source code HEAD tracks (${code[0]}), nothing left out: an edit to it would go unseen; name the files instead`);
+  const asked = paths.filter((p) => p.endsWith('/'));
+  const known = asked.length ? [...headTree(top).keys(), ...linesOf(identityText).slice(1).filter((l) => !isSkip(l)).map(pathOf)] : [];
+  for (const p of asked) {
+    const held = heldIn(p, known);
+    if (held) throw new Usage(`${p} holds files that are not the app's alone (${held}), nothing left out: an edit to one would go unseen; name the files instead`);
   }
   const folders = already.filter((p) => p.endsWith('/'));
   const fresh = paths.filter((p) => !covered(p, folders));
@@ -275,10 +279,10 @@ export function renew(repo, identityText) {
   const top = topOf(repo);
   const fresh = record(repo);
   const now = new Map(linesOf(fresh).slice(1).map((l) => [pathOf(l), l.slice(0, l.indexOf(' '))]));
-  const inHead = headTree(top);
+  const inHead = [...headTree(top).keys()];
   return leave(fresh, linesOf(identityText).slice(1).filter(isSkip).filter((l) => {
     const p = pathOf(l);
-    return p.endsWith('/') ? !codeIn(p, inHead).length : l.startsWith(`skip:${now.get(p)} `);
+    return p.endsWith('/') ? !heldIn(p, inHead) : l.startsWith(`skip:${now.get(p)} `);
   }));
 }
 
@@ -289,7 +293,7 @@ function leftOutNote(repo, identityText, diffs = []) {
   const out = leftOut(identityText).filter((p) => !again.includes(p));
   if (!out.length) return '';
   const top = topOf(repo);
-  const isCode = (p) => CODE_EXT.test(p) && !TEST.test(p);
+  const isCode = (p) => (CODE_EXT.test(p) || MARKUP_EXT.test(p)) && !TEST.test(p);
   const here = out.some((p) => p.endsWith('/')) ? statusPaths(top).map((e) => e.path) : [];
   const code = out.filter((p) => (p.endsWith('/') ? here.some((h) => h.startsWith(p) && isCode(h)) : isCode(p)));
   return `(left out: ${out.map(encodePath).join(', ')}${code.length ? `; code: ${code.map(encodePath).join(', ')}` : ''})`;
@@ -483,20 +487,22 @@ function selfTest() {
     const stray = 'compare names no such path, nothing left out';
     expect('a path compare does not name is refused', [refused('src/nope.js'), refused('src'), refused('/'), refused('./'), refused('src/app.js', 'src/nope.js')], [stray, stray, stray, stray, stray]);
     expect('   one left out already is not', [refused('dist/bundle.js'), refused('content/posts/b.md')], [null, null]);
-    expect('a folder that holds source code HEAD tracks is refused', refused('src/'), 'src/ holds source code HEAD tracks (src/app.js), nothing left out');
+    const holds = (f, p) => `${f} holds files that are not the app's alone (${p}), nothing left out`;
+    expect('a folder in which HEAD tracks a file is refused', refused('src/'), holds('src/', 'src/.#app.js'));
     const folderLast = skip(dir, skip(dir, clean, ['content/posts/a.md']), ['content/']);
     expect('a folder takes in the files left out in it', leftOut(folderLast), ['content/']);
-    // A folder the app writes into is not refused for a source file of its own, and one that gains source code is
-    // recorded again.
-    w('storage/cache/view.php', '<?php 1;\n'); w('gen/out.txt', '1\n'); g('add', 'storage'); g('commit', '-q', '-m', 'cache', '--', 'storage/cache/view.php');
-    const cached = record(dir);
-    w('storage/cache/view.php', '<?php 2;\n'); w('gen/more.txt', '2\n');
-    const both = skip(dir, cached, ['storage/', 'gen/more.txt']);
-    expect('a folder the app writes into may be left out with code in it', compare(dir, both), []);
-    const gen = skip(dir, cached, ['storage/cache/view.php', 'gen/']);
-    w('gen/code.js', 'x\n'); g('add', 'gen/code.js'); g('commit', '-q', '-m', 'gen', '--', 'gen/code.js');
-    expect('renew drops a folder in which HEAD now tracks code', leftOut(renew(dir, gen)), ['storage/cache/view.php']);
-    rmSync(path.join(dir, 'gen/more.txt')); rmSync(path.join(dir, 'gen/out.txt')); g('checkout', '-q', '--', 'storage');
+    // So is one of templates, styles or YAML routes, and one that held uncommitted work at the record.
+    w('templates/base.html', '1\n'); g('add', 'templates'); g('commit', '-q', '-m', 'templates', '--', 'templates/base.html'); w('feature/page.tsx', '1\n');
+    const start = record(dir);
+    const from = (f) => { try { skip(dir, start, [f]); return null; } catch (e) { return e.message.split(':')[0]; } };
+    w('templates/base.html', '2\n'); w('templates/new.html', '1\n'); w('feature/new.tsx', '1\n'); w('gen/out.txt', '1\n');
+    expect('a folder of tracked templates, or of uncommitted work, is refused', [from('templates/'), from('feature/')], [holds('templates/', 'templates/base.html'), holds('feature/', 'feature/page.tsx')]);
+    const gen = skip(dir, start, ['gen/', 'templates/base.html', 'templates/new.html', 'feature/new.tsx']);
+    expect('   its files are left out one by one', compare(dir, gen), []);
+    w('gen/more.txt', '1\n'); g('add', 'gen/more.txt'); g('commit', '-q', '-m', 'gen', '--', 'gen/more.txt');
+    expect('renew drops a folder in which HEAD now tracks a file', leftOut(renew(dir, gen)), ['templates/base.html', 'templates/new.html', 'feature/new.tsx']);
+    for (const f of ['gen/out.txt', 'templates/new.html', 'feature']) rmSync(path.join(dir, f), { recursive: true });
+    g('checkout', '-q', '--', 'templates');
     rmSync(path.join(dir, 'content/postscript.md'));
     // renew: the tree as it is now, a newer HEAD included, with what was left out still left out.
     const id9 = skip(dir, renew(dir, left), ['dist/bundle.js']);
@@ -511,12 +517,14 @@ function selfTest() {
     expect('   with the old one kept', readFileSync(path.join(dir, '.git', 'tree-id-1.txt'), 'utf8'), id9);
     w('data/db.json', '[1]\n'); w('src/app.test.js', 'x\n'); w('src/extra.js', 'x\n');
     cli('skip', dir, idFile, 'data/db.json', 'src/app.test.js');
-    expect('a difference is printed with what is left out, a test file not as code', cli('compare', dir, idFile), [1, 'new since: src/extra.js\n(left out: content/posts/, dist/bundle.js, data/db.json, src/app.test.js; code: dist/bundle.js)']);
     expect('skip is exit 2 on a path compare does not name', cli('skip', dir, idFile, 'data/other.json')[0], 2);
     w('data/db.json', '[1,2]\n');
-    expect('   nor a file that counts again as left out', cli('compare', dir, idFile)[1], 'changed: data/db.json\nnew since: src/extra.js\n(left out: content/posts/, dist/bundle.js, src/app.test.js; code: dist/bundle.js)');
+    const idNow = readFileSync(idFile, 'utf8'); const again = compare(dir, idNow);
+    expect('a difference is printed with what is left out: a test is not code, a file that counts again is not in it', [...again, leftOutNote(dir, idNow, again)].join('\n'), 'changed: data/db.json\nnew since: src/extra.js\n(left out: content/posts/, dist/bundle.js, src/app.test.js; code: dist/bundle.js)');
     cli('skip', dir, idFile, 'data/db.json');
     rmSync(path.join(dir, 'src/extra.js'));
+    w('markup/checkout.html', '1\n'); w('markup/app.scss', '1\n'); w('markup/notes.txt', '1\n');
+    expect('templates and styles left out are marked as code', cli('skip', dir, idFile, 'markup/checkout.html', 'markup/app.scss', 'markup/notes.txt')[1].split('; code: ')[1], 'dist/bundle.js, markup/checkout.html, markup/app.scss)');
     // Skips at the same moment: each one's file is in the identity at the end.
     const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `notes-${n}.txt`);
     for (const n of names) w(n, 'x\n');
@@ -531,14 +539,14 @@ function selfTest() {
     expect('an edit still there is', looks(() => {}), ['edited since: src/app.js', 1]);
     g('checkout', '-q', '--', 'src/app.js');
     expect('a matching tree is looked at once', looks(() => {}), [0]);
-    // A change larger than one command line holds: 6,000 tracked files of 400 characters each, edited.
-    const deep = path.join('many', 'd'.repeat(190), 'e'.repeat(190)); const many = 6000;
+    // A change larger than one command line holds (1 MB on macOS): long paths, so few files do.
+    const deep = path.join('many', ...'defg'.split('').map((c) => c.repeat(200))); const many = 1400;
     mkdirSync(path.join(dir, deep), { recursive: true });
     for (let i = 0; i < many; i++) writeFileSync(path.join(dir, deep, `${i}.js`), '1\n');
     g('add', '-A'); g('commit', '-q', '-m', 'many');
     const wide = record(dir);
     for (let i = 0; i < many; i++) writeFileSync(path.join(dir, deep, `${i}.js`), '2\n');
-    expect('an edit of 6,000 files is compared, not an error', compare(dir, wide).length, many);
+    expect('an edit of 1 MB of paths is compared, not an error', compare(dir, wide).length, many);
     let threw = false;
     try { compare(dir, 'not an identity\n'); } catch (e) { threw = e instanceof Usage; }
     expect('an identity file without its HEAD line is a usage error', threw, true);

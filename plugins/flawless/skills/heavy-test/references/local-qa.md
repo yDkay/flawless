@@ -84,8 +84,7 @@ answered hours later, a new day, a long subagent wait), and wherever
    every run, clean start or dirty, also
    `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
    with `<run folder>/tree-id.txt`: exit 1 names each file edited, added
-   or deleted since it was recorded (lockfiles, logs, ignored files,
-   databases, uploads and editor files never count). Exit 2 (its
+   or deleted since it was recorded. Exit 2 (its
    `tree-id:` line says why) is a miss too.
 2. **The marker, when there is one:** `<loader> served <file> <text>`,
    with the pair the session picked: exit 0, the text is served; exit 1,
@@ -109,11 +108,10 @@ not prove the build is the branch.
 change what the app does. A file `compare` names that a tool or the app
 wrote (build output, a generated file or schema dump, data the app saves), or
 that the app does not serve (docs, tests, CI files), is none: read the
-change (`git diff HEAD -- <file>`, or the file itself when it is new),
-and in doubt it is a miss. Whoever runs the check leaves it out, until its
-next change, and goes on:
+change (`git diff HEAD -- <file>`, where empty is no miss, or the file
+itself when it is new), and in doubt it is a miss. Whoever runs the check leaves it out and goes on:
 `node "<skill dir>/scripts/tree-id.mjs" skip <repo root> <identity file> <path> ...`
-(a folder, ending in `/`, when more will come there).
+(or a folder the app alone fills, ending in `/`).
 
 A miss (another branch or sha, any other file `compare` names, or
 `served` exit 1) means the served code is not the branch. A subagent
@@ -127,12 +125,13 @@ app serves a build, rebuild or restart it with the config's
 newer sha (they pulled or committed), or with files still named (they
 kept their edits: the run is a dirty one from here on, whatever a
 `WORKING TREE:` line says), that is new code, never a loop on
-`BRANCH CHANGED`: the session that works the step (a full run's lead,
-sent again) records the new sha and a new identity file
-(`tree-id.mjs renew <repo root> <identity file>`), every later dispatch
-carries both, and the new code goes through the step's rule for moved
-commits (phase 2 step 2, phase 3 step 1 stale guard, the re-test's
-restart at step 0) before any item runs on it.
+`BRANCH CHANGED`: before any item runs on it, it goes through the step's
+rule for moved commits (phase 2 step 2, phase 3 step 1 stale guard, the
+re-test's restart at step 0). Once that rule has the files `compare`
+names, the session that works the step (a full run's lead, sent again)
+records the new sha and a new identity file
+(`tree-id.mjs renew <repo root> <identity file>`), for every later
+dispatch.
 
 ## The sign-in
 

@@ -1206,7 +1206,8 @@ not read.
 
 **Mapping `BRANCH CHANGED`.** A subagent of this round (attribution, the
 premise check or the gate, the claims check) that returns
-`NOT RUN: BRANCH CHANGED` gets the check above. Another branch is the
+`NOT RUN: BRANCH CHANGED` gets the check above. It passes: send it
+again. Another branch is the
 HOLD above; another sha is the restart. The same branch and sha (a file
 the round served changed in the working tree) is `HOLD (branch changed)`
 on the step in progress, naming the file, with the user's step (finish
@@ -1592,7 +1593,7 @@ Its code reads follow `references/run-brief.md`, Reading code, with
 `<head sha>` as the recorded sha: at the sha when the tree was clean
 (`git show <head sha>:<path>`, `git diff <base sha>...<head sha>`),
 returning `NOT RUN: BRANCH CHANGED` when a file it needs is now dirty
-and differs from the sha. With a dirty start, it checks the branch and
+and differs from the sha, with no `skip` line that covers it. With a dirty start, it checks the branch and
 the sha first, then reads the working tree for the dirty files. Before
 any judgment it finds the cause file:line and runs the attribution
 helper twice on it:
