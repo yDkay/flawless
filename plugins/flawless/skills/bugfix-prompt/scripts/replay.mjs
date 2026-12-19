@@ -844,6 +844,7 @@ async function selftest() {
   // /orders answers 401 signed out or with ?expired, /seen says whether the ready page's cookie reached the clip.
   let dashDown = false;
   let dashHits = 0;
+  let warm = 0;
   const cookieOf = (req, name) => (new RegExp(`(?:^|; )${name}=(\\w+)`).exec(req.headers.cookie || '') || [])[1] || null;
   const html = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(`<!doctype html><html><body><main>${body}</main></body></html>`); };
   const server = http.createServer((req, res) => {
@@ -870,6 +871,9 @@ async function selftest() {
     if (req.url.split('?')[0] === '/app.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); return; }
     // An app that failed (recheck R02): a generic error page, with no heading of the demo page on it.
     if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
+    // A page whose frame fails, and one that fails until it is warm.
+    if (req.url === '/framed') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Reports</h1><iframe src="/error.html"></iframe></body></html>'); return; }
+    if (req.url === '/warms') { warm += 1; res.writeHead(warm > 1 ? 200 : 500, { 'content-type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><html><body><h1>${warm > 1 ? 'Warm' : 'Not yet'}</h1></body></html>`); return; }
     res.writeHead(404); res.end('not found');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -986,7 +990,7 @@ async function selftest() {
       const clip = (name, kind, body, extra = '') => {
         const file = path.join(repros, `r3-${name}.mjs`);
         writeFileSync(file, `export default { kind: '${kind}', title: 'Round 3 ${name}', expected: 'As the check says', actual: 'Not so', start: '/app.html', slowMo: 0, stepPause: 0, settle: 0, tickHold: 0, ${extra}
-  run: async ({ page, context, step, check, expect, loginAs }) => { ${body} } };\n`);
+  run: async ({ page, context, baseURL, step, check, expect, loginAs }) => { ${body} } };\n`);
         return file;
       };
       const replayOf = (file) => [RUNNER, file, '--replay'];
@@ -1031,6 +1035,26 @@ async function selftest() {
       signInConfig();
       // A popup read through count(): judged on the popup's page.
       await expectRun('a check that counts on a page the script opened is judged on that page', process.execPath, replayOf(clip('count-popup', 'bug', "let other; await step('Open the report beside it', async () => { other = await context.newPage(); await other.goto('/error.html'); }); await check('The report has no New task form', async () => { expect(await other.getByRole('heading', { name: 'New task' }).count()).toBe(0); });")), { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] });
+      // A check is judged on what it read, as it was then: a tab closed since, a count() beside a healthy locator, a
+      // value a step read, and an unlisted error beside a listed one all count; a tab it never looked at does not, nor
+      // do the tries a toPass gave up.
+      const tab = "const other = await context.newPage(); await other.goto(baseURL + '/error.html');";
+      const save = "other.getByRole('button', { name: 'Save' })";
+      const form = "await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 });";
+      const notRun = { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] };
+      const reads = [
+        ['a check on a tab it closed is judged on that tab', `await check('No Save', async () => { ${tab} await expect(${save}).toBeHidden({ timeout: 500 }); await other.close(); });`, notRun],
+        ['a count() on a failed tab beside a healthy locator is judged on that tab', `${tab} await step('Look'); await check('No Save', async () => { ${form} expect(await ${save}.count()).toBe(0); });`, notRun],
+        ['a page the check left is judged as it was when the check read it', "await check('No Save', async () => { await page.goto('/error.html'); await expect(page.getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); await page.goto('/app.html'); });", notRun],
+        ['a value a step read on a failed tab it closed is judged on that tab', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); await other.close(); }); await check('No Save', async () => { expect(n).toBe(0); });`, notRun],
+        ['a value a step read on a failed tab counts beside a healthy read in the check', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); }); await check('No Save', async () => { expect(n).toBe(0); expect(await page.getByRole('heading', { name: 'New task' }).count()).toBe(1); });`, notRun],
+        ['a listed status never excuses another page\'s', `${tab} const third = await context.newPage(); await third.goto(baseURL + '/orders?expired=1'); await step('Look'); await check('No Save', async () => { await expect(${save}).toBeHidden({ timeout: 500 }); await expect(third.getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); });`, { code: 3, has: ['RESULT: NOT RUN', 'answered 401'] }, 'allowStatus: [500],'],
+        ['a failed tab the check never looked at does not void it', `await step('Open the report beside it', async () => { ${tab} }); await check('The form shows', async () => { ${form} expect(await page.getByRole('heading', { name: 'New task' }).count()).toBe(1); });`, { has: ['RESULT: VERIFIED'] }],
+        ['a value worked out before the check keeps its verdict, with a NOTE', `let n; await step('Count', async () => { ${tab} n = await ${save}.count(); }); await check('Five', async () => { expect(n + 5).toBe(5); });`, { has: ['RESULT: VERIFIED', 'cannot tell whether the value came from there'] }],
+        ['a toPass that retried past a failed page is judged on its last try', "await check('It warms up', async () => { await expect(async () => { await page.goto('/warms'); expect(await page.getByRole('heading').textContent()).toBe('Warm'); }).toPass({ timeout: 5000 }); });", { has: ['RESULT: VERIFIED'] }],
+        ['a check inside a frame that answered an error says so', "await step('Open the reports', async () => { await page.goto('/framed'); }); await check('No Save', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); });", { has: ['RESULT: VERIFIED', 'NOTE: check "No Save" looked inside a frame, and a frame of that page /error.html answered 500'] }],
+      ];
+      for (let i = 0; i < reads.length; i += 4) await Promise.all(reads.slice(i, i + 4).map(([name, body, want, extra], k) => expectRun(name, process.execPath, replayOf(clip(`read-${i + k}`, 'pass', body, extra)), want)));
       // The group reads each result on a channel of its own, whatever the script prints, before it or after it.
       writeFileSync(path.join(repros, 'groups.json'), JSON.stringify({ sha: 'selftest', groups: [{ group: 1, defects: [20, 21] }] }));
       for (const [d, noise] of [[20, "console.log('RESULT: NOT REPRODUCED');"], [21, "process.stdout.write('no line end'); setTimeout(() => console.log('RESULT: NOT REPRODUCED'), 4000);"]]) {
