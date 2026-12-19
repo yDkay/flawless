@@ -19,8 +19,8 @@
 //   node replay.mjs install <ticket folder>   copy the command, the runner and the loader into its repros/
 //   node replay.mjs refresh <ticket folder>   install again when the folder's copy is incomplete (REPAIRED), or its
 //                                             runner has an older verdict logic than this copy's or it records no
-//                                             sha256 of its files (REFRESHED); never touches the defect scripts or
-//                                             groups.json
+//                                             sha256 of one of its files (REFRESHED); never touches the defect
+//                                             scripts or groups.json
 //   node replay.mjs --selftest kit            the copy step and refresh on broken copies, no browser
 //   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
 //                                             (only a copy that ships clip-demo/: bug-video's)
@@ -30,16 +30,17 @@
 // the old copy, or the new one, and when a stop falls between the two renames, the next copy step or refresh
 // puts the old one back before it decides. It writes into no file that is already there, refuses a repros/,
 // a command, a .replay/ or a file in it that is a link, and runs one at a time per ticket folder
-// (repros/.replay.lock, waited for at most 45 s). A file of the user's in the old .replay/ is never deleted:
-// the old copy moves with it to <ticket>/superseded/<stamp>/repros/.replay/ (KEPT: line). Whether a copy is complete is the loader's kitState: every file there, each as
-// installed.json recorded it (sha256), and the copy loads.
+// (repros/.replay.lock, waited for at most 45 s, whatever stands in its place). A file of the user's in the
+// old .replay/ is never deleted: the old copy moves with it to <ticket>/superseded/<stamp>/repros/.replay/
+// (KEPT: line). Whether a copy is complete is the loader's kitState: every file there, each as installed.json
+// recorded it (sha256), the command executable, and the copy loads.
 //
 // Flags after the defect or the group (--headed, --slow=<ms>, --size=WxH, --out=<dir>, --playwright=<dir>)
 // go to the runner. Exit codes: the runner's (0 a verdict, 1 FAILED, 2 SCRIPT ERROR, 3 NOT RUN), the highest
 // of a group's runs; 2 also for a groups.json that is not valid; 64 a usage error.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, constants, copyFileSync, utimesSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, utimesSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -374,7 +375,9 @@ function retireKit(repros, dir) {
 
 // One copy step or refresh at a time in a ticket folder: repros/.replay.lock, created with O_EXCL, holds the
 // owner's pid, host and start. A lock whose pid is gone on this host, or older than 10 minutes, is stale and
-// taken over. Waits up to 2 minutes, then gives up (the caller prints NOT RUN).
+// taken over. Waits up to 45 s, then gives up (the caller prints NOT RUN). Only a lock really taken away goes
+// on at once: anything else in its place (a folder, a link to nowhere, a file it cannot read or remove) is
+// waited for like a held one, and the line then names it and why; it is never deleted.
 const KIT_LOCK = '.replay.lock';
 // A lock is stale when its pid is gone on this host; when it is empty or unreadable as "<pid> <host> <ms>"
 // and more than 5 s old (a kill between the open and the write); or when it is more than 10 minutes from now
@@ -386,21 +389,20 @@ function staleLock(owner, mtimeMs, maxMs) {
   if (m[2] === os.hostname() && !alive(Number(m[1]))) return true;
   return age > maxMs;
 }
-function withKitLock(repros, fn) {
+function withKitLock(repros, fn, waitMs = 45000) {
   const file = path.join(repros, KIT_LOCK);
   const me = `${process.pid} ${os.hostname()} ${Date.now()}`;
   // 45 s, so a refresh run as a plain Bash call (2 minutes by default) prints its NOT RUN line in time.
-  const deadline = Date.now() + 45000;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try { writeFileSync(file, me, { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    let owner = '';
-    let mtime = 0;
-    try { owner = readFileSync(file, 'utf8'); mtime = statSync(file).mtimeMs; } catch { continue; }
-    if (staleLock(owner, mtime, 10 * 60000)) {
-      try { if (readFileSync(file, 'utf8') === owner) rmSync(file, { force: true }); } catch { /* taken meanwhile */ }
-      continue;
-    }
-    if (Date.now() > deadline) throw new Error(`another copy step holds ${file} (${owner})`);
+    let owner = null;
+    let why = '';
+    try {
+      owner = readFileSync(file, 'utf8');
+      if (staleLock(owner, statSync(file).mtimeMs, 10 * 60000) && readFileSync(file, 'utf8') === owner) { rmSync(file); continue; }
+    } catch (e) { if (lexists(file)) why = e.code || e.message; } // nothing there: released or taken meanwhile
+    if (Date.now() > deadline) throw new Error(why ? `the lock ${file} cannot be ${owner === null ? 'read' : 'removed'} (${why}); when no other copy step runs, remove it` : `another copy step holds ${file} (${owner ?? 'just released'})`);
     pause(100);
   }
   try { return fn(); } finally { try { if (readFileSync(file, 'utf8') === me) rmSync(file, { force: true }); } catch { /* gone */ } }
@@ -429,7 +431,10 @@ function install(target, { locked = false } = {}) {
   const kit = path.join(repros, KIT_DIR);
   const command = path.join(repros, 'replay');
   const links = [repros, kit, command].filter(isLink);
-  if (!links.length && existsSync(kit) && statSync(kit).isDirectory()) links.push(...readdirSync(kit).map((n) => path.join(kit, n)).filter(isLink));
+  if (!links.length && existsSync(kit) && statSync(kit).isDirectory()) {
+    // A folder it cannot read is renamed away whole, so a link in it is never followed.
+    try { links.push(...readdirSync(kit).map((n) => path.join(kit, n)).filter(isLink)); } catch { /* see above */ }
+  }
   if (links.length) return usage(`not installed: ${links[0]} is a link. The replay command goes into the ticket folder's own repros/.`);
   const missing = KIT_FILES.filter((f) => !existsSync(path.join(HERE, f)));
   if (missing.length) return stop('NOT RUN', `this copy has no ${missing.join(', ')} beside it in ${HERE}`);
@@ -455,6 +460,8 @@ function install(target, { locked = false } = {}) {
     }
     writeFileSync(newCommand, SHIM, { flag: 'wx', mode: 0o755 });
     chmodSync(newCommand, 0o755);
+    // A file system that keeps no execute permission, or is mounted to run nothing: the command could never run.
+    try { accessSync(newCommand, constants.X_OK); } catch { throw new Error('its file system does not let a file there be executed, so the command could not run'); }
     writeFileSync(path.join(staged, 'installed.json'), `${JSON.stringify({ installed: new Date().toISOString(), from: HERE, version: pluginVersion(), verdictLogic: verdictLogic(RUNNER), files, command: sha256(newCommand) }, null, 2)}\n`, { flag: 'wx' });
     const bad = probeKit(staged);
     if (bad) throw new Error(`the new copy does not load: ${bad}`);
@@ -479,8 +486,8 @@ function install(target, { locked = false } = {}) {
 // A ticket folder's copy stays as it was installed, so a plugin update never changes it in the middle of a
 // fix. Its verdicts may then be older than the skill's: a re-test and a new set of bugfix prompts run this
 // first, and it installs again when the folder's runner judges by an older verdict logic (REFRESHED), or when
-// the copy is incomplete (REPAIRED: a file missing, cut short, not the one installed, or a copy that does not
-// load; it has no verdicts to keep). Only the four tool files and the command are written, never a defect
+// the copy is incomplete (REPAIRED: a file missing, cut short, unreadable, not the one installed, a command
+// that is not executable, or a copy that does not load; it has no verdicts to keep). Only the four tool files and the command are written, never a defect
 // script or groups.json. A folder with no copy is left alone; a copy that is a link is refused, as install
 // refuses it.
 function refresh(target) {
@@ -512,7 +519,7 @@ function refreshLocked(target, repros) {
   if (code !== 0) return code;
   if (k.state === 'partial') console.log(`REPAIRED: ${command} (${k.why.join('; ')}); the defect scripts and groups.json are unchanged`);
   else if (k.verdictLogic < mine) console.log(`REFRESHED: ${command} (verdict logic ${k.verdictLogic} to ${mine}); the defect scripts and groups.json are unchanged`);
-  else console.log(`REFRESHED: ${command} (it recorded no sha256 of its files; installed again with them); the defect scripts and groups.json are unchanged`);
+  else console.log(`REFRESHED: ${command} (${k.why.join('; ')}; installed again with them); the defect scripts and groups.json are unchanged`);
   return 0;
 }
 
@@ -627,6 +634,34 @@ async function selftestKit() {
     r = refresh(t);
     check('a working copy with no installed.json: installed again (no sha256 to check it by)', r.code === 0 && r.out.includes('REFRESHED: ') && loads(t) && JSON.parse(readFileSync(path.join(kitOf(t), 'installed.json'), 'utf8')).files, r.out);
 
+    // A command nobody can run, a file nobody can read, and one sha256 missing of several: never CURRENT.
+    const runs = (t) => { const x = run(path.join(t, REPROS, 'replay'), []); return x.code === 0 && x.out.includes('defect scripts in'); };
+    for (const mode of isRoot ? [0o644] : [0o644, 0o600, 0o000]) {
+      t = fresh();
+      chmodSync(path.join(t, REPROS, 'replay'), mode);
+      r = refresh(t);
+      check(`the command with mode ${mode.toString(8).padStart(4, '0')}: REPAIRED, and it runs when called`, r.code === 0 && r.out.includes(`REPAIRED: `) && r.out.includes(`repros/replay ${mode ? 'is not executable' : 'cannot be read'}`) && runs(t), r.out);
+    }
+    if (!isRoot) for (const f of ['qa-config.mjs', 'installed.json', '']) {
+      t = fresh();
+      chmodSync(path.join(kitOf(t), f), 0);
+      r = refresh(t);
+      for (const n of readdirSync(path.join(t, REPROS))) if (n.startsWith('.replay.old-')) chmodSync(path.join(t, REPROS, n), 0o755);
+      check(`${f || '.replay/ itself'} cannot be read: REPAIRED, and the copy loads`, r.code === 0 && r.out.includes('REPAIRED: ') && r.out.includes(`${f || '.replay/'} cannot be read`) && loads(t), r.out);
+    }
+    const forget = (t, change) => { const f = path.join(kitOf(t), 'installed.json'); const j = JSON.parse(readFileSync(f, 'utf8')); change(j); writeFileSync(f, JSON.stringify(j)); };
+    for (const f of [...KIT_FILES, 'repros/replay']) {
+      t = fresh();
+      forget(t, (j) => { if (f === 'repros/replay') delete j.command; else delete j.files[f]; });
+      r = refresh(t);
+      check(`no sha256 recorded of ${f} alone: REFRESHED, named, now with it`, r.code === 0 && r.out.includes('REFRESHED: ') && r.out.includes(`(it recorded no sha256 of ${f}; installed again with them)`) && refresh(t).out.startsWith('CURRENT: '), r.out);
+    }
+    t = fresh();
+    writeFileSync(path.join(kitOf(t), '.DS_Store'), 'finder\n');
+    before = sums(t);
+    r = refresh(t);
+    check('a file of the user\'s, which has no sha256, leaves a whole kit CURRENT', r.out.startsWith('CURRENT: ') && sums(t) === before, r.out);
+
     // Files of the user's in .replay/ are never deleted: the old copy moves to superseded/ with them, named.
     t = fresh(); unrecorded(t);
     writeFileSync(path.join(kitOf(t), 'my-notes.txt'), 'mine\n');
@@ -662,6 +697,31 @@ async function selftestKit() {
       r = run(process.execPath, [me, 'install', t]);
       check(`${name} is stale: the copy step goes ahead at once`, r.code === 0 && Date.now() - t0 < 10000 && !existsSync(lock), r.out);
     }
+    // What is no lock at all, or a stale one that cannot be removed, is waited for to the deadline with a pause,
+    // named with why, and left there; a signal ends the wait.
+    const odd = [['a folder', (l) => { mkdirSync(l); writeFileSync(path.join(l, 'mine.txt'), 'mine\n'); }, 'cannot be read (EISDIR)'], ['a link to nowhere', (l) => symlinkSync(path.join(tmp, 'nowhere'), l), 'cannot be read (ENOENT)']];
+    if (!isRoot) odd.push(['a file it cannot read', (l) => { writeFileSync(l, 'x'); chmodSync(l, 0); }, 'cannot be read (EACCES)'], ['a stale lock in a read-only folder', (l) => { writeFileSync(l, `${spawnSync('true').pid} ${os.hostname()} 1`); chmodSync(path.dirname(l), 0o555); }, 'cannot be removed (EACCES)']);
+    for (const [name, put, said] of odd) {
+      t = fresh();
+      const lock = path.join(t, REPROS, KIT_LOCK);
+      put(lock);
+      const t0 = Date.now();
+      const cpu = process.cpuUsage();
+      let threw = '';
+      try { withKitLock(path.join(t, REPROS), () => { threw = 'it ran'; }, 600); } catch (e) { threw = e.message; }
+      const spent = process.cpuUsage(cpu);
+      chmodSync(path.join(t, REPROS), 0o755);
+      check(`${name} in the lock's place: given up at the deadline, named, not busy, left there`, threw.includes(lock) && threw.includes(said) && Date.now() - t0 < 5000 && (spent.user + spent.system) / 1000 < 400 && lexists(lock), `${threw}; ${Date.now() - t0} ms, ${(spent.user + spent.system) / 1000} ms of CPU`);
+    }
+    t = fresh();
+    mkdirSync(path.join(t, REPROS, KIT_LOCK));
+    const waiting = spawn(process.execPath, [me, 'refresh', t], { cwd: tmp, env, stdio: 'ignore' });
+    const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
+    await new Promise((done) => setTimeout(done, 1500));
+    waiting.kill('SIGTERM');
+    const how = await Promise.race([ended, new Promise((done) => setTimeout(() => done('still running'), 5000))]);
+    waiting.kill('SIGKILL');
+    check('SIGTERM ends a refresh that waits for the lock', how === 'SIGTERM', how);
     t = fresh(); unrecorded(t);
     r = run(process.execPath, [me, 'refresh', t], { QA_REPLAY_FAULT: 'after-retire' });
     check('QA_REPLAY_FAULT without the self-test\'s token does nothing', r.code === 0 && r.out.includes('REFRESHED: ') && loads(t), `${r.code} ${r.signal}: ${r.out}`);

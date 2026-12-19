@@ -30,7 +30,7 @@
 // refused (homeStop): its configs and approvals would be the repo's own files.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, openSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1823,14 +1823,17 @@ export function probeKit(kit) {
 //   none        neither repros/replay nor repros/.replay is there;
 //   linked      repros/, repros/replay, repros/.replay or a file in it is a link, or leads out of the ticket folder;
 //   partial     the command, replay.mjs, clip-runner.mjs, qa-config.mjs or a file installed.json names is
-//               missing or empty, a file differs from the sha256 installed.json recorded for it, installed.json
-//               is not JSON, or the kit does not load (probeKit);
-//   unverified  every file is there, but installed.json records no sha256 of them (a kit an earlier version
-//               installed): nothing proves a file is whole, so it is never trusted as complete, and refresh and
-//               tidy install it again (the defect scripts and groups.json are not touched);
+//               missing, empty or not readable, the command is not executable, a file differs from the sha256
+//               installed.json recorded for it, installed.json is not JSON, or the kit does not load (probeKit);
+//   unverified  every file is there, but installed.json records no sha256 of one of them or of the command (a
+//               kit an earlier version installed records none): nothing proves that file is whole, so it is
+//               never trusted as complete, and refresh and tidy install it again (the defect scripts and
+//               groups.json are not touched). Only the files in the folder count: a kit from before a file was
+//               added to KIT_FILES is not unverified for that file, nor for a file of the user's beside them;
 //   complete    none of those.
 // Returns { state, why: [...], links: [absolute paths], verdictLogic } (verdictLogic: the runner's, when it
-// is complete).
+// is complete or unverified). A file or folder it cannot read never makes it throw: installing again renames
+// that away.
 export function kitState(repros) {
   const kit = path.join(repros, '.replay');
   const command = path.join(repros, 'replay');
@@ -1838,7 +1841,9 @@ export function kitState(repros) {
   if (!lexists(command) && !lexists(kit)) return { state: 'none', why: [], links: [] };
   const links = [repros, kit, command].filter(isLink);
   if (!links.length && existsSync(kit) && statSync(kit).isDirectory()) {
-    for (const n of readdirSync(kit)) if (isLink(path.join(kit, n))) links.push(path.join(kit, n));
+    let names;
+    try { names = readdirSync(kit); } catch (e) { return { state: 'partial', why: [`.replay/ cannot be read (${e.code || e.message})`], links: [] }; }
+    for (const n of names) if (isLink(path.join(kit, n))) links.push(path.join(kit, n));
   }
   const top = realPlace(ticket);
   for (const p of [kit, command]) {
@@ -1847,12 +1852,17 @@ export function kitState(repros) {
   }
   if (links.length) return { state: 'linked', why: links.map((p) => `${path.relative(ticket, p)} is a link or leads out of the ticket folder`), links };
   const why = [];
+  const canRead = (p) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
+  const canRun = (p) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
   if (!nonEmptyFile(command)) why.push('no command (repros/replay)');
+  else if (!canRead(command)) why.push('repros/replay cannot be read');
   else if (!KIT_RUNS.test(readFileSync(command, 'utf8'))) why.push('repros/replay is not the replay command');
+  else if (!canRun(command)) why.push('repros/replay is not executable');
   let installed = null;
   const record = path.join(kit, 'installed.json');
   if (isFile(record)) {
-    try { installed = JSON.parse(readFileSync(record, 'utf8')); } catch { why.push('installed.json is not JSON'); }
+    if (!canRead(record)) why.push('installed.json cannot be read');
+    else { try { installed = JSON.parse(readFileSync(record, 'utf8')); } catch { why.push('installed.json is not JSON'); } }
   }
   const recorded = installed && isPlainObject(installed.files) ? installed.files : {};
   const need = [...new Set(['replay.mjs', 'clip-runner.mjs', 'qa-config.mjs', ...Object.keys(recorded)])];
@@ -1862,9 +1872,10 @@ export function kitState(repros) {
       const p = path.join(kit, f);
       if (!lexists(p)) why.push(`missing ${f}`);
       else if (!nonEmptyFile(p)) why.push(`${f} is empty`);
+      else if (!canRead(p)) why.push(`${f} cannot be read`);
       else if (typeof recorded[f] === 'string' && sha256(p) !== recorded[f]) why.push(`${f} is not the copy installed`);
     }
-    if (installed && typeof installed.command === 'string' && nonEmptyFile(command) && sha256(command) !== installed.command) why.push('repros/replay is not the copy installed');
+    if (installed && typeof installed.command === 'string' && nonEmptyFile(command) && canRead(command) && sha256(command) !== installed.command) why.push('repros/replay is not the copy installed');
   }
   if (why.length) return { state: 'partial', why, links: [] };
   const m = /^const VERDICT_LOGIC = (\d+);/m.exec(readFileSync(path.join(kit, 'clip-runner.mjs'), 'utf8'));
@@ -1872,7 +1883,9 @@ export function kitState(repros) {
   // The load check runs for both, so an unrecorded copy that is broken is named as incomplete, with why.
   const bad = probeKit(kit);
   if (bad) return { state: 'partial', why: [bad], links: [] };
-  if (!Object.keys(recorded).length) return { state: 'unverified', why: ['it records no sha256 of its files'], links: [], verdictLogic };
+  const bare = [...new Set([...KIT_FILES, ...Object.keys(recorded)])].filter((f) => lexists(path.join(kit, f)) && typeof recorded[f] !== 'string');
+  if (!installed || typeof installed.command !== 'string') bare.push('repros/replay');
+  if (bare.length) return { state: 'unverified', why: [`it recorded no sha256 of ${Object.keys(recorded).length ? bare.join(', ') : 'its files'}`], links: [], verdictLogic };
   return { state: 'complete', why: [], links: [], verdictLogic };
 }
 
@@ -2180,6 +2193,7 @@ function tidySelftest(tmp, base, self) {
   const shim = '#!/bin/sh\nexec node "$(dirname "$0")/.replay/replay.mjs" "$@"\n';
   const kitIn = (t, files = KIT_FILES, record = null) => {
     put(path.join(t, 'repros', 'replay'), shim);
+    chmodSync(path.join(t, 'repros', 'replay'), 0o755);
     for (const f of files) put(path.join(t, 'repros', '.replay', f), readFileSync(path.join(HERE, f)));
     if (record) put(path.join(t, 'repros', '.replay', 'installed.json'), record);
   };
@@ -2310,6 +2324,16 @@ function tidySelftest(tmp, base, self) {
   mkdirSync(path.join(halfOld, 'repros', '.replay'), { recursive: true });
   r = tidyFrom(halfOld);
   check('...and beside an incomplete one in repros/, says so and fails, moving nothing of it', r.code === 1 && existsSync(path.join(halfOld, 'replay')) && existsSync(path.join(halfOld, 'groups.json')) && r.out.includes('repros/ holds an incomplete replay command') && readFileSync(path.join(halfOld, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md'), 'utf8').includes(`"${halfOld}/replay" 1`), `exit ${r.code}: ${r.out.trim()}`);
+  // A kit file nobody can read is an incomplete kit, never a crash: the ticket folders after it are tidied too.
+  if (!(process.getuid && process.getuid() === 0)) {
+    const unread = path.join(qaHome, 'p', 'tickets', 'T-UNREAD');
+    const after = path.join(qaHome, 'p', 'tickets', 'T-AFTER');
+    occupied(unread);
+    chmodSync(path.join(unread, 'repros', '.replay', 'qa-config.mjs'), 0);
+    put(path.join(after, 'report-a.md'), 'a\n');
+    r = tidy([unread, after]);
+    check('a kit file that cannot be read: its folder is mended or left, and the next one is tidied', r.code === (canInstall ? 0 : 1) && r.out.includes('qa-config.mjs cannot be read') && existsSync(path.join(after, 'reports', 'report-a.md')), `exit ${r.code}: ${r.out.trim()}`);
+  }
 
   // The old layout, a dry run, then the real run on the same folder: the dry run writes nothing and prints
   // the real run's lines, its verbs as "would <verb>".
@@ -2322,6 +2346,8 @@ function tidySelftest(tmp, base, self) {
     ['an empty repros/.replay/', 'T-EMPTY', (t) => mkdirSync(path.join(t, 'repros', '.replay'), { recursive: true })],
     ['a repros/ with the command alone', 'T-CMD', (t) => put(path.join(t, 'repros', 'replay'), shim)],
     ['a repros/ kit with no local-guard.cjs', 'T-NOGUARD', (t) => kitIn(t, KIT_FILES.filter((f) => f !== 'local-guard.cjs'))],
+    ['a repros/ kit whose command is not executable', 'T-NOEXEC', (t) => { kitIn(t, KIT_FILES, `${recorded('1.0.0-pinned')}\n`); chmodSync(path.join(t, 'repros', 'replay'), 0o644); }],
+    ['a repros/ kit that records no sha256 of its runner', 'T-UNREC-1', (t) => { const j = JSON.parse(recorded('1.0.0-pinned')); delete j.files['clip-runner.mjs']; kitIn(t, KIT_FILES, `${JSON.stringify(j)}\n`); }],
     ['a repros/ kit that records no sha256', 'T-UNREC', (t) => kitIn(t, KIT_FILES, '{"installed":"2026-12-01T00:00:00Z","version":"1.0.2"}\n')],
   ];
   const cases = [['the old layout', 'T-OLD', legacy], ['a repros/ that holds a replay command', 'T-KIT', occupied]];
@@ -2348,7 +2374,7 @@ function tidySelftest(tmp, base, self) {
     } else {
       const prompt = readFileSync(path.join(t, 'bugfix-prompts', 'bugfix-prompt-abc-g1.md'), 'utf8');
       const state = kitState(path.join(t, 'repros'));
-      const said = dir === 'T-UNREC' ? '(repros/ held one that records no sha256 of its files' : '(repros/ held an incomplete one: ';
+      const said = dir.startsWith('T-UNREC') ? '(repros/ held one that records no sha256 of its files' : '(repros/ held an incomplete one: ';
       check(`${name}: a complete command is installed first, then the old one retired and the links rewritten`, state.state === 'complete' && prompt.includes(`"${t}/repros/replay" 1`) && !existsSync(path.join(t, 'replay')) && real.out.includes(said) && !real.out.includes('already holds a replay command'), `${state.state} ${state.why.join('; ')}; ${prompt.trim()}\n${real.out.trim()}`);
     }
   }
