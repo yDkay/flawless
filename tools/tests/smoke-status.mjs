@@ -101,7 +101,7 @@ try {
     ['allow404', { path: '/ready/404', allowStatus: [404] }],
     ['client-to-401', { path: '/client-to-401' }],
     ['late503', { path: '/late/503' }],
-    ['late-bare503', { path: '/late-bare/503', timeoutMs: 3000 }],
+    ['late-bare503', { path: '/late-bare/503', timeoutMs: 1000 }],
     ['reload502', { path: '/reload-502' }],
     ['late-gone500', { path: '/late/500', waitFor: null, goneText: 'Loading' }],
     ['late200', { path: '/late/200' }],

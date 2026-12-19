@@ -4,9 +4,10 @@
 // serves with what each one holds, so a check can tell that the code under test changed even when the branch
 // and HEAD did not (someone edited a file during the run and did not commit).
 //
-//   node tree-id.mjs record <repo root> [<path> ...]      print the identity: HEAD, then one line per path
-//   node tree-id.mjs compare <repo root> <identity file>  exit 0 when the tree still matches the identity
-//   node tree-id.mjs skip <identity file> <path> ...      leave these paths out of every later compare
+//   node tree-id.mjs record <repo root> [<path> ...]            print the identity: HEAD, then one line per path
+//   node tree-id.mjs compare <repo root> <identity file>        exit 0 when the tree still matches the identity
+//   node tree-id.mjs skip <repo root> <identity file> <path> ... leave these paths out of every later compare
+//   node tree-id.mjs renew <repo root> <identity file>          the tree as it is now is the code under test
 //   node tree-id.mjs --self-test
 //
 // record takes a snapshot of the working tree: every path
@@ -31,20 +32,27 @@
 // `HEAD moved: <old> to <new>`; `changed: <path>` (a recorded path holds other bytes, or is gone, or a
 // path recorded as deleted is back); `new since: <path>` (an untracked file that was not there, such as a
 // new route file of a file-system router); `edited since: <path>` (a tracked file that was clean);
-// `deleted since: <path>` (a tracked file that was clean and is gone). Otherwise it prints `same` and
-// exits 0. The same content counts as the same, whatever the file's time, so a rebuild to the same bytes
-// is no change. A file the snapshot leaves out never counts; any other tracked file a tool rewrites
-// during the run does, until `skip` names it.
+// `deleted since: <path>` (a tracked file that was clean and is gone). Otherwise it prints `same`, with
+// ` (left out: <paths>)` after it when skip left any out, and exits 0. A difference, or a git error, is looked
+// at once more after a second and only what both looks show counts, so a temp file that came and went is no
+// difference. The same content counts as the same, whatever the file's time, so a rebuild to the same bytes
+// is no change, and neither is a file mode alone. A file the snapshot leaves out never counts; any other
+// tracked file a tool rewrites during the run does, until `skip` names it.
 //
-// skip is for a file compare named that a tool or the app wrote (build output, a data file the app saves
-// to): it puts `skip <path>` in the identity file in place of the path's own line, and changes no other line,
-// so an edit to any other file since the record still counts. Paths are from the repo root, as compare prints
-// them. A new record starts with none.
+// skip is for files compare named that cannot change what the app does (local-qa.md, The served code). It puts
+// `skip <path>` in the identity file in place of the path's own line and changes no other line, so an edit to
+// any other file still counts. A path that ends in `/` covers its folder, the files still to come included.
+// Paths are read as record reads them: from the repo root, absolute, or with `./`. A path that compare does
+// not name, and that is not left out already, is exit 2, and then nothing is written.
 //
-// Read-only on the repo and on git: git rev-parse, status and hash-object. skip writes the identity file.
+// renew keeps the identity file as <name>-<n>.txt beside it and writes a new record in its place, with the
+// paths skip left out still left out.
+//
+// Read-only on the repo and on git: git rev-parse, rev-list, ls-tree, status and hash-object. skip and renew
+// write the identity file.
 // Exit 2 on a usage or git error.
-import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,7 +89,8 @@ const headOf = (top) => git(top, ['rev-parse', 'HEAD']).trim();
 // deletion and an addition, staged or not, so staging, unstaging or re-pairing one changes no path of the
 // snapshot; an R or C in either column (none should come) still skips its old path.
 function statusPaths(top) {
-  const parts = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']).split('\0');
+  // Build output inside a submodule is not this repo's code; an edit to a file it tracks still lists it.
+  const parts = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=untracked']).split('\0');
   const out = [];
   for (let i = 0; i < parts.length; i++) {
     const e = parts[i];
@@ -111,9 +120,14 @@ function hashes(top, paths) {
   // with a double quote as a C-quoted one: such a name, or one with a newline, is hashed on its own.
   const alone = (p) => /[\n\r]/.test(p) || p.startsWith('"');
   const listed = files.filter((p) => !alone(p));
-  const got = listed.length ? git(top, ['hash-object', '--no-filters', '--stdin-paths'], listed.join('\n') + '\n').trim().split('\n') : [];
-  listed.forEach((p, i) => map.set(p, got[i]));
-  for (const p of files) if (alone(p)) map.set(p, git(top, ['hash-object', '--no-filters', '--', p]).trim());
+  // A file that went since `git status` listed it is deleted, not an error.
+  const one = (p) => {
+    try { return git(top, ['hash-object', '--no-filters', '--', p]).trim(); } catch (e) { if (kindOf(path.join(top, p)) === null) return 'deleted'; throw e; }
+  };
+  let got = null;
+  try { if (listed.length) got = git(top, ['hash-object', '--no-filters', '--stdin-paths'], listed.join('\n') + '\n').trim().split('\n'); } catch { /* one by one, below */ }
+  listed.forEach((p, i) => map.set(p, got ? got[i] : one(p)));
+  for (const p of files) if (alone(p)) map.set(p, one(p));
   return new Map(paths.map((p) => [p, map.get(p)]));
 }
 
@@ -123,11 +137,13 @@ function mayBeSource(rel, abs) {
   if (APP_WRITES.test(rel) && !CODE_EXT.test(rel)) return false;
   const kind = kindOf(abs);
   if (kind === 'link') return true;
-  if (kind !== 'file' || lstatSync(abs).size === 0) return false;
+  if (kind !== 'file') return false;
   const buf = Buffer.alloc(8192);
-  const fd = openSync(abs, 'r');
+  let fd;
+  try { fd = openSync(abs, 'r'); } catch (e) { if (kindOf(abs) === null) return false; throw e; }
   let head;
   try { head = buf.subarray(0, readSync(fd, buf, 0, 8192, 0)); } finally { closeSync(fd); }
+  if (!head.length) return false;
   const bom = (...b) => b.every((x, i) => head[i] === x);
   if (bom(0xff, 0xfe) || bom(0xfe, 0xff) || bom(0x00, 0x00, 0xfe, 0xff)) return true;
   return !head.includes(0);
@@ -151,9 +167,17 @@ const decodePath = (t) => {
   try { const p = JSON.parse(t); return typeof p === 'string' ? p : t; } catch { return t; }
 };
 
+// A named path from the repo root, however it was written; a `/` at its end stays.
+const fromRoot = (top, p) => {
+  if (!path.isAbsolute(p)) return p.replace(/^(?:\.\/)+/, '');
+  let dir = path.dirname(p);
+  try { dir = realpathSync(dir); } catch { /* a folder that is gone: as it was written */ }
+  return path.relative(top, path.join(dir, path.basename(p))) + (p.endsWith('/') ? '/' : '');
+};
+
 export function record(repo, named = []) {
   const top = topOf(repo);
-  const extra = named.map((p) => (path.isAbsolute(p) ? path.relative(top, p) : p).replace(/^\.\//, ''));
+  const extra = named.map((p) => fromRoot(top, p));
   const paths = [...new Set([...snapshotPaths(top), ...extra])].sort();
   const map = hashes(top, paths);
   return [`HEAD ${headOf(top)}`, ...paths.map((p) => `${map.get(p)} ${encodePath(p)}`)].join('\n') + '\n';
@@ -161,8 +185,7 @@ export function record(repo, named = []) {
 
 export function compare(repo, identityText) {
   const top = topOf(repo);
-  const lines = identityText.split('\n').filter(Boolean);
-  if (!lines.length || !lines[0].startsWith('HEAD ')) throw new Usage('the identity file does not start with a HEAD line (write it with: tree-id.mjs record)');
+  const lines = linesOf(identityText);
   const was = lines[0].slice(5).trim();
   const recorded = new Map(lines.slice(1).map((l) => { const i = l.indexOf(' '); return [decodePath(l.slice(i + 1)), l.slice(0, i)]; }));
   const diffs = [];
@@ -172,9 +195,13 @@ export function compare(repo, identityText) {
   const added = snapshotPaths(top).filter((p) => !recorded.has(p));
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
-  for (const [p, h] of recorded) if (h !== 'skip' && current.get(p) !== h) found.push([p, `changed: ${encodePath(p)}`]);
+  const out = [...recorded].filter(([, h]) => h === 'skip').map(([p]) => p);
+  for (const [p, h] of recorded) if (current.get(p) !== h && !covered(p, out)) found.push([p, `changed: ${encodePath(p)}`]);
+  const same = modeOnly(top, added.filter((p) => status.get(p) !== '??'), current);
   for (const p of added) {
+    if (covered(p, out) || same.has(p)) continue;
     const gone = current.get(p) === 'deleted';
+    if (gone && status.get(p) === '??') continue;
     const kind = status.get(p) === '??' ? 'new since' : gone ? 'deleted since' : 'edited since';
     found.push([p, `${kind}: ${encodePath(p)}`]);
   }
@@ -182,13 +209,57 @@ export function compare(repo, identityText) {
   return [...diffs, ...found.map(([, l]) => l)];
 }
 
-// The identity text with these paths left out: each one's line becomes `skip <path>`, the rest stays.
-export function skip(identityText, paths) {
+// Is a path one of those left out, or in a folder that is (written with a `/` at its end)?
+const covered = (p, out) => out.some((s) => p === s || (s.endsWith('/') && p.startsWith(s)));
+
+// Of tracked paths that were clean when the identity was recorded, those whose bytes are still HEAD's: only the
+// file mode changed.
+function modeOnly(top, paths, current) {
+  if (!paths.length) return new Set();
+  const inHead = new Map(git(top, ['ls-tree', '-z', 'HEAD', '--', ...paths.map((p) => `:(literal)${p}`)]).split('\0').filter(Boolean)
+    .map((l) => { const i = l.indexOf('\t'); return [l.slice(i + 1), l.slice(0, i).split(' ')[2]]; }));
+  return new Set(paths.filter((p) => inHead.get(p) === current.get(p)));
+}
+
+const linesOf = (identityText) => {
   const lines = identityText.split('\n').filter(Boolean);
   if (!lines.length || !lines[0].startsWith('HEAD ')) throw new Usage('the identity file does not start with a HEAD line (write it with: tree-id.mjs record)');
-  const out = new Set(paths.map((p) => decodePath(p)));
-  const kept = lines.slice(1).filter((l) => !out.has(decodePath(l.slice(l.indexOf(' ') + 1))));
-  return [lines[0], ...kept, ...[...out].map((p) => `skip ${encodePath(p)}`)].join('\n') + '\n';
+  return lines;
+};
+const diffPath = (l) => decodePath(l.slice(l.indexOf(': ') + 2)); // of a line compare prints
+const pathOf = (line) => decodePath(line.slice(line.indexOf(' ') + 1));
+export const leftOut = (identityText) => linesOf(identityText).slice(1).filter((l) => l.startsWith('skip ')).map(pathOf);
+
+// The identity text with these paths left out: the lines they cover become one `skip <path>` each.
+function leave(identityText, paths) {
+  const lines = linesOf(identityText);
+  const all = [...new Set([...lines.slice(1).filter((l) => l.startsWith('skip ')).map(pathOf), ...paths])];
+  const out = all.filter((p) => !covered(p, all.filter((o) => o !== p)));
+  return [lines[0], ...lines.slice(1).filter((l) => !l.startsWith('skip ') && !covered(pathOf(l), out)), ...out.map((p) => `skip ${encodePath(p)}`)].join('\n') + '\n';
+}
+
+export function skip(repo, identityText, named) {
+  const top = topOf(repo);
+  const paths = named.map((n) => fromRoot(top, decodePath(n)));
+  const already = leftOut(identityText);
+  const differs = compare(repo, identityText).filter((l) => !l.startsWith('HEAD ')).map(diffPath);
+  const stray = named.filter((n, i) => !paths[i] || (!covered(paths[i], already) && !differs.some((d) => covered(d, [paths[i]]))));
+  if (stray.length) throw new Usage(`compare names no such path, nothing left out: ${stray.join(', ')} (it names ${differs.join(', ') || 'none'}; end a folder with /)`);
+  return leave(identityText, paths);
+}
+
+export const renew = (repo, identityText) => leave(record(repo), leftOut(identityText));
+
+// What two looks a second apart both show: a file that came and went, or that changed under a look, is none.
+const SECOND_LOOK_MS = 1000;
+function compareTwice(repo, read, pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SECOND_LOOK_MS)) {
+  let first = null;
+  try { first = compare(repo, read()); } catch { /* looked at again */ }
+  if (first && !first.length) return first;
+  pause();
+  const second = compare(repo, read());
+  const named = first && new Set(first.map(diffPath));
+  return first ? second.filter((l) => l.startsWith('HEAD ') || named.has(diffPath(l))) : second;
 }
 
 function selfTest() {
@@ -349,21 +420,44 @@ function selfTest() {
     expect('   and matches', compare(dir, clean), []);
     w('src/app.js', 'export const a = 99;\n'); w('app/late/page.tsx', 'export default 1;\n'); unlinkSync(path.join(dir, 'src/other.js'));
     expect('   an edit, a new file and a deletion after it count', compare(dir, clean), ['new since: app/late/page.tsx', 'edited since: src/app.js', 'deleted since: src/other.js']);
-    // A path left out: the app's own data file or a rebuilt bundle, however often it changes; nothing else is.
-    w('dist/bundle.js', 'var a=4;\n');
-    const left = skip(clean, ['dist/bundle.js']);
-    w('dist/bundle.js', 'var a=5;\n');
-    expect('a path left out no longer counts, the edits beside it still do', compare(dir, left), ['new since: app/late/page.tsx', 'edited since: src/app.js', 'deleted since: src/other.js']);
-    const dirty = record(dir);
-    const left2 = skip(skip(dirty, ['dist/bundle.js']), ['dist/bundle.js']);
-    w('dist/bundle.js', 'var a=6;\n');
-    expect('a recorded path left out, twice, no longer counts', [compare(dir, left2), left2.split('\n').filter((l) => l.includes('dist/bundle.js'))], [[], ['skip dist/bundle.js']]);
-    w('src/app.js', 'export const a = 100;\n');
-    expect('   and an edit to another recorded file does', compare(dir, left2), ['changed: src/app.js']);
-    const idFile = path.join(dir, '.git', 'id.txt');
-    writeFileSync(idFile, dirty);
-    execFileSync(process.execPath, [fileURLToPath(import.meta.url), 'skip', idFile, 'dist/bundle.js', 'src/app.js'], { stdio: 'ignore' });
-    expect('   the command writes it to the identity file', compare(dir, readFileSync(idFile, 'utf8')), []);
+    g('checkout', '-q', '--', '.'); rmSync(path.join(dir, 'app/late'), { recursive: true });
+    chmodSync(path.join(dir, 'src/app.js'), 0o755);
+    expect('a file mode alone does not count', compare(dir, clean), []);
+    chmodSync(path.join(dir, 'src/app.js'), 0o644);
+    // A path left out: the app's own data file, or a folder it adds files to. Nothing else is.
+    w('dist/bundle.js', 'var a=4;\n'); w('src/app.js', 'export const a = 99;\n'); w('content/posts/a.md', 'a\n');
+    const left = skip(dir, clean, ['./dist/bundle.js', `${dir}/content/posts/`]);
+    w('dist/bundle.js', 'var a=5;\n'); w('content/posts/b.md', 'b\n'); w('content/postscript.md', 'c\n');
+    expect('paths left out, a file and a folder, no longer count, the edits beside them still do', compare(dir, left), ['new since: content/postscript.md', 'edited since: src/app.js']);
+    const refused = (...p) => { try { skip(dir, left, p); return null; } catch (e) { return e instanceof Usage; } };
+    expect('a path compare does not name is refused', [refused('src/nope.js'), refused('src'), refused('/'), refused('./'), refused('src/app.js', 'src/nope.js')], [true, true, true, true, true]);
+    expect('   one left out already is not', [refused('dist/bundle.js'), refused('content/posts/b.md')], [null, null]);
+    const folderLast = skip(dir, skip(dir, clean, ['content/posts/a.md']), ['content/']);
+    expect('a folder takes in the files left out in it', leftOut(folderLast), ['content/']);
+    rmSync(path.join(dir, 'content/postscript.md'));
+    // renew: the tree as it is now, a newer HEAD included, with what was left out still left out.
+    expect('a new identity after kept edits matches, and keeps what was left out', [compare(dir, renew(dir, left)), leftOut(renew(dir, left))], [[], ['dist/bundle.js', 'content/posts/']]);
+    g('commit', '-q', '-m', 'mid-run', '--', 'src/app.js');
+    expect('a commit moves HEAD', compare(dir, left).map((l) => l.slice(0, 10)), ['HEAD moved']);
+    const idFile = path.join(dir, '.git', 'tree-id.txt');
+    const cli = (...a) => { const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...a], { encoding: 'utf8' }); return [r.status, (r.stdout + r.stderr).trim()]; };
+    writeFileSync(idFile, left);
+    cli('renew', dir, idFile);
+    expect('   and the renewed file matches it, saying what is left out', cli('compare', dir, idFile), [0, 'same (left out: dist/bundle.js, content/posts/)']);
+    expect('   with the old one kept', readFileSync(path.join(dir, '.git', 'tree-id-1.txt'), 'utf8'), left);
+    w('data/db.json', '[1]\n');
+    cli('skip', dir, idFile, 'data/db.json');
+    expect('skip writes the identity file', leftOut(readFileSync(idFile, 'utf8')), ['dist/bundle.js', 'content/posts/', 'data/db.json']);
+    expect('   and is exit 2 on a path compare does not name', cli('skip', dir, idFile, 'data/other.json')[0], 2);
+    // A second look: what is gone by then was no edit, what is still there was one.
+    const looks = (before) => { let n = 0; return compareTwice(dir, () => readFileSync(idFile, 'utf8'), () => { n++; before(); }).concat(n); };
+    w('src/tmp-1.js', 'x\n');
+    expect('a temp file gone at the second look is no difference', looks(() => { rmSync(path.join(dir, 'src/tmp-1.js')); w('src/tmp-2.js', 'x\n'); }), [1]);
+    rmSync(path.join(dir, 'src/tmp-2.js'));
+    w('src/app.js', 'export const a = 101;\n');
+    expect('an edit still there is', looks(() => {}), ['edited since: src/app.js', 1]);
+    g('checkout', '-q', '--', 'src/app.js');
+    expect('a matching tree is looked at once', looks(() => {}), [0]);
     let threw = false;
     try { compare(dir, 'not an identity\n'); } catch (e) { threw = e instanceof Usage; }
     expect('an identity file without its HEAD line is a usage error', threw, true);
@@ -380,22 +474,32 @@ function isMain() {
 
 if (isMain()) {
   const [cmd, repo, ...rest] = process.argv.slice(2);
-  const usage = 'usage: node tree-id.mjs record <repo root> [<path> ...] | compare <repo root> <identity file> | skip <identity file> <path> ... | --self-test';
+  const usage = 'usage: node tree-id.mjs record <repo root> [<path> ...] | compare <repo root> <identity file> | skip <repo root> <identity file> <path> ... | renew <repo root> <identity file> | --self-test';
   try {
     if (cmd === '--self-test') process.exitCode = selfTest();
     else if (cmd === 'record' && repo) process.stdout.write(record(repo, rest));
     else if (cmd === 'compare' && repo && rest.length === 1) {
       if (!existsSync(rest[0])) throw new Usage(`no identity file at ${rest[0]}`);
-      const diffs = compare(repo, readFileSync(rest[0], 'utf8'));
-      console.log(diffs.length ? diffs.join('\n') : 'same');
+      const read = () => readFileSync(rest[0], 'utf8');
+      const diffs = compareTwice(repo, read);
+      const out = leftOut(read());
+      console.log(diffs.length ? diffs.join('\n') : `same${out.length ? ` (left out: ${out.map(encodePath).join(', ')})` : ''}`);
       process.exitCode = diffs.length ? 1 : 0;
-    } else if (cmd === 'skip' && repo && rest.length) {
-      if (!existsSync(repo)) throw new Usage(`no identity file at ${repo}`);
-      const text = skip(readFileSync(repo, 'utf8'), rest);
+    } else if ((cmd === 'skip' && repo && rest.length > 1) || (cmd === 'renew' && repo && rest.length === 1)) {
+      const [file, ...paths] = rest;
+      if (!existsSync(file)) throw new Usage(`no identity file at ${file}`);
+      const old = readFileSync(file, 'utf8');
+      const text = cmd === 'skip' ? skip(repo, old, paths) : renew(repo, old);
+      let kept = '';
+      if (cmd === 'renew') {
+        let n = 1;
+        do kept = file.replace(/(\.[^./]*)?$/, (e) => `-${n}${e}`); while (existsSync(kept) && n++);
+        writeFileSync(kept, old);
+      }
       // Renamed into place: a compare that reads at the same moment never finds half a file.
-      writeFileSync(`${repo}.tmp`, text);
-      renameSync(`${repo}.tmp`, repo);
-      console.log(`left out of every later compare: ${rest.join(', ')}`);
+      writeFileSync(`${file}.${process.pid}`, text);
+      renameSync(`${file}.${process.pid}`, file);
+      console.log(`${kept ? `recorded again; the old one is ${kept}` : 'done'}${leftOut(text).length ? `; left out: ${leftOut(text).map(encodePath).join(', ')}` : ''}`);
     } else throw new Usage(usage);
   } catch (e) {
     console.error(`tree-id: ${e.message}`);
