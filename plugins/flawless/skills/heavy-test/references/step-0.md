@@ -58,10 +58,12 @@ for the config's tracker and code host kinds.
    neither is a local base: one line, the refs as they stand, and, on `base-ref.sh`'s exit 3 or 4
    or a local base, the step 1 dispatch's `BASE:` line reads
    `BASE: <base> at merge base <base sha> (fetch failed, base may be stale)`
+   (exit 4 names the stand-in there too:
+   `fetch failed, <remote>'s default branch in place of <named base>, base may be stale`)
    or, for a local base,
    `BASE: <base> at merge base <base sha> (local branch, base may be stale)`.
-   When the remote's default stands in for a named base the remote
-   lacks, that is one line too, and the `BASE:` line reads
+   When the fetch worked and the remote's default stands in for a named
+   base the remote lacks (exit 0), that is one line too, and the `BASE:` line reads
    `BASE: <base> at merge base <base sha> (<remote> has no <named base>: its default branch)`.
    When the PR's head sha is not `HEAD`, both shas go into the run line
    (`HEAD <sha>, PR head <sha>`): never a stop, the run tests what is
