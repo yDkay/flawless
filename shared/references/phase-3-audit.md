@@ -215,7 +215,8 @@ and has no `(seen by the ground check)` X line
 on the list (the page broke after step 2 had started) gets one now,
 added as an audit-born X line in that form, its `Expected` and `Log:`
 lines from the lines `alerts.log` holds for it; it takes its re-run
-whatever step 3's rule for sightings says. That X line is re-run as
+whatever step 3's rule for sightings says. The ready page's X line, this
+one or the run's own `(seen by the ground check)`, is re-run by you, as
 `<loader> smoke <user>` from the repo root, twice, never in a browser:
 the same `answered <status>` both times reproduces it, and step 4
 attributes it as any ❌, from the code its `Log:` line names.
@@ -485,12 +486,14 @@ What a failure that did not show twice becomes, by kind (each keeps its
 ❌, or, for an item the run did not fail, takes the audit's ❌ as its
 mark, and enters no write-up). `flaky` means a run of the item failed and
 another run of it passed, both seen; a failure whose re-check never ran
-is `not re-checked`, never flaky:
+is `not re-checked`, never flaky, and a pass seen without a condition the
+failure needs (the investigation's missed condition) is no re-check:
 
 | Kind | Sub-line | The verdict | Where the user sees it |
 |---|---|---|---|
 | A run ❌ whose audit re-run ran and did not show it, after its one investigation | `flaky: failed in the run (<the run's got, from the verdict list>), not in the audit's re-run (passed); investigation: <its reason, one clause, or "not run (<the code or error>)">` | at least "with notes" | a ruling |
 | A run ❌ whose audit re-run never ran (it ended ⬜, or in an error or a code after its retries) | `not re-checked: <the code, error or ⬜ reason>; failed in the run (<the run's got, from the verdict list>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
+| A run ❌ whose blind re-run passed without a condition the run had (the investigation's missed condition), and whose re-run with that condition never ran (it ended ⬜, or in an error or a code after its retries) | `not re-checked: the re-run with <the condition> did not run (<the code, error or ⬜ reason>); failed in the run (<the run's got, from the verdict list>), passed without the condition` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
 | A ⬜, thin ✅, or disputed ✅ that showed once of two (its second run ran) | `flaky: failed in one of the audit's two runs from reset (<what it saw>)` | at least "with notes" | a ruling |
 | A ⬜, or a disputed ✅ (step 6's code check and the audit's run both say it fails), that the audit failed once and whose second run could not run | `not re-checked: second run <the error>; failed in the audit's first run (<what it saw>)` | untested, and a failure not confirmed (step 7) | a ruling, and Blocked |
 | A thin ✅ the audit failed once whose second run could not run | `flaky: passed in the run, failed in the audit's first run (<what it saw>); second run not run (<the error>)` | at least "with notes" | a ruling |
@@ -550,10 +553,11 @@ that user whose blind re-run is the one that could not run keep their
 marks with `not re-checked: ready page <status> for <user>` (and its
 `(account)` or migration), as step 0 says for such an entry: none is
 re-run into that page, and an X line is filed only where step 0 files
-one. An investigation, or a re-run with a missed condition, that meets
+one. An investigation that meets
 that page after a blind re-run that passed ends in ⬜ for the
-investigation, below: the item is flaky. Any other `ERROR <what>` gets one re-dispatch, then
-⬜. An investigation and its
+investigation, below: the item is flaky. A re-run with a missed
+condition that meets it never ran, below: the item is `not re-checked`.
+Any other `ERROR <what>` gets one re-dispatch, then ⬜. An investigation and its
 re-run with a missed condition follow the same rules. A re-dispatch of
 either (after a stack repair, an error, a missing field) is the same
 dispatch again, never a second investigation. Where those rules end in
@@ -562,12 +566,13 @@ it keeps its ❌ with the table's `not re-checked` row, never flaky and
 never ⬜, and gets no investigation (there is no second record to
 compare). The failure the run saw stays in front of the user, as a
 ruling and under Blocked, and never counts as a pass nobody saw. Where
-they end in ⬜ for the investigation, or for its re-run with a missed
-condition, after a blind re-run that ran and did not show the failure,
-the item is flaky by the table's first row, with `investigation: not
-run (<the code or error>)` or, for the re-run with the condition, the
-investigation's reason. Where they end in ⬜ for the second run of a
-`REPEAT ON FAIL` item (its block's `- Second run: not run (<the
+they end in ⬜ for the investigation, after a blind re-run that ran and
+did not show the failure, the item is flaky by the table's first row,
+with `investigation: not run (<the code or error>)`. Where they end in
+⬜ for the re-run with a missed condition, the blind re-run passed
+without what the failure needs, so nothing re-checked it: the item keeps
+its ❌ with the table's `not re-checked` row for that. Where they end in
+⬜ for the second run of a `REPEAT ON FAIL` item (its block's `- Second run: not run (<the
 error>)`), the item takes the table's row for a second run that could
 not run.
 
@@ -621,9 +626,10 @@ Then weigh each item's line:
     `agents/audit-steplog-<n>-cond.md`. A ❌ there is the second
     reproduction (with the run's fail) and goes to step 4. Any other
     answer (the blind re-run ran and passed), or a re-run with the
-    condition that does not reproduce either, makes the item **flaky**
-    by the table's first row, the
-    investigation's reason and evidence added to its flaky line. There
+    condition that ran and does not reproduce either, makes the item
+    **flaky** by the table's first row, the investigation's reason and
+    evidence added to its flaky line. A re-run with the condition that
+    never ran leaves the item `not re-checked` (On return, above). There
     is never a second investigation. A run ❌, a run-born X line, and a
     pre-existing entry get one; an item only the audit failed does not,
     since it has no run record to compare.
@@ -1222,9 +1228,9 @@ what that table's terms are in a full run:
   are not items.
 - **Untested.** An item that ends ⬜, and a ❌ that keeps
   `not re-checked` (step 0, for a stack that is down; step 3, for a
-  re-check that never ran, a ⬜ or a disputed ✅ that the audit failed
-  once and whose second run could not run included, which take the
-  audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
+  re-check that never ran: the blind re-run, the re-run with a missed
+  condition, or the second run of a ⬜ or a disputed ✅ that the audit
+  failed once, which take the audit's ❌). A ✅ that keeps `not re-checked`, and a `flaky` item,
   count as tested.
 - **Passed.** An item that ends ✅, with `not re-checked` or without,
   and a `flaky` item (one a run saw pass). A ❌ that keeps

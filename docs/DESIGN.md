@@ -110,7 +110,9 @@ changing one.
   investigation that cannot run, after a blind re-run that passed, makes
   it flaky too. `flaky` needs a pass and a fail, both seen: a failure
   whose re-check never ran (the stack down for the audit, or a re-run
-  that ended in errors) keeps its ❌ as `not re-checked`, untested and
+  that ended in errors) keeps its ❌ as `not re-checked`, and so does one
+  whose re-run with the missed condition never ran, since the first
+  re-run passed without what the failure needs. It is untested and
   in front of the user as a ruling, never set aside and never counted as
   a pass. Never a second investigation.
 - **Blame reads the merge base, mechanically first.** Every attribution

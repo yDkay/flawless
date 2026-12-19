@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Keep one route for each run situation that two instruction texts once sent two ways, or to an end the run
-// does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status).
+// does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status;
+// the audit of 2026-12-19: A05's ready page and the lead's smoke).
 //
 //   node tools/route-check.mjs           check, print problems, exit 1 on any
 //
@@ -108,7 +109,7 @@ const RULES = [
   {
     name: "heavy audit: a user's ready page failing keeps that user's items `not re-checked`, flaky only after a blind re-run that passed",
     file: P3, start: "An `ERROR`, or a ⬜, whose reason is a user's ready page failing", end: 'Any other `ERROR <what>`',
-    must: ['`not re-checked: ready page <status> for <user>`', "is `STATUS: stack` with the smoke's line, as there", 'whose blind re-run is the one that could not run', 'after a blind re-run that passed ends in ⬜ for the investigation, below: the item is flaky'],
+    must: ['`not re-checked: ready page <status> for <user>`', "is `STATUS: stack` with the smoke's line, as there", 'whose blind re-run is the one that could not run', 'after a blind re-run that passed ends in ⬜ for the investigation, below: the item is flaky', 'A re-run with a missed condition that meets it never ran, below: the item is `not re-checked`'],
     not: [/never flaky/, EVERY_REMAINING],
   },
   {
@@ -208,6 +209,23 @@ const RULES = [
     name: 'question gate: a question dropped for a defect left `not re-checked` is gated again',
     file: GATE, start: '- A question that failed only as a repeat of a defect', end: 'The gate runs alongside',
     must: ['`not re-checked`'],
+  },
+  // A05: the default user's ready page answers 500, and who re-checks it.
+  {
+    name: 'lead brief: the smoke a step file orders is the lead\'s to run (the duty table)',
+    file: LB, start: '| Check or repair the stack', end: '| `alerts.log` |',
+    must: ['Never, but for the reads your step file orders by name', '`<loader> smoke <user>` on a ready page', 'never with `QA_GROUND_LOG`'],
+  },
+  {
+    name: 'lead brief: the smoke a step file orders is the lead\'s to run (When you stop)',
+    file: LB, start: '## When you stop', end: '- `incomplete`:',
+    must: ['and `<loader> smoke` where your step file says to'],
+  },
+  {
+    name: "heavy audit: the ready page's X line is re-run as two smokes, whoever filed it",
+    file: P3, start: 'An entry that names no migration, is not an account', end: 'When your dispatch says `STACK: down`',
+    must: ["this one or the run's own `(seen by the ground check)`, is re-run by you, as `<loader> smoke <user>`", 'twice, never in a browser'],
+    not: ['That X line is re-run as'],
   },
 ];
 

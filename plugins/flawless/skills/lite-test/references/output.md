@@ -49,7 +49,10 @@ Blocked or Not covered means the report's.
   comments as `REACHABLE: no` never move the verdict. The clause after
   the words counts, in this order: the filed defects by label ("1
   serious and 1 minor filed", or "no defect filed"), the cases ("6 of 9
-  cases passed"), then each ⬜ stated case ("case 4 blocked: the export
+  cases passed"), then each case that failed once and passed on its
+  re-run, with what the first run saw in a few words ("case 2 failed
+  once and passed on its re-run: the total stayed at 0"; at most three,
+  then "<n> more in the report"), then each ⬜ stated case ("case 4 blocked: the export
   email, with no mail on this stack, see Not covered"), then, only when
   above zero, the questions ("1 question for you"). Under
   `none, nothing could be tested`, the clause names why ("the stack
@@ -415,7 +418,7 @@ order; a section marked "left out when empty" is left out entirely,
 never written as "none". No chat message prints it.
 
 ````markdown
-**Verdict (suggested):** <the verdict option's words, or a none outcome of section 1>, <the clause of section 1: the filed defects by label, the cases passed, a blocked case on a stated behavior (under none, most of the change could not be tested: the blocked count and each cause), the questions when above zero>.
+**Verdict (suggested):** <the verdict option's words, or a none outcome of section 1>, <the clause of section 1: the filed defects by label, the cases passed, each case that failed once and passed on its re-run, a blocked case on a stated behavior (under none, most of the change could not be tested: the blocked count and each cause), the questions when above zero>.
 
 **Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>>, <TICKET>< (child of <parent>)>, PR <id>< (already merged)>< (PR head `<sha>`, not checked out)> / no PR<; served code not proven to be this branch><. The branch moved to `<sha>` during the run: these results are for `<short sha>`; run /flawless:lite-test again, or /flawless:lite-test retest once defects are filed>
 **Took:** <m> min of work<, plus <p> min waiting on you at <the pauses: the big-run stop, a stack fix>>
