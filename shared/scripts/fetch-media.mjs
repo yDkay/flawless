@@ -79,8 +79,9 @@
 // file of that name already in the folder is not touched. A file from the CLI over 20 MB (images), a file
 // `file -b --mime-type` does not call image/* (images), an HTML or text page (videos), a success status
 // that carries no whole file (any but 200 and 203: 206 is a part of it), a PNG, JPEG, WebP or MP4-family file
-// that ends before its own format says it does (cutShort), and any failed fetch are deleted, so an error page
-// or half a picture is never read as media; only the temp file goes. A stop (SIGINT, SIGTERM or SIGHUP; exit
+// that ends before its own format says it does (cutShort), an empty file, and any failed fetch are deleted, so
+// neither an error page, nor an empty answer, nor half a file of those formats is read as media; only the temp
+// file goes. A stop (SIGINT, SIGTERM or SIGHUP; exit
 // 130, 143 or 129) ends curl and the run at once, also one sent to this process alone, and nothing is saved
 // after it. A temp file a killed run left, whose process is gone, is removed at the next start.
 // The file name is the link's last path part with every character other than a letter, a digit, `.`, `_`
@@ -605,7 +606,7 @@ function runCurl(args) {
     const child = spawn('curl', args, { stdio: ['ignore', 'pipe', 'ignore'] });
     childInFlight = child;
     const end = (r) => { if (childInFlight === child) childInFlight = null; done({ error: null, status: null, signal: null, ...r, stdout }); };
-    child.stdout.on('data', (d) => { stdout += d; });
+    child.stdout?.on('data', (d) => { stdout += d; }); // none when the spawn itself failed (no file descriptor left)
     child.on('error', (error) => end({ error }));
     child.on('close', (status, signal) => end({ status, signal }));
   });
@@ -768,6 +769,8 @@ async function download(url, part, opts, hosts, link) {
   }
   // 206 (a part, though none was asked for), 202, 204 and the like carry no whole file.
   if (via === 'curl' && h.code && h.code !== '200' && h.code !== '203') return `not read (HTTP ${h.code}, not a whole file): ${link}`;
+  // An empty body, or none at all, whoever gave it: `file` has no word for it that the type check would refuse.
+  if (!statSync(file, { throwIfNoEntry: false })?.size) return `not read (${via} got an empty file): ${link}`;
   const type = mimeOf(file);
   const bad = opts.video ? /^text\//.test(type) : !/^image\//.test(type);
   if (bad) { rmSync(file, { force: true }); return `not read (${via} got ${type}, not ${opts.video ? 'a video' : 'an image'}): ${link}`; }
@@ -1161,7 +1164,7 @@ async function selfTest() {
     // link: ask (a redirect to another host), 404, page, big (curl's exit 63, part of the body written), slow
     // (exit 28), loop, png2 (another PNG), hang (part of the body, then a wait), wait1 (the PNG after 1 s),
     // wait2 (part of the body, 2 s, then the second PNG), or a status with the PNG (200, 203, 206), or the
-    // second PNG cut in half (half).
+    // second PNG cut in half (half), or no body at all (empty).
     writeFileSync(path.join(bin, 'curl'), `#!/bin/sh
 printf '%s\\n' "curl-first:$1" >> "${log}"
 for a in "$@"; do printf '%s\\n' "curl-arg:$a" >> "${log}"; done
@@ -1178,6 +1181,7 @@ if [ -n "$STANDIN" ]; then case "$STANDIN" in
   png2) cp "${png2}" "$out";;
   20[036]) cp "${png2}" "$out"; printf "$STANDIN";;
   half) head -c 45 "${png2}" > "$out"; printf 200;;
+  empty) : > "$out"; printf 200;;
   hang) head -c 500 /dev/zero > "$out"; printf '%s\\n' hang >> "${log}"; sleep 30;;
   wait1) sleep 1; cp "${png}" "$out"; printf 200;;
   wait2) head -c 500 /dev/zero > "$out"; printf '%s\\n' hang >> "${log}"; sleep 2; cp "${png2}" "$out"; printf 200;;
@@ -1201,13 +1205,18 @@ case "$url" in *missing*) exit 22;; *http2err*) printf 404; exit 56;; *reset*) p
   *) cp "${png}" "$out";; esac
 `);
     // gh: logs its arguments and its proxy settings; a link with "cli-away" (or "cli-port") is sent on, through
-    // HTTPS_PROXY, to another host (or port), as a redirect would send the real one; any other gets the PNG.
+    // HTTPS_PROXY, to another host (or port), as a redirect would send the real one; one with "cli-half" or
+    // "cli-empty" gets half the PNG or nothing, exit 0; one with "cli-hang" gets it after 2 s, if gh still runs;
+    // any other gets the PNG.
     writeFileSync(path.join(t, 'gh.mjs'), `import http from 'node:http'; import { appendFileSync, readFileSync } from 'node:fs';
 const log = (l) => appendFileSync(${JSON.stringify(log)}, l + '\\n');
 const args = process.argv.slice(2);
 for (const a of args) log('gh-arg:' + a);
 log('gh-env:HTTPS_PROXY=' + (process.env.HTTPS_PROXY || '') + ' NO_PROXY=' + (process.env.NO_PROXY ?? 'unset'));
 const away = args.some((a) => a.includes('cli-away')) ? 'example.org:443' : args.some((a) => a.includes('cli-port')) ? 'github.com:8443' : null;
+if (args.some((a) => a.includes('cli-empty'))) process.exit(0);
+if (args.some((a) => a.includes('cli-half'))) { process.stdout.write(readFileSync(${JSON.stringify(png)}).subarray(0, 45)); process.exit(0); }
+if (args.some((a) => a.includes('cli-hang'))) { log('hang'); await new Promise((r) => setTimeout(r, 2000)); log('gh outlived the stop'); }
 if (!away) { process.stdout.write(readFileSync(${JSON.stringify(png)})); process.exit(0); }
 const req = http.request(process.env.HTTPS_PROXY, { method: 'CONNECT', path: away });
 req.on('connect', (res, sock) => { log('gh-connect:' + away + ' ' + res.statusCode); sock.destroy(); process.exit(res.statusCode === 200 ? 0 : 1); });
@@ -1358,9 +1367,19 @@ dns.promises.lookup = async (h) => {
       ok(want.test(line) && same(shot, seed) && !parts().length, `keep: a fetch of the same link that stops (${mode}) leaves the saved file and no temp file`, `${line}; ${parts().join(', ')}`);
     }
     // A success that carries no whole file, and a body cut short, leave it too; 200 and 203 replace it.
-    for (const [mode, want, extra] of [['206', /^not read \(HTTP 206, not a whole file\)/, []], ['206', /^not read \(HTTP 206, not a whole file\)/, ['--video']], ['half', /^not read \(curl got image\/png, cut short: /, []]]) {
+    for (const [mode, want, extra] of [['206', /^not read \(HTTP 206, not a whole file\)/, []], ['206', /^not read \(HTTP 206, not a whole file\)/, ['--video']], ['half', /^not read \(curl got image\/png, cut short: /, []], ['empty', /^not read \(curl got an empty file\)/, []], ['empty', /^not read \(curl got an empty file\)/, ['--video']]]) {
       const line = keepIn(L1, extra, { STANDIN: mode });
       ok(want.test(line) && same(shot, seed) && !parts().length, `keep: a fetch of the same link that gives ${mode}${extra.length ? ' with --video' : ''} leaves the saved file`, line);
+    }
+    for (const [name, want] of [['cli-half', /^not read \(gh got image\/png, cut short: /], ['cli-empty', /^not read \(gh got an empty file\)/]]) {
+      for (const extra of [[], ['--video']]) {
+        const link = `https://github.com/team/app/keep-${name}/${name}.png`;
+        const was = path.join(keep, `${name}.png`);
+        writeFileSync(was, seed);
+        writeFileSync(path.join(keep, '.sources.json'), JSON.stringify({ ...readSources(keep), [`${name}.png`]: sourceKey(link) }));
+        const line = keepIn(link, extra, { STANDIN: '404' });
+        ok(want.test(line) && same(was, seed) && !parts().length, `keep: gh that exits 0 with ${name.slice(4)} of a file${extra.length ? ', with --video,' : ''} leaves the saved file`, line);
+      }
     }
     for (const mode of ['200', '203']) {
       writeFileSync(shot, seed);
@@ -1423,9 +1442,29 @@ dns.promises.lookup = async (h) => {
       const code = await exited;
       const ms = Date.now() - at;
       ok(code === want && ms < 1500 && same(shot, before) && !/saved/.test(said) && !readSources(keep)['t.png'] && !existsSync(path.join(keep, 't.png')) && !existsSync(path.join(keep, MEDIA_LOCK)), `keep: ${sig} to the run alone while curl runs ends it at once with ${want}, nothing saved`, `exit ${code} after ${ms} ms; ${said.trim()}; ${Object.keys(readSources(keep)).join(', ')}`);
-      // The stand-in curl's own sleep outlives it, and then writes the temp file again.
-      await new Promise((r) => setTimeout(r, Math.max(0, 2300 - (Date.now() - at))));
-      for (const n of parts()) rmSync(path.join(keep, n), { force: true });
+    }
+    // The same while gh runs, and while `file` names the type, which holds the event loop: the signal waits for it,
+    // and wins over the rename.
+    const slow = path.join(t, 'slow');
+    mkdirSync(slow);
+    writeFileSync(path.join(slow, 'file'), `#!/bin/sh\nprintf '%s\\n' hang >> "${log}"; sleep 1; echo image/png\n`);
+    chmodSync(path.join(slow, 'file'), 0o755);
+    for (const [name, link, env] of [['gh runs', 'https://github.com/team/app/keep-cli-hang/h.png', { STANDIN: '404' }], ['the type is read', L1, { STANDIN: 'png2', PATH: `${slow}${path.delimiter}${bin}${path.delimiter}${process.env.PATH}` }]]) {
+      const before = bytes(shot);
+      const f = path.join(t, 'keep-term.txt');
+      writeFileSync(f, `${link}\n`); writeFileSync(log, '');
+      const child = spawn(process.execPath, ['--require', stub, me, '--links', f, '--to', keep, '--code-host', 'github', '--repo', repo], { env: { ...quiet, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...env }, stdio: ['ignore', 'pipe', 'ignore'] });
+      let said = '';
+      child.stdout.on('data', (d) => { said += d; });
+      const started = Date.now();
+      while (!readFileSync(log, 'utf8').includes('hang') && Date.now() - started < 15000) await new Promise((r) => setTimeout(r, 50));
+      const exited = new Promise((r) => child.on('exit', (code) => r(code)));
+      child.kill('SIGTERM');
+      const code = await exited;
+      ok(code === 143 && !/saved/.test(said) && same(shot, before) && !existsSync(path.join(keep, 'h.png')) && !parts().length, `keep: SIGTERM to the run alone while ${name}: 143, nothing saved`, `exit ${code}; ${said.trim()}`);
+      // No curl or gh outlives its run: each stand-in would write again 2 s after it began.
+      if (name === 'gh runs') await new Promise((r) => setTimeout(r, 2300));
+      ok(!parts().length && !readFileSync(log, 'utf8').includes('outlived'), `keep: no curl or gh is left after a stop (${name})`, `${parts().join(', ')}; ${readFileSync(log, 'utf8').slice(-60)}`);
     }
     // The same link signed again replaces its file; links that differ in another query key are two links.
     line = keepIn('https://private-user-images.githubusercontent.com/1/keep/signed.png?jwt=one&X-Amz-Expires=300');
@@ -1512,7 +1551,7 @@ dns.promises.lookup = async (h) => {
         const exited = new Promise((r) => child.on('exit', (code, signal) => r(signal || code)));
         await new Promise((r) => setTimeout(r, 1500));
         child.kill(sig);
-        const how = await Promise.race([exited, new Promise((r) => setTimeout(() => r('still running'), 5000))]);
+        const how = await Promise.race([exited, new Promise((r) => { setTimeout(() => r('still running'), 5000).unref(); })]);
         child.kill('SIGKILL');
         ok(how === want, `lock: ${sig} ends a run that waits for it`, how);
       }

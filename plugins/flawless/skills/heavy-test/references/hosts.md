@@ -239,10 +239,10 @@ redirect the code host made to one of those would bypass the filter
 links are signed and expire: on `not read (HTTP error, a signed link ...)`,
 read the PR once more for a fresh link and fetch that. It deletes a
 file that is not `image/*` (an image), an HTML or text page (a video),
-a CLI file over 20 MB, a PNG, JPEG, WebP or MP4-family file that ends
-before its own format says it does, and any failed fetch or success
-status but 200 and 203 (206 is a part of a file), so neither an error
-page nor half a picture is read as media. A download goes to a temp file beside its file and
+a CLI file over 20 MB, an empty file, a PNG, JPEG, WebP or MP4-family
+file that ends before its own format says it does, and any failed fetch
+or success status but 200 and 203 (206 is a part of a file), so neither
+an error page nor half a file of those formats is read as media. A download goes to a temp file beside its file and
 replaces it only once it has passed every check, so a fetch that stops
 (an `ask`, an error, a wrong type, Ctrl-C, which ends it at once)
 leaves an earlier copy as it was. A file is named after the link's last path part (a leading `.`
