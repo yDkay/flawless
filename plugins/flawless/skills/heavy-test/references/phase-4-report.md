@@ -165,7 +165,8 @@ Reading code for a dirty start instead: check that the branch and the
 short HEAD are the recorded ones and that the tree matches its identity
 file (`tree-id.mjs compare`), then read the working tree, and a
 mismatch is the same `BRANCH CHANGED`. Before you return, run
-`tree-id.mjs compare` once more on a dirty run: files it names were
+`tree-id.mjs compare` once more, on a clean start too: files it names
+(those a tool wrote aside: local-qa.md, The served code) were
 edited after the audit's last check, so the report names them
 under Blocked and the message's To do names them (6.2) (`Working tree edited after the audit: <files>`), never as
 tested.

@@ -202,10 +202,16 @@ a different app, with no error. Before any runtime claim after a gap (a
 pause answered later, a long subagent wait), and before the first case
 of every subagent, the served-code check runs. It has two parts.
 
-1. **Branch and sha**, always:
+1. **Branch, sha and working tree**, always:
    `git -C <repo root> branch --show-current` and
    `git -C <repo root> rev-parse --short HEAD` must equal the run's branch
-   and sha.
+   and sha, and `tree-id.mjs compare` must print `same` against
+   `<run folder>/tree-id.txt`, what the tree held when the run folder was
+   made. It names each source file edited, added or deleted since,
+   committed or not (never a lockfile, a log, an ignored file or a
+   database). Its exit 2 (no identity file, a git error) is a miss too:
+   the session reads its `tree-id:` line, records the tree again when the
+   file is gone, and checks again.
 2. **A branch-only marker**, when one can be had. Pick a file the branch
    changed and a string the branch added to it that the app serves (a
    new label, a new identifier in a client file, a new route). When
@@ -224,7 +230,7 @@ of every subagent, the served-code check runs. It has two parts.
 
 The run's session writes both parts as one command for the dispatches,
 for example
-`test "$(git -C '<repo root>' branch --show-current)" = '<branch>' && test "$(git -C '<repo root>' rev-parse --short HEAD)" = '<sha>' && (cd '<repo root>' && node '<skill>/scripts/qa-config.mjs' served '<file>' '<text>')`,
+`test "$(git -C '<repo root>' branch --show-current)" = '<branch>' && test "$(git -C '<repo root>' rev-parse --short HEAD)" = '<sha>' && (cd '<repo root>' && node '<skill>/scripts/qa-config.mjs' served '<file>' '<text>') && node '<skill>/scripts/tree-id.mjs' compare '<repo root>' '<run folder>/tree-id.txt'`,
 and runs it once itself before the first dispatch.
 
 With `app.servesWorkingTree` false (the app runs from a build or an
@@ -234,7 +240,27 @@ proven to be this branch".
 
 A failed check is `BRANCH CHANGED`: a subagent stops and returns it for
 the case it was on and every one after; the run's session tells the
-three cases apart (`SKILL.md`, step 4).
+four cases apart (`SKILL.md`, step 4).
+
+**Files edited during the run**, on the run's own branch and sha:
+
+- A tool or the app wrote them, not a person (build output, a generated
+  file, a data file the app saves to; `git diff -- <file>` shows which):
+  no new code. `node '<skill>/scripts/tree-id.mjs' skip '<run folder>/tree-id.txt' '<path>' ...`
+  leaves them out of every later check, one line under the report's
+  Blocked names them, and the cases not run go out again, with no pause.
+- Any other file, before a case has run: no pause. Take the edits in
+  (below), and read them as step 3 reads the dirty files.
+- Any other file, later: pause, once a run. Name the files, and ask the
+  user to put them back, or to say "go on" with the edits. After a
+  "go on", a later edit never pauses: take it in.
+
+To take edits in: keep the identity file as `tree-id-<n>.txt`, record it
+again (`SKILL.md` step 0 item 12), and add the files to the dirty files
+of every later dispatch and of the Run on line. Every case already
+marked whose code the edits reach runs again, once a run, with the cases
+step 4 sends again; any other mark stands, and its `## Cases` line adds
+`tested before the edits to <files>`.
 
 ## Signing in
 

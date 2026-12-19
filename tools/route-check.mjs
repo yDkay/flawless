@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Keep one route for each run situation that two instruction texts once sent two ways, or to an end the run
 // does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status;
-// the audit of 2026-12-19: A05's ready page and the lead's smoke).
+// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean).
 //
 //   node tools/route-check.mjs           check, print problems, exit 1 on any
 //
@@ -32,6 +32,11 @@ const HEAVY = `${PLUGIN}/skills/heavy-test/SKILL.md`;
 const DISPATCH = `${PLUGIN}/skills/heavy-test/references/lead-dispatch.md`;
 const LITE = `${PLUGIN}/skills/lite-test/SKILL.md`;
 const LITE_ST = `${PLUGIN}/skills/lite-test/references/stack.md`;
+const LITE_RT = `${PLUGIN}/skills/lite-test/references/retest.md`;
+const LITE_RB = `${PLUGIN}/skills/lite-test/references/run-brief.md`;
+const QA = 'shared/references/local-qa.md';
+const STEP0 = `${PLUGIN}/skills/heavy-test/references/step-0.md`;
+const RETEST = `${PLUGIN}/skills/heavy-test/references/retest.md`;
 const LITE_OUT = `${PLUGIN}/skills/lite-test/references/output.md`;
 const CF = 'shared/references/comment-formats.md';
 const REPORT = `${PLUGIN}/skills/heavy-test/references/phase-4-report.md`;
@@ -226,6 +231,84 @@ const RULES = [
     file: P3, start: 'An entry that names no migration, is not an account', end: 'When your dispatch says `STACK: down`',
     must: ["this one or the run's own `(seen by the ground check)`, is re-run by you, as `<loader> smoke <user>`", 'twice, never in a browser'],
     not: ['That X line is re-run as'],
+  },
+  // A10: an edit nobody commits is new code on every run, clean start or dirty, and each text that checks the
+  // branch and HEAD compares the tree too.
+  {
+    name: 'heavy step 0: every run records the tree, and its own migrate is no miss',
+    file: STEP0, start: '1. **Git and the PR.**', end: '2. **The base sha.**',
+    must: ['every run, clean start or dirty, records what its working tree holds', 'Every check of the branch and HEAD also runs `tree-id.mjs compare`', 'run `compare` right before it and right after', 'record again over the same file'],
+    not: ['a dirty run also', 'on a dirty run'],
+  },
+  {
+    name: 'local-qa.md: the served-code check compares the tree on every run',
+    file: QA, start: '1. **The git check, always:**', end: '2. **The marker, when there is one:**',
+    must: ['On every run, clean start or dirty, also', 'tree-id.mjs" compare <repo root> <identity file>', '`<run folder>/tree-id.txt`'],
+    not: [/on a dirty run/i],
+  },
+  {
+    name: 'local-qa.md: files a tool wrote are no hold, and kept edits are new code',
+    file: QA, start: 'A miss (another branch or sha', end: '## The sign-in',
+    must: ['every file it names was written by a tool or the app, not by a person', 'tree-id.mjs" skip <identity file>', 'or with files `tree-id.mjs compare` still names (they kept their edits: the run is a dirty one from here on', "the session that works the step (a full run's lead, sent again) records"],
+    not: [/on a dirty run/i],
+  },
+  {
+    name: 'the lead dispatch reads clean or dirty off the identity file, never off the tree again',
+    file: DISPATCH, start: 'WORKING TREE:', end: 'TICKET:',
+    must: ['dirty when `<run folder>/tree-id.txt` lists a source file', 'never off the tree'],
+    not: ['read when you send this lead'],
+  },
+  {
+    name: 'heavy phase 2: kept edits send the checklist check and the items they touch again',
+    file: P2, start: 'After an answered `HOLD (branch changed)`', end: '## 4. Fight every white box',
+    must: ['or keeps edits `tree-id.mjs compare` names, that is new code', 'the earlier items they touch, and those run again'],
+  },
+  {
+    name: "heavy audit: edits to the tree make verdicts stale on every run",
+    file: P3, start: '## 1. Stale guard', end: '- When only the remote head moved',
+    must: ['on every run, clean start or dirty, edits to the working tree', 'the run is a dirty one from here on', 'When the local HEAD moved, or the tree was edited'],
+    not: [/on a dirty run/i],
+  },
+  {
+    name: "heavy report: the last compare runs on every run",
+    file: REPORT, start: '**Reading code.**', end: '**The keeper, first.**',
+    must: ['`tree-id.mjs compare` once more, on a clean start too'],
+    not: [/once more on a dirty run/i],
+  },
+  {
+    name: 'heavy re-test: the tree is recorded with its folder, again after the fast-forward, and compared',
+    file: RETEST, start: '**The head is still the one checked.**', end: '**What step 0 noted missing.**',
+    must: ["after step 1's fast-forward, record its identity again, once", '`tree-id.mjs compare` must print `same`', 'an edit they kept is the restart too'],
+  },
+  {
+    name: 'lite step 0: the tree is recorded with the run folder',
+    file: LITE, start: '12. **The run folder.**', end: '13. **The what-matters page.**',
+    must: ['tree-id.mjs" record <repo root> > <run folder>/tree-id.txt'],
+  },
+  {
+    name: 'lite: the served-code check runs on each browser return',
+    file: LITE, start: '## Step 4: while they run', end: '- Every case of its dispatch has a line',
+    must: ['the served-code check with `<pw> list`'],
+  },
+  {
+    name: 'lite: files edited on the same branch and sha have a row of their own',
+    file: LITE, start: '| `BRANCH CHANGED` |', end: '| `CLI MISSING`',
+    must: ['The same branch and sha with files edited: `stack.md`, Files edited during the run'],
+  },
+  {
+    name: "lite stack.md: the served-code check compares the tree, and an edit pauses once at most",
+    file: LITE_ST, start: '## Served code', end: '## Signing in',
+    must: ["node '<skill>/scripts/tree-id.mjs' compare '<repo root>' '<run folder>/tree-id.txt'", 'leaves them out of every later check', 'before a case has run: no pause', 'pause, once a run', 'a later edit never pauses', '`tested before the edits to <files>`'],
+  },
+  {
+    name: "lite's browser subagents check the tree too",
+    file: LITE_RB, start: '## Served code', end: '## After every case',
+    must: ['the branch, the sha and the working tree'],
+  },
+  {
+    name: 'lite re-test: the tree is recorded in the round folder, again after the merge',
+    file: LITE_RT, start: '- **The round folder**, now', end: '## R4. The replays',
+    must: ["the tree's `tree-id.txt`", '**After the merge,** record the tree again'],
   },
 ];
 

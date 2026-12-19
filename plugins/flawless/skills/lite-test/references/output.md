@@ -186,7 +186,8 @@ them:
 
 - **The source**: "the lite run", with today's date. The retest
   command of the last group's step 6 is `/flawless:lite-test retest`.
-- **The dirty files**: the uncommitted source files step 0 named, in
+- **The dirty files**: the uncommitted source files step 0 named, or
+  the run took in (`stack.md`, Files edited during the run), in
   every bugfix prompt (6.2, The dirty files); left out when
   the tree was clean.
 - **Steps**: from the re-run's step log, said so on the line ("from the
@@ -420,7 +421,7 @@ never written as "none". No chat message prints it.
 ````markdown
 **Verdict (suggested):** <the verdict option's words, or a none outcome of section 1>, <the clause of section 1: the filed defects by label, the cases passed, each case that failed once and passed on its re-run, a blocked case on a stated behavior (under none, most of the change could not be tested: the blocked count and each cause), the questions when above zero>.
 
-**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>>, <TICKET>< (child of <parent>)>, PR <id>< (already merged)>< (PR head `<sha>`, not checked out)> / no PR<; served code not proven to be this branch><. The branch moved to `<sha>` during the run: these results are for `<short sha>`; run /flawless:lite-test again, or /flawless:lite-test retest once defects are filed>
+**Run on:** `<branch>` at HEAD `<short sha>`<, plus uncommitted edits in <files>><, <files> edited during the run: cases <list> were tested before that>, <TICKET>< (child of <parent>)>, PR <id>< (already merged)>< (PR head `<sha>`, not checked out)> / no PR<; served code not proven to be this branch><. The branch moved to `<sha>` during the run: these results are for `<short sha>`; run /flawless:lite-test again, or /flawless:lite-test retest once defects are filed>
 **Took:** <m> min of work<, plus <p> min waiting on you at <the pauses: the big-run stop, a stack fix>>
 **On your behalf:** <one line: the branch's migrations applied (<name> breaks other branches on a shared database until this one merges: tell the team); columns and tables put back for a database newer than the branch; the app the run started, with its stop command; settings and roles changed and put back; contacts made up for the users signed in as; outside requests stood in for, with what that did not prove; any choice made by default, such as the base. Omitted when the run did none of these.>
 
@@ -480,7 +481,8 @@ section 10, read in full now, filled from the report and nothing else:
 - **The verdict**: `**Verdict (suggested):**` and its clause, word for
   word as in the report.
 - **To do** (10.3), each kind only when it applies: the branch moved
-  during the run, from the Run on line (item 2); the `It covers <t> of
+  during the run, or cases tested before an edit, from the Run on line
+  (item 2); the `It covers <t> of
   <N> cases, and <u> of the <S> stated cases were not tested` line under `none, most of the change could not be tested`
   (item 4); each `Resting on a product rule alone` and `Page disagrees`
   defect (item 5); with a filed defect, the suggested severities line

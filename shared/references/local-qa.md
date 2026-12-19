@@ -80,9 +80,9 @@ answered hours later, a new day, a long subagent wait), and wherever
    `git reflog --date=iso | grep "checkout: moving" | head -3` (a
    checkout since the run started shows here). The branch and the sha
    must be the ones the session recorded (a dispatch carries them). On
-   a dirty run, also
+   every run, clean start or dirty, also
    `node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <identity file>`
-   with the identity file the dispatch names: exit 1 (it names the
+   with the identity file, `<run folder>/tree-id.txt`: exit 1 (it names the
    files) is a miss too, since a file was edited, added or deleted
    after the run started and the app now serves other code. A new
    untracked file counts (a new route file is new code, whatever its
@@ -118,10 +118,20 @@ is not the branch: the owning session sets the step to HOLD and says
 what it saw, with the user's step (check the branch back out; when the
 app serves a build, rebuild or restart it with the config's
 `app.start`); a subagent returns `NOT RUN: <items>: BRANCH CHANGED`
-instead. When the user answers that HOLD with the branch back at a
-newer sha (they pulled or committed), or on a dirty run with files
-`tree-id.mjs compare` still names (they kept their edits), that is new
-code, never a loop on `BRANCH CHANGED`: the session records the new sha
+instead. One miss is no HOLD: `compare` alone missed, and every file it
+names was written by a tool or the app, not by a person (build output, a
+generated file, a data file the app saves to; `git diff -- <file>` shows
+which). The owning session leaves those out of every later check,
+`node "<skill dir>/scripts/tree-id.mjs" skip <identity file> <path> ...`,
+names them in one `NOTES` line, and re-sends what did not run. For any
+other file the HOLD names the files, and the user's step is to put them
+back, or to say they keep the edits. When the user answers that HOLD
+with the branch back at a
+newer sha (they pulled or committed), or with files
+`tree-id.mjs compare` still names (they kept their edits: the run is a
+dirty one from here on, whatever a `WORKING TREE:` line says), that is
+new code, never a loop on `BRANCH CHANGED`: the session that works the
+step (a full run's lead, sent again) records the new sha
 (or a new identity file, `tree-id.mjs record` again with no files named,
 the old one kept as `tree-id-<n>.txt`), every later dispatch
 carries it, and the new code goes through the step's rule for moved

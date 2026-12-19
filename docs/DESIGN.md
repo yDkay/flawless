@@ -147,10 +147,13 @@ changing one.
   in the final message, with both readings in the record.
 - **Code is read at the recorded sha.** A subagent that reads code reads
   it with `git show <sha>:<file>`, not from a working tree another
-  session may be changing, and says so when the tree moved under it. A
-  run that started dirty is identified by its branch, its HEAD and what
-  its working tree holds (`scripts/tree-id.mjs`), so an edit to an
-  uncommitted file, or a new untracked one, is caught like a moved HEAD. Code that changed since
+  session may be changing, and says so when the tree moved under it. A run
+  of either test skill, started clean or dirty, is identified by its
+  branch, its HEAD and what its working tree holds
+  (`scripts/tree-id.mjs`), so an edit nobody committed, or a new
+  untracked file, is caught like a moved HEAD: heavy-test holds for the
+  user, and lite-test pauses for it once. Files a tool or the app wrote
+  are left out by name, with no hold. Code that changed since
   the run is found by comparing the tested tree with the current one
   (`git diff <old> <new>`), never a three-dot diff, which hides what a
   rebase or a reset took away.

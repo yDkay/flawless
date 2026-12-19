@@ -255,10 +255,11 @@ digest's header blocker, `Base may be stale (git fetch failed)` or
 If the digest is this run's and its `HEAD:` line is older than
 `Run on:`, the run re-verified the checklist and the verdicts stand; a
 digest with no `HEAD:` line is the same case. Only commits after
-`Run on:` make verdicts stale, and, on a dirty run, edits to the working
-tree after its identity file was written
+`Run on:` make verdicts stale, and, on every run, clean start or dirty,
+edits to the working tree after its identity file was written
 (`node "<skill dir>/scripts/tree-id.mjs" compare <repo root> <run folder>/tree-id.txt`
-exits 1 and names the files). Then: say so in one line under `NOTES`.
+exits 1 and names the files; those a tool wrote go as local-qa.md, The
+served code, says). Then: say so in one line under `NOTES`.
 Send a fresh subagent to read what changed between the code the run
 tested and the code now, and name the items whose code paths it
 touches. For commits it reads the diff between the two trees,
@@ -271,16 +272,17 @@ fails, the history was rewritten: say so in the `NOTES` line. When the
 merge base with `<remote>/<base>` moved too (the base was merged in, or
 the branch was rebased onto a newer base), the new merge base is
 `<base sha>` for every later dispatch and attribution, and the `NOTES`
-line names both. For a dirty tree's edits it reads the files `compare`
+line names both. For edits in the tree it reads the files `compare`
 named, as they are now. Its dispatch gives the path of
 `<run folder>/checklist.md` and the agents file `agents/audit-stale.md`;
 it returns `TOUCHED: <item ids>` with one clause each, or
 `TOUCHED: none`. Those items run again (below); they are not audited.
-After a dirty tree's edits, once the touched items are known, write a
+After edits in the tree, once the touched items are known, write a
 new identity file (`tree-id.mjs record`, no files named) and keep the
-old one as `tree-id-<n>.txt`.
+old one as `tree-id-<n>.txt`: the run is a dirty one from here on,
+whatever your `WORKING TREE:` line says.
 
-- When the local HEAD moved: leave STEP 2 at DONE and re-run only the
+- When the local HEAD moved, or the tree was edited: leave STEP 2 at DONE and re-run only the
   touched items by the subset rule of `phase-2-run.md` (its section 1),
   through its step 3's dispatch: run subagents in mode `run`, in the
   original run folder and wrapper, appending to the same run record
@@ -451,7 +453,7 @@ Once, as phase 2's dispatch gives them:
 - `NOTES:`;
 - `<baseURL>` and the group's users' ready paths, each a bare path;
 - `ALLOWED STATUSES:`, as phase 2's dispatch gives it;
-- the branch, `<sha>`, clean or dirty, and `<base sha>`;
+- the branch, `<sha>`, clean or dirty (with the identity file), and `<base sha>`;
 - the served-code marker pair phase 2 used, or one picked once before
   your first dispatch as `references/local-qa.md` says, or `none`;
 - the ticket id;
@@ -583,7 +585,7 @@ user answers a `HOLD (branch changed)`, every item whose `At:` is after
 the last passing check before the miss runs again, not only the missing
 ones; with parallel groups, one HOLD covers them all. When the answer
 is a pull and your `HEAD:` (or the RESUME) now names a newer sha of the
-same branch, or a dirty tree whose `tree-id.mjs compare` still names
+same branch, or `tree-id.mjs compare` still names
 edited files, step 1's stale guard runs again against that code first.
 Code verdicts already returned need no re-run: they were read at the
 recorded sha.

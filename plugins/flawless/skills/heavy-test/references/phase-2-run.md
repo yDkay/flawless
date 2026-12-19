@@ -662,15 +662,16 @@ returns it). This skill never checks out.
 **Skip this step when the stale guard passes**: the checklist is the
 step 1 digest, produced in this run, and the current HEAD
 (`git rev-parse --short HEAD`) still matches the `HEAD:` line in its
-header (a prefix match: the two may differ in length). A digest without
+header (a prefix match: the two may differ in length), with no edits the
+user kept since the run started. A digest without
 that line is always re-verified; that costs one subagent and nothing in
 this context. This run's digest was verified adversarially in pipeline
 step 1; a second look adds ritual, not independence (the audit, phase 3,
 is the independent check). Go straight to step 3.
 
-Otherwise (new commits moved HEAD), check every item against the
+Otherwise (new commits moved HEAD, or kept edits), check every item against the
 branch's actual diff, `git diff <base sha>...<sha>`, `<sha>` the HEAD
-sha this run records. Checklists drift: an
+sha this run records, plus the kept edits as they are now. Checklists drift: an
 item may test behavior the branch does not change, describe a button
 that got renamed mid-review, or miss that scope was cut. Running a wrong
 item wastes the whole pass and produces a false ❌. Run the check in one
@@ -820,7 +821,7 @@ this session's own:
 - the branch, the HEAD sha this run records (the served-code check and
   every code read compare against it), whether the working tree was
   clean or dirty when the run started (your dispatch's
-  `WORKING TREE:`, with its identity file when dirty), the base sha `<base sha>`, the served-code marker
+  `WORKING TREE:`, with its identity file), the base sha `<base sha>`, the served-code marker
   pair (above) or `none`, and the ticket id;
 - the run folder and `<pw>`;
 - the browser names: with one group, one for every user in the config's
@@ -919,7 +920,8 @@ mapped by its code (below); a second stop on the same items makes them
   or the marker not served, or a code read found the tree changed under
   it): `HOLD (branch changed)`: say which branch and sha are checked out
   now, from local-qa.md's served-code check, and ask the user to check
-  the branch back out, as step 1 does.
+  the branch back out, as step 1 does. Files edited on the same branch
+  and sha go as that section says.
 - `CLI MISSING`: `HOLD (Playwright CLI missing)`; `CHROMIUM MISSING`:
   `HOLD (Chromium build missing)`; each with the step the browser section
   gives. `ERROR no usable config`: `HOLD (config unusable)`, as in step 1.
@@ -978,11 +980,15 @@ passing check is the last `## served <ISO time>: ok` line before the
 `missing` one; on a miss found by the on-return check, it is that
 group's last passing check. With parallel groups, the other groups'
 items after the miss re-run too. When the user answers with the branch
-back at a newer sha (they pulled or committed), that is new code, never
+back at a newer sha (they pulled or committed), or keeps edits
+`tree-id.mjs compare` names, that is new code, never
 a loop on `BRANCH CHANGED` (local-qa.md, The served code). Before any
-re-dispatch, step 2 runs again against the new sha (the stale guard:
-the checklist re-verified against the moved diff), and that sha becomes
-the recorded one every later dispatch carries. The verdict list's
+re-dispatch, step 2 runs again against the new sha or the edits (the stale guard:
+the checklist re-verified against the moved diff), and that sha, or the
+new identity file, becomes
+the recorded one every later dispatch carries. After kept edits that
+check also names the earlier items they touch, and those run again here
+too, since no later guard can see the edits. The verdict list's
 `Run on:` line keeps the sha this run started at, so the audit's stale
 guard (phase 3 step 1) re-runs the earlier items the new commits touch.
 The return lines are what step 6 is built from: the mark, and for a ❌

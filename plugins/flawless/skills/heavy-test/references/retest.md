@@ -258,7 +258,8 @@ points it says, as part of a step.
 **A restart at step 0** is the one backward move, taken when the head
 moved while the round was under way (with `local-head`, a commit in
 another session; with `remote-fast-forward`, a push, or a fetch or pull
-that brought one in). Set every STEP from 0 to the one in progress back
+that brought one in), or the user kept edits made since (step 2,
+Mapping `BRANCH CHANGED`). Set every STEP from 0 to the one in progress back
 to PENDING in one call (`state.sh <state file> pending 0,1`; from step 2
 on, `pending 0,1,2` or `pending 0,1,2,3`). Record the new head
 (`state.sh <state file> field HEAD <sha>`). Keep the open list (a newly
@@ -899,9 +900,10 @@ its agents on the same model. At most 20 at once (SKILL.md). First
 pick the `<retest folder>` (the paths paragraph at the top of this
 file: the next free suffix when the plain folder exists), unless the
 state file's `RUN FOLDER:` already names a folder for this `<head sha>`:
-a round resumed after a compaction keeps that one, and a restart on a
-new head picks again. Record it with `field 'RUN FOLDER'` and make its
-`agents/` (`mkdir -p`). Each dispatch passes
+a round resumed after a compaction keeps that one, and a restart picks
+again. Record it with `field 'RUN FOLDER'` and make its
+`agents/` (`mkdir -p`), with the tree's identity in it,
+`<retest folder>/tree-id.txt` (step-0.md item 1). Each dispatch passes
 absolute paths and names its agents file,
 `<retest folder>/agents/retest-fixcheck-<n>.md` (`<n>` the defect's
 number), `retest-scope.md`, or `retest-regressions.md`, and states
@@ -1194,7 +1196,9 @@ the remote. Once `git rev-parse --short HEAD` is `<head sha>`, flip STEP
 **The head is still the one checked.** First, always, and again whenever
 a HOLD of this step resumes: `git branch --show-current` must still be
 the branch under re-test, and `git rev-parse --short HEAD` must still be
-the state file's `HEAD:`. Another branch is `HOLD (branch changed)` on
+the state file's `HEAD:`. Then the tree: after step 1's fast-forward,
+record its identity again, once (step-0.md item 1); otherwise, and from
+then on, `tree-id.mjs compare` must print `same`. Another branch is `HOLD (branch changed)` on
 STEP 2, with the user's step (check the branch back out, with
 `remote-fast-forward` the commands of step 1). Another sha on this
 branch means the checkout moved since the code check read it: the round
@@ -1205,9 +1209,12 @@ not read.
 premise check or the gate, the claims check) that returns
 `NOT RUN: BRANCH CHANGED` gets the check above. Another branch is the
 HOLD above; another sha is the restart. The same branch and sha (a file
-the round served changed in the working tree) is `HOLD (branch changed)`
+the round served changed in the working tree, as a `compare` of this
+session's finds it too) is `HOLD (branch changed)`
 on the step in progress, naming the file, with the user's step (finish
-the edit, or put it back, and say "continue"). On their answer the
+the edit, or put it back, and say "continue"), unless a tool wrote it
+(local-qa.md, The served code). On their answer an edit they kept is the
+restart too, and after one put back the
 subagent is re-dispatched, fresh, once the served code is right; when
 the answer is a pull or a commit, the new sha is the restart (State
 file), never a loop on `BRANCH CHANGED`.
