@@ -1017,30 +1017,36 @@ const sameControls = (visitor, user) => {
   if (!few.length || !few.every((c) => many.includes(c))) return false;
   return few.length === many.length || (few.some((c) => c.startsWith('INPUT password ')) && !user.some((c) => c.startsWith('A ') && !visitor.includes(c)));
 };
-// What the ready path gave a user, open in page, beside what it gives a visitor: 'lost' (the same sign-in page), 'same'
-// (the same page, which asks nobody to sign in: it says nothing of the session) or 'holds' (another page). Throws when
-// it cannot look. app: { baseURL, ready, contextOptions, helpers }.
-async function besideVisitor(browser, page, { baseURL, ready, contextOptions, helpers }) {
+// What the ready path gives a user (open() returns the page) beside what it gives a visitor, both opened at once:
+// 'lost' (the same sign-in page), 'same' (the same page, which asks nobody to sign in: it says nothing of the session)
+// or 'holds' (another page). Throws when it cannot look. app: { baseURL, ready, contextOptions, helpers }.
+async function besideVisitor(browser, open, { baseURL, ready, contextOptions, helpers }) {
   const asked = baseURL + ready.path;
-  const signal = async (p) => !ready.waitFor || (await p.locator(ready.waitFor).count()) > 0;
-  const asks = await asksToSignIn(page, baseURL, asked);
   const context = await browser.newContext({ ...contextOptions, baseURL, storageState: undefined });
-  try {
+  const visit = async () => {
     for (const h of helpers) await context.addInitScript({ path: h });
     await keepLocal(context, baseURL);
-    const visitor = await context.newPage();
-    await visitor.goto(asked, { waitUntil: 'domcontentloaded', timeout: Math.min(ready.timeoutMs, 20000) });
-    // Either page may still be drawing itself: they must match within 3 s, and still match a second later. A visitor
-    // whose page went quiet at another address has its answer. A loading text that is still there says nothing.
+    const p = await context.newPage();
+    await p.goto(asked, { waitUntil: 'domcontentloaded', timeout: Math.min(ready.timeoutMs, 20000) });
+    await asksToSignIn(p, baseURL, asked);
+    return p;
+  };
+  try {
+    const [page, visitor] = await Promise.all([open(), visit()]);
+    const asks = await asksToSignIn(page, baseURL, asked);
+    const signal = async (p) => !ready.waitFor || (await p.locator(ready.waitFor).count()) > 0;
     const matches = async () => (await asksToSignIn(visitor, baseURL, asked)) === asks && sameRoute(visitor.url(), page.url()) && (await signal(visitor)) === (await signal(page))
       && sameControls(await controlsOf(visitor), await controlsOf(page)) && !(ready.goneText && (await page.locator('body').innerText()).includes(ready.goneText));
+    if (!asks) return (await matches()) ? 'same' : 'holds';
+    // Either page may still be drawing itself: they must match within 3 s, and still match a second later. A visitor
+    // whose page went quiet at another address has its answer. A loading text that is still there says nothing.
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const t0 = Date.now(); !(await matches()); await wait(250)) {
       const quiet = await visitor.waitForLoadState('networkidle', { timeout: 100 }).then(() => true, () => false);
       if (Date.now() - t0 > 3000 || (quiet && !sameRoute(visitor.url(), page.url()))) return 'holds';
     }
     await wait(1000);
-    return !(await matches()) ? 'holds' : asks ? 'lost' : 'same';
+    return (await matches()) ? 'lost' : 'holds';
   } finally { await context.close().catch(() => {}); }
 }
 // smoke's question, asked only of a page that asks for a sign-in: null, or what to print. A look that breaks or takes
@@ -1050,7 +1056,7 @@ async function lostSession(browser, page, cfg, ready) {
   const app = { baseURL: cfg.app.baseURL, ready, contextOptions: cfg.browser.contextOptions, helpers: cfg.browser.helpers };
   const within = (look, ms) => withTimeout(look, ms, 'the look at the ready page').catch(() => null);
   if (!(await within(asksToSignIn(page, app.baseURL, app.baseURL + ready.path), 5000))) return null;
-  if ((await within(besideVisitor(browser, page, app), 40000)) !== 'lost') return null;
+  if ((await within(besideVisitor(browser, async () => page, app), 40000)) !== 'lost') return null;
   return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${pathUnder(page.url(), app.baseURL)}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
 }
 

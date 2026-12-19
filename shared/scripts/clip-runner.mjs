@@ -66,8 +66,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    on a page the app failed on (5xx, the browser's error page); the ready page never getting ready is NOT RUN.
 // 4: a soft toPass is judged as a plain one and .not.toPass() is refused; an expect.poll() that never got a value
 //    and a .resolves whose promise rejected are a SCRIPT ERROR; a check is judged on the pages its expects and its
-//    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip that
-//    met a sign-in page as a user whose sign-in does not hold is NOT RUN.
+//    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip
+//    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
 const VERDICT_LOGIC = 4;
 
 const argv = process.argv.slice(2);
@@ -107,8 +107,12 @@ const tagExpect = (e) => { if (e && typeof e === 'object') { try { Object.define
 
 // replay.mjs reads the result on a channel of its own (the open file descriptor this variable names), never from
 // the printed lines, which a script's own output can imitate or run into.
+// Beside it, "holds <user>" for each user whose sign-in it asked about and did not find lost: the group's later
+// replays get those in FLAWLESS_HOLDS (a JSON list) and do not ask again.
 const RESULT_FD = Number(process.env.FLAWLESS_RESULT_FD || 0);
+const HOLDS = (() => { try { return new Set(JSON.parse(process.env.FLAWLESS_HOLDS || '[]')); } catch { return new Set(); } })();
 delete process.env.FLAWLESS_RESULT_FD;
+delete process.env.FLAWLESS_HOLDS;
 const tellResult = (result) => { if (RESULT_FD > 2) { try { writeSync(RESULT_FD, `${result}\n`); } catch { /* nobody listens there */ } } };
 
 // A promise the script left running that rejected (an expect() or an action it did not await), or a throw
@@ -1116,8 +1120,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const inFrame = (l) => /\b(frameLocator|contentFrame)\(/.test(String(l));
     const see = (p, l) => ({ page: p, url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
     const loose = readList(see, (r) => r.raw && (r.x || r.asks) && watched);
-    // The users the clip met a sign-in page as, with where. Whether their sign-in holds is asked once the script has
-    // ended (signInHolds), so an app that allows one session per user never loses the clip's.
+    // The users the clip was signed in as, and of those the ones it met a sign-in page as, with where. Whether their
+    // sign-in holds is asked once the script has ended (signInHolds), so an app that allows one session per user never
+    // loses the clip's.
+    const signedInAs = new Set(project.hasLogin && currentUser !== null ? [keyOf(currentUser)] : []);
     const doubted = new Map();
     const doubt = async (...reads) => { for (const r of reads) if ((await r.asks) && !doubted.has(r.user)) doubted.set(r.user, pathOfURL(r.url)); };
     const told = (x) => (x.kind === 'browser' ? `the app stopped answering at ${x.path} (${x.why}: the browser showed its own error page)` : `${x.path} answered ${x.status} (${whyOf(x.status)})`);
@@ -1219,30 +1225,38 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // Whether a user's sign-in holds at all: a fresh one through the loader, never the clip's, opened on the user's ready
     // page beside a signed-out visitor. null when it holds (the page the clip met sends a signed-in user to sign in),
     // { lost } when both get the same sign-in page, { why } when it cannot be told.
+    const nameOf = (key) => (key === '(default)' ? 'the default user' : key);
     const signInHolds = async (key) => {
       const id = key === '(default)' ? null : key;
       const r = readyOf(id);
+      const timeoutMs = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
+      const helpers = project.helpers.filter((h) => existsSync(h));
       let ctx = null;
-      const ask = async () => {
-        if (typeof r.path !== 'string') throw new Error('the config names no ready path');
+      let p;
+      let res;
+      let ready;
+      const open = async () => {
         const file = path.join(stateDir, `again-${randomUUID()}.json`);
-        const got = await loaderAsync(['login', ...(id ? [id] : []), '--state', file], 120000);
+        const got = await loaderAsync(['login', ...(id ? [id] : []), '--state', file], 45000);
         if (got.code !== 0 || !existsSync(file)) throw new Error(`a second sign-in failed: ${tail(got.err || got.out)}`);
         ctx = await browser.newContext({ ...project.contextOptions, baseURL, storageState: file });
         await keepLocal(ctx, baseURL);
-        for (const h of project.helpers) if (existsSync(h)) await ctx.addInitScript({ path: h });
-        const p = await ctx.newPage();
-        const timeoutMs = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
-        const res = await p.goto(joinURL(baseURL, r.path), { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20000) });
-        const ready = !r.waitFor || await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false);
-        const said = await besideVisitor(browser, p, { baseURL, ready: { ...r, timeoutMs }, contextOptions: project.contextOptions, helpers: project.helpers.filter((h) => existsSync(h)) });
+        for (const h of helpers) await ctx.addInitScript({ path: h });
+        p = await ctx.newPage();
+        res = await p.goto(joinURL(baseURL, r.path), { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20000) });
+        ready = !r.waitFor || await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false);
+        return p;
+      };
+      const ask = async () => {
+        if (typeof r.path !== 'string') throw new Error('the config names no ready path');
+        const said = await besideVisitor(browser, open, { baseURL, ready: { ...r, timeoutMs }, contextOptions: project.contextOptions, helpers });
         if (said === 'lost') return { lost: `a fresh sign-in gets, at ${r.path}, the same sign-in page as a signed-out visitor (${pathOfURL(p.url())})` };
         if (res && res.status() >= 400 && !configAllowed(id, res.status())) throw new Error(`the ready page ${r.path} answered ${res.status()}`);
         if (said === 'same') throw new Error(`the ready page ${r.path} is the same for a signed-out visitor`);
         if (!ready) throw new Error(`the ready page ${r.path} never showed "${r.waitFor}"`);
         return null;
       };
-      try { return await withTimeout(ask(), 180000, 'the look at the ready page'); } catch (e) { return { why: firstLine(e.message) }; } finally { if (ctx) await ctx.close().catch(() => {}); }
+      try { return await withTimeout(ask(), 60000, 'the look at the ready page'); } catch (e) { return { why: firstLine(e.message) }; } finally { if (ctx) await ctx.close().catch(() => {}); }
     };
     // What the pages a check read mean for its outcome: 'passed', 'failed' (a real comparison failed) or
     // 'broken' (no verdict). An error the script's allowStatus lists is the claim: judged as any page.
@@ -1512,6 +1526,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
       await context.setStorageState(key === null ? { cookies: [], origins: [] } : states.get(key));
       currentUser = user === false ? null : user;
+      if (key !== null) signedInAs.add(key);
       await page.goto(start || spec.start || '/');
       await page.waitForLoadState('domcontentloaded');
       await doubt(see(page));
@@ -1676,18 +1691,25 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // becomes the trace's name only with this run's mp4.
     if (wantTrace) await context.tracing.stop(recording ? { path: partial.trace } : {}).catch(() => {});
     await context.close().catch(() => {});
-    for (const [user, at] of status === 'NOT_RUN' ? [] : doubted) {
-      const who = user === '(default)' ? 'the default user' : user;
-      log(`the clip met a sign-in page (${at}) as ${who}: signing in once more, apart from it, to see whether the sign-in holds`);
-      const said = await signInHolds(user);
-      if (said?.lost) {
+    // Good news (a defect that does not show, a pass) is asked about too when no sign-in page was met: a lost session
+    // also leaves the button off a public page, and the row out of an API's answer. What cannot be told is said only
+    // where a sign-in page was met.
+    const good = status === 'VERIFIED' || status === 'NOT_REPRODUCED';
+    const inDoubt = status === 'NOT_RUN' ? [] : [...new Set([...doubted.keys(), ...(good ? [...signedInAs].filter((u) => !HOLDS.has(u)) : [])])];
+    if (inDoubt.length) log(`signing in once more, apart from the clip, to see whether the sign-in holds: ${inDoubt.map(nameOf).join(', ')}`);
+    const said = await Promise.all(inDoubt.map(signInHolds));
+    inDoubt.forEach((user, i) => {
+      const at = doubted.get(user);
+      if (said[i]?.lost) {
+        if (status === 'NOT_RUN') return;
         status = 'NOT_RUN';
-        detail = `the sign-in of ${who} did not hold: ${said.lost}, so nothing the clip read as this user was judged. Fix the sign-in (the loader's smoke shows it), then run this again`;
+        detail = `the sign-in of ${nameOf(user)} did not hold: ${said[i].lost}, so nothing the clip read as this user was judged. Fix the sign-in (the loader's smoke shows it), then run this again`;
         log(`not run: ${detail}`);
-        break;
+        return;
       }
-      if (said) console.log(`NOTE: the clip met a sign-in page (${at}) as ${who}, and the runner cannot tell whether the sign-in holds (${said.why}): the result stands. See that this user's ready page opens signed in`);
-    }
+      tellResult(`holds ${user}`);
+      if (said[i] && at) console.log(`NOTE: the clip met a sign-in page (${at}) as ${nameOf(user)}, and the runner cannot tell whether the sign-in holds (${said[i].why}): the result stands. See that this user's ready page opens signed in`);
+    });
     await browser.close().catch(() => {});
     browser = null;
     // An expect() or an action the script did not await, which failed during the run or as the browser
