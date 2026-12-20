@@ -3414,7 +3414,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       crash();
       const beside = await start({ QA_SELFTEST_START: 'besides' });
       check('   nor when a worker of it still runs beside the server that is gone', w.code === 0 && beside.code === 4 && beside.o.startsWith('NOT STARTED: a start launched `') && beside.o.includes('more than a watcher may still run of it') && beside.o.includes(`stop it with: kill -TERM -${startedPid(w.o)} `) && startRunCount() === 1, `exits ${w.code}, ${beside.code}; command ran ${startRunCount()} times; ${beside.o}`);
-      stopGroup(`kill -TERM -${startedPid(w.o)}`);
+      for (const r of [w, beside]) if (startedPid(r.o)) stopGroup(`kill -TERM -${startedPid(r.o)}`);
       // A piece the command needs fails during the wait: nothing is launched while it is down.
       fresh();
       writeFileSync(upB, '');
@@ -3427,7 +3427,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       rmSync(upB, { force: true });
       const needs = await p;
       check('   nor when a piece the command needs goes down during the wait', n.code === 0 && needs.code === 4 && needs.o.startsWith('NOT STARTED: b down, which the restart command needs') && startRunCount() === 1, `exits ${n.code}, ${needs.code}; command ran ${startRunCount()} times; ${needs.o}`);
-      stopGroup(`kill -TERM -${startedPid(n.o)}`);
+      for (const r of [n, needs]) if (startedPid(r.o)) stopGroup(`kill -TERM -${startedPid(r.o)}`);
     }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
       fresh();
