@@ -66,8 +66,8 @@ const draw = () => {
 addEventListener('hashchange', draw); draw();</script></body>`);
     }
     // A hash router that shows its sign-in route while it asks who the user is.
-    if (u.pathname === '/whoami') return setTimeout(() => send(200, signed ? 'user' : ''), 250);
-    if (u.pathname === '/restores') return send(200, `${form(password)}<script>location.replace('#/login'); fetch('/whoami').then((r) => r.text()).then((who) => { if (who) { location.replace('#/home'); document.body.innerHTML = '<main><h1>/home</h1></main>'; } });</script>`);
+    if (u.pathname === '/whoami') return setTimeout(() => send(200, signed ? 'user' : ''), Number(u.searchParams.get('ms')) || 250);
+    if (u.pathname === '/restores') return send(200, `${form(password)}<script>location.replace('#/login'); fetch('/whoami' + location.search).then((r) => r.text()).then((who) => { if (who) { location.replace('#/home'); document.body.innerHTML = '<main><h1>/home</h1></main>'; } });</script>`);
     // A shell that shows the ready signal, then moves on.
     if ((m = /^\/shell-(500|login)$/.exec(u.pathname))) return send(200, `${page('Shell', true)}<script>setTimeout(() => { if (${m[1] === '500' || !signed}) location.replace('${m[1] === '500' ? '/ready/500' : '/login'}'); }, 250)</script>`);
     if (u.pathname === '/dash') return signed ? dash() : to(cookie('sid') ? '/login?expired=1' : '/login');
@@ -198,7 +198,7 @@ try {
   symlinkSync(realpathSync(runtime), path.join(home2, '.runtime'));
   const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public',
     'hash-held': '/#/dashboard', 'lost-hash': '/#/dashboard', 'lost-memory': '/#/dashboard', 'bang-held': '/bang#!/dashboard', 'lost-bang': '/bang#!/dashboard', 'root-held': '/', 'lost-root': '/', 'hash-old': '/#/old', 'hash-tabs': '/#/tabs', 'hash-slash': '/#/home/', anchor: '/dash#part',
-    'shell-500': '/shell-500', 'shell-held': '/shell-login', 'hash-restores': '/restores#/home', 'lost-restores': '/restores#/home', 'lost-shell': '/shell-login' };
+    'shell-500': '/shell-500', 'shell-held': '/shell-login', 'hash-restores': '/restores#/home', 'slow-restores': '/restores?ms=2500#/home', 'lost-restores': '/restores#/home', 'lost-shell': '/shell-login' };
   writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
   project: 'signs-in',
   match: { path: ${JSON.stringify(checkout)} },
@@ -309,7 +309,7 @@ try {
         ['a route the app adds a query to is', 'hash-tabs', on, '/tabs?tab=1'],
         ['a trailing slash on a route is no difference', 'hash-slash', on],
         ['a plain anchor is no route', 'anchor', on, 'Dashboard'],
-        ['a hash router that shows its sign-in route while it restores the session is on the ready page', 'hash-restores', on, '/home'],
+        ['a hash router that shows its sign-in route while it restores the session, 2.5 s long, is on the ready page', 'slow-restores', on, '/home'],
         ['one that stays there is not', 'lost-restores', off],
         ['a lost session a shell sends to /login a moment later is not on the ready page', 'lost-shell', off],
         ['a held one stays', 'shell-held', on],

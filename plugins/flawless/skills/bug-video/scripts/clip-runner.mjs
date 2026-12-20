@@ -1197,11 +1197,11 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
         const place = () => (demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL));
-        const quiet = () => p.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
+        const quiet = (ms = 1500) => p.waitForLoadState('networkidle', { timeout: Math.min(left(), ms) }).catch(() => {});
         const bad = async () => {
           // An app may show its sign-in page, or a loading one, while it restores the session: where it is counts once the
-          // network is quiet, as in smoke.
-          if (!failed && place() !== 'on') await quiet();
+          // network is quiet. A cold dev server may take seconds; a lost session's page is quiet after half of one.
+          if (!failed && place() !== 'on') await quiet(10000);
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
@@ -1321,7 +1321,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const pageRule = async (label, outcome, problems) => {
       const x = worst(problems);
       if (!x) return '';
-      if (x.kind === 'browser') throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged. Start the app again if it stopped, and replay`);
+      if (x.kind === 'browser') throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged. ${x.empty ? 'Give loginAs() a page that opens' : 'Start the app again if it stopped, and replay'}`);
       if (x.signIn) throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged: a signed-in clip never judges a page that asks it to sign in. When that answer is the claim, list 401 in the script's allowStatus`);
       const { down, onReady } = await probe(x);
       const readyNote = onReady ? `${x.path} is the config's ready page, so the runner asked the health check whether the app is up` : '';
@@ -1370,7 +1370,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           // step's error the script's.
           if (!(e instanceof ScriptError || e instanceof NotRun)) {
             const x = worst(context.pages().map(problemOf));
-            if (x) {
+            if (x && !x.empty) {
               const down = x.kind === 'browser' ? null : (await probe(x)).down;
               if (down || x.signIn || x.kind !== '4xx') throw new NotRun(`step "${label}" stopped: ${told(x)}${down ? `, and ${down}: ${downWhy(down)}` : ''}, so nothing was judged`);
             } else if (/net::ERR_(?!ABORTED)/.test(String(e?.message))) {

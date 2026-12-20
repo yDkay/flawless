@@ -95,7 +95,8 @@ It signs in through the loader as that seeded user (a fresh storage
 state in `.auth/`, its file name keyed to the user), opens the browser (`--browser=chromium`, which the
 CLI needs, or it looks for Google Chrome), loads the state, opens the
 user's ready page, and waits for the ready signal, then up to 1.5 s
-more for an app that moves on a moment later or restores its session. Its last line is
+more for an app that moves on a moment later (10 s while it shows
+another address, as one that restores its session does). Its last line is
 `{"url":"...","onReadyPath":true}`: the ready page, not a redirect to a
 sign-in page (a hash router's `/#/login` too), is the login evidence, nothing else is. Exit 2 is a failed
 sign-in or a ready page that never loaded, or a refusal that names the

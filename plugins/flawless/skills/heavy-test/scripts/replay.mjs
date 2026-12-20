@@ -951,7 +951,7 @@ async function selftest() {
     // A ready page that shows its signal and a moment later moves on to the page its query names, and a hash router that
     // shows its sign-in route while it asks who the user is.
     if (where === '/soon') return html(res, 200, "<h1>Dashboard</h1><script>setTimeout(() => location.replace(location.search.slice(1)), 200)</script>");
-    if (where === '/whoami') { setTimeout(() => { res.writeHead(204); res.end(); }, 250); return; }
+    if (where === '/whoami') { setTimeout(() => { res.writeHead(204); res.end(); }, 2500); return; }
     if (where === '/restores') return html(res, 200, "<h1>Sign in</h1><script>location.replace('#/login'); fetch('/whoami').then(() => { location.replace('#/home'); document.querySelector('h1').textContent = 'Home'; })</script>");
     if (where === '/list.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment' }); res.end('a,b'); return; }
     if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
@@ -1171,13 +1171,14 @@ async function selftest() {
         ['another route of a ready page that never gets ready itself is NOT RUN', 'shell', '/spa', '#signed-in', 'bug', crashed, "start: '/spa#/settings',", down('the start page /spa#/settings was not ready', 'the ready page /spa never showed "#signed-in"')],
         ['the hash router\'s ready route itself never getting ready is NOT RUN', 'old', '/spa#/old', '#signed-in', 'bug', crashed, "start: '/spa#/old',", down('the start page /spa#/old is the config\'s ready page')],
         ['a ready page that moves to the sign-in route of a hash router is a lost sign-in', 'lost', '/spa#/home', 'h1', 'bug', crashed, failing, down('sent this user to the sign-in page /spa#/login')],
-        ['one that shows its sign-in route while it restores the session is up', 'restores', '/restores#/home', 'h1', 'bug', crashed, failing, up()],
+        ['one that shows its sign-in route while it restores the session, 2.5 s long, is up', 'restores', '/restores#/home', 'h1', 'bug', crashed, failing, up()],
         // A ready page that moves on a moment after it got ready.
         ['a move to the sign-in page a moment later is a lost sign-in', 'leaves', '/soon?/sign_in', 'h1', 'bug', crashed, failing, down('sent this user to the sign-in page /sign_in')],
         ['a move to an error page a moment later is down', 'breaks', '/soon?/error.html', 'h1', 'bug', crashed, failing, down('the ready page /soon?/error.html answered 500 too')],
         ['a move to any other page a moment later is up', 'moves', '/soon?/app.html', 'h1', 'bug', crashed, failing, up()],
       ];
-      signInConfig({ users: ['alpha', ...looks.map(([, id, at, waitFor]) => ({ id, ready: { path: at, waitFor, timeoutMs: 1500 } }))] });
+      // Short only where the signal never shows: the config's timeout bounds every wait of the look.
+      signInConfig({ users: ['alpha', ...looks.map(([, id, at, waitFor]) => ({ id, ready: { path: at, waitFor, timeoutMs: waitFor === 'h1' ? 8000 : 1500 } }))] });
       await together(looks.map(([name, id, , , kind, body, extra, want]) => [name, clip(`look-${id}`, kind, body, `user: '${id}', ${extra}`), want]));
       // A health check that reads the ready page itself: a server that still answers it is up.
       signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
@@ -1254,12 +1255,13 @@ async function selftest() {
           await check('It kept nothing either', async () => { await shows('nobody'); });
           await step('Switch to a route of the root page', async () => { await loginAs('seat2', '/#/list'); });
           await check('It loaded', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', '9 checks passed', 'closing 1 other tab'] }, "users: ['seat2'], ready: false,"],
+        ['a step whose loginAs() start page never opens is the script\'s to fix', 'start4', 'pass', `await step('They download the list', async () => { await loginAs('start5', '/list.csv'); }); ${noDelete}`, { code: 2, has: ['RESULT: SCRIPT ERROR', 'DETAIL: page.goto: Download is starting'] }, "users: ['start5'],"],
         ['an expect() on a tab loginAs() closed is no verdict', 'closed1', 'bug', `const beside = await context.newPage(); await step('Look around', async () => { await beside.goto('/seat'); }); await step('Switch', async () => { await loginAs('closed2', '/room'); }); await check('No Delete', async () => { await expect(beside.getByRole('button', { name: 'Delete' })).toBeHidden({ timeout: 500 }); });`, { code: 2, has: ['RESULT: SCRIPT ERROR', 'read a closed tab: loginAs() closes every tab opened before it'] }, "users: ['closed2'],"],
-        ['a loginAs() whose start page never opens leaves nothing to judge', 'start2', 'pass', `await step('They download the list', async () => { await Promise.all([page.waitForEvent('download'), loginAs('start3', '/list.csv').catch(() => {})]); }); ${noDelete}`, { code: 3, has: ['RESULT: NOT RUN', 'loginAs() never got its start page (page.goto: Download is starting'] }, "users: ['start3'],"],
+        ['a loginAs() whose start page never opens leaves nothing to judge', 'start2', 'pass', `await step('They download the list', async () => { await Promise.all([page.waitForEvent('download'), loginAs('start3', '/list.csv').catch(() => {})]); }); ${noDelete}`, { code: 3, has: ['RESULT: NOT RUN', 'loginAs() never got its start page (page.goto: Download is starting', 'Give loginAs() a page that opens'], not: ['Start the app again'] }, "users: ['start3'],"],
         ['the start page loads anew when setup left the page on it', 'start1', 'pass', "await check('It is warm', async () => { await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }, "setup: async ({ page }) => { await page.goto('/warms?setup#/new'); }, start: '/warms?setup#/list', ready: false,"],
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'held5', 'lost_cut', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
       if (enters.held2 !== 2 || enters.held3 !== 2 || enters.held4 !== 1) fail('one more sign-in per user, at the end', `held2 signed in ${enters.held2} times, held3 ${enters.held3}, held4 ${enters.held4}`);
       else ok('one more sign-in per user, at the end, and none for a reproduction');

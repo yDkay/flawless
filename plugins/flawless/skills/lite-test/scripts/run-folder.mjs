@@ -42,7 +42,7 @@
 //               user, so --reuse is refused (exit 2) and every sign-in is fresh.
 //   ready.js, ready-u<i>.js       run-code scripts: open the ready page (app.ready, or the
 //               users.list entry's own ready), wait for the ready signal, then up to 1.5 s more for an app
-//               that moves on a moment later
+//               that moves on a moment later (10 s while it shows another address)
 //   dbq         only when the config sets data.dbRead: dbq <file of SQL> [<bind params>] runs
 //               one read-only query through that prefix, from the repo root, the SQL read from
 //               the file and any bind parameters passed through, so no subagent decodes and
@@ -233,8 +233,8 @@ function readyScript(r) {
       if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
       const first = at();
       // An app that checks the session in the browser moves on a moment after it loads: to its sign-in page or an error page, or
-      // from its sign-in page, shown meanwhile, to the ready one.
-      await page.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
+      // from its sign-in page, shown meanwhile, to the ready one, which may take a cold dev server seconds.
+      await page.waitForLoadState('networkidle', { timeout: Math.min(left(), first === 'on' ? 1500 : 10000) }).catch(() => {});
       there = first === 'on' && at() !== 'signin' ? 'on' : at();
     } catch (e) { missed = e; }
     failed(last);
