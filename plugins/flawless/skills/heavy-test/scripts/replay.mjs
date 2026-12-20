@@ -999,7 +999,8 @@ async function selftest() {
       </script>`);
     }
     // An editor that saves its draft as it is left, as autosaving editors do (a beacon on pagehide, a keepalive fetch on
-    // visibilitychange), to a save whose late answer renews the session it was sent with; /who names the cookie's user.
+    // visibilitychange), to a save whose late answer renews the session it was sent with; /who names the cookie's user;
+    // /asks asks before it is left once Change is clicked, and Alert shows an alert.
     if (where === '/draft-save') {
       let body = '';
       req.on('data', (c) => { body += c; });
@@ -1012,6 +1013,7 @@ async function selftest() {
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && t.value) fetch('/draft-save', { method: 'POST', body: 'keepalive ' + t.value, keepalive: true }); });
       </script>`);
     if (where === '/who') return html(res, 200, `<h1>${inside ? who : 'nobody'}</h1>`);
+    if (where === '/asks') return html(res, 200, '<h1>Asks</h1><button onclick="onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 1; }">Change</button><button onclick="setTimeout(() => alert(1), 100)">Alert</button>');
     if (where === '/rewrites') return html(res, 500, '<h1>Internal Server Error</h1><script>history.replaceState(null, "", "/app.html")</script>');
     if (where === '/staff') return who === 'viewer' ? html(res, 500, '<h1>Internal Server Error</h1>') : html(res, 200, room);
     res.writeHead(404); res.end('not found');
@@ -1263,6 +1265,10 @@ async function selftest() {
             await check('It is a page of ' + (user || 'nobody'), async () => { await expect(page.getByRole('heading')).toHaveText(user || 'nobody', { timeout: 500 }); });
             if (user) await step('Back to the editor', async () => { await page.goto('/draft'); await page.getByLabel('Draft').fill('note of ' + user); });
           }`, { has: ['RESULT: VERIFIED', '2 checks passed', 'closing 1 other tab'], not: ['NOTE:'] }, "users: ['saver2'], ready: false,"],
+        // A page that asks before it is left, and a script that listens for dialogs and never answers: the switch ends, as
+        // the script's to fix. An alert it leaves open does not stop the switch.
+        ['a question before the page is left that the script never answers is a SCRIPT ERROR, not a wait for ever', 'asker1', 'pass', "page.on('dialog', () => {}); await step('Change it', async () => { await page.goto('/asks'); await page.getByRole('button', { name: 'Change' }).click(); }); await step('Switch', async () => { await loginAs('asker2', '/who'); });", { code: 2, has: ['RESULT: SCRIPT ERROR', "it asked before it was left, and the script's dialog handler did not answer in 10 s"], limit: 60000 }, "users: ['asker2'], ready: false,"],
+        ['an alert the script leaves open does not stop loginAs()', 'asker3', 'pass', "page.on('dialog', () => {}); await step('Alert', async () => { await page.goto('/asks'); await page.getByRole('button', { name: 'Alert' }).click(); await page.waitForTimeout(400); }); await step('Switch', async () => { await loginAs('asker4', '/who'); }); await check('It is a page of asker4', async () => { await expect(page.getByRole('heading')).toHaveText('asker4', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'], limit: 60000 }, "users: ['asker4'], ready: false,"],
         // A script saved before the config dropped its user never signs in as that user, nor as any.
         ['a script that names a user the config no longer lists is refused before any sign-in', 'gone1', 'pass', noDelete, { code: 2, has: ['RESULT: SCRIPT ERROR', "gone1 is not a test user of this project's config", 'nothing was signed in'] }],
         ['...and so is one that switches to such a user', 'gone3', 'pass', `await step('Switch', async () => { await loginAs('gone2'); }); ${noDelete}`, { code: 2, has: ['RESULT: SCRIPT ERROR', "gone2 is not a test user of this project's config"] }, "users: ['gone2'],"],
@@ -1290,7 +1296,7 @@ async function selftest() {
         ['the start page loads anew when setup left the page on it', 'start1', 'pass', "await check('It is warm', async () => { await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }, "setup: async ({ page }) => { await page.goto('/warms?setup#/new'); }, start: '/warms?setup#/list', ready: false,"],
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', 'saver2', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', 'saver2', 'asker2', 'asker4', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
       const texts = new Set(saved.map(([, b]) => b.replace(/^\w+ /, '')));
       if (!saved.every(([user, b]) => b.endsWith(` of ${user}`)) || texts.size !== 3) fail('what a page saves as it is left is its own user\'s', JSON.stringify(saved));

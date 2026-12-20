@@ -76,8 +76,8 @@ const EMPTY = 'flawless-empty-page';
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
-// 6: loginAs() lets the earlier user's pages go as that user and waits for what they send as they go; a script that names a
-//    user the config no longer lists is a SCRIPT ERROR.
+// 6: loginAs() lets the earlier user's pages go as that user and waits for what they send as they go, and a page that asks
+//    before it is left, unanswered, is a SCRIPT ERROR; a script that names a user the config no longer lists is a SCRIPT ERROR.
 const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
@@ -1091,9 +1091,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       early = early.filter(({ req, d }) => { if (mainNav(req) !== p) return true; docs.set(p, d); return false; });
     });
     // The page leaves the app for an empty one, served here, on a host of its own. Not about:blank: there, an init script
-    // that uses the storage throws, and a script that listens for page errors would count it.
+    // that uses the storage throws, and a script that listens for page errors would count it. Dark, so a recording of a dark
+    // app does not flash white.
     const blank = `http://${EMPTY}.localhost/`;
-    const empty = (route) => route.fulfill({ contentType: 'text/html', body: '' });
+    const empty = (route) => route.fulfill({ contentType: 'text/html', body: '<html style="background:#202020"></html>' });
     const onEmpty = (u) => u === blank || u.endsWith(`/${EMPTY}`);
     // Why loginAs() did not get its start page, when it did not.
     let noStart = '';
@@ -1649,9 +1650,17 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
       const cdp = await context.newCDPSession(page);
       const named = `loginAs(${JSON.stringify(user)})`;
-      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo.
+      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo. A page that asks before it
+      // is left waits for the script's dialog handler (with none, Playwright accepts): one that has not answered in 10 s gets
+      // "stay", through a handler of the runner's own beside the script's.
+      const asked = [];
+      const ask = (d) => { if (d.type() === 'beforeunload') asked.push(d); };
+      if (page.listenerCount('dialog') || context.listenerCount('dialog')) page.on('dialog', ask);
       const to = async (url) => {
-        const { errorText } = await cdp.send('Page.navigate', { url });
+        const { errorText } = await withTimeout(cdp.send('Page.navigate', { url }), 10000, 'leaving the page').catch(async (e) => {
+          await asked.at(-1)?.dismiss().catch(() => {});
+          return { errorText: asked.length ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : e.message };
+        });
         if (errorText) throw new ScriptError(`${named}: the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
         await page.waitForURL(url);
       };
@@ -1703,6 +1712,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         }
       } finally {
         switching = false;
+        page.off('dialog', ask);
         await exits.stop();
         await context.unroute(blank, empty);
         await page.unroute('**', empty);
