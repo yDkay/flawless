@@ -87,7 +87,7 @@ Words: invoice, billing, total, rate
 - **`Folders:`** Paths relative to the repo root, each in backticks and holding a `/`, with no wildcard. A path matches a file when the file's path is the path itself or starts with the path plus `/`. A file under two areas' folders belongs to the one with the longer path. No test folder.
 - **`Depth:`** `deep` (a miss here costs most), `normal`, or `light` (the team does not act on small problems here). `light` needs a person's word as its source (section 4).
 - **`Words:`** The product's own words for this part, so a run can tell that a ticket talks about it.
-- The file's name is the area's name in lower case, with `-` for anything that is not a letter or a digit.
+- The file's name is the area's name in lower case, with `-` for anything that is not a letter or a digit, and it sits directly in `areas/`: `lint` and `approve` refuse a note in a folder under it.
 
 ## 4. Sources
 
@@ -123,7 +123,7 @@ From the repo root, once the base sha is known:
 node "<skill>/scripts/what-matters.mjs" match --home "<home>" --range '<base sha>...<head>'
 ```
 
-Its first line is `PAGE: none` when the project has no approved page. Then nothing in this file applies: the run does everything as it does without one, and says nothing about a page anywhere. Otherwise the first line is `PAGE: <path>`, with the date it was approved and how many commits the base has moved since it was written. Then one `AREA` line per note, with its depth, its path, whether the change touches its folders (and which files), and its words; an `OUTSIDE:` line for the changed files no area holds; one `RULE` line per `Must hold` line, marked `fresh` or `due` (6.9); and `WARN:` lines, which go into the run's record and stop nothing.
+Its first line is `PAGE: none` when the project has no approved page. Then nothing in this file applies: the run does everything as it does without one, and says nothing about a page anywhere. Otherwise the first line is `PAGE: <path>`, with the date it was approved and how many commits the base has moved since it was written. Then one `AREA` line per note, with its depth, its path, whether the change touches its folders (and which files: a file the change moves from one area to another touches both, listed as `old => new`), and its words; an `OUTSIDE:` line for the changed files no area holds; one `RULE` line per `Must hold` line, marked `fresh` or `due` (6.9); and `WARN:` lines, which go into the run's record and stop nothing.
 
 The session that picks the cases and judges the findings reads the page in full, and each area note that is `touched` or whose words the ticket, the PR or the test plan uses. No browser subagent reads either. The page and the notes are the user's own, approved by them, and are followed as this file says, like `notes.md`.
 
@@ -216,6 +216,8 @@ A round that read a page writes the block of 6.7 into its record with its own co
 The first-pass runs form a ladder, smallest first. the `test` skill's own list (its section The paths) is the one place the ladder is written, so a run added between two others changes that list and nothing here. The page never names a run: it only marks areas `deep`, `normal` or `light`.
 
 `match` ends with a `LADDER:` line when the script that sizes a change sits beside it. Only `test` and `lite-test` use it: a heavy run and a re-test ignore it.
+
+A file the change moves counts in the area it leaves and in the one it lands in, whatever git's rename setting is.
 
 - `LADDER: up (<areas>)`: the change touches a `deep` area. It moves the pick to the top of the ladder only when an area is **hit**: a hunk under its folders changes what runs, by the same test as a Stakes folder, in a file that can cause what the note's `What matters` lines guard.
 - `LADDER: down (<areas>)`: every counted source file of the change, test files aside, sits in a `light` area. It moves the pick one step down only when the pick was above the bottom for its size alone: no Stakes folder is hit, and no changed function is widely used.
