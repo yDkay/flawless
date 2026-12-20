@@ -34,7 +34,9 @@
 // the tokens of a code file that changes no token. Python's strings are read from the top of both versions, prefixes
 // included, and below one this reading cannot place every such change needs judgment. Any other whitespace-only change is "whitespace
 // changed" and needs judgment: spacing inside quoted text, a template or a pattern (after whatever
-// starts it, or between two slashes of the line), spacing that joins or splits words or operators,
+// starts it, or between two slashes of the line; in the languages LITERAL_LEX lists, also as a lexer that
+// follows interpolation holes reads it, so the text of a template or string nested in a ${…}, of a raw string
+// with a quote in it, or of a string after an apostrophe in a comment counts too), spacing that joins or splits words or operators,
 // indentation or trailing spaces inside a multi-line string (or below a lone backtick or triple quote that may
 // open one), any whitespace change on a line inside a string a backslash may continue, or within the line that
 // opens it (the lines above end in a backslash, and one holds a quote), any whitespace change in a file that holds
@@ -463,6 +465,123 @@ export function jsCode(text) {
   }
   return out;
 }
+// Literal text, read by a small lexer that follows interpolation holes: a template's ${…}, a Kotlin, Groovy or
+// Dart string's ${…}, a Scala s"…${…}…", a C# $"…{…}…", a PHP "{$…}". A quote inside a hole opens a string of
+// its own, while the flat reading (STRING) pairs quotes in order, so it reads the text of `${`${a} ${b}`}`'s inner
+// template, of Kotlin's "${if (x) "a, b" else ""}" or of a raw string with a quote in it as code. `o` is a row of
+// LITERAL_LEX: its comments (`line`, `block`), its strings by opener (`quotes`; each with its `close`, `esc` for
+// backslash escapes, `eol` when it ends at its line's end, `dbl` when a doubled close is one quote, `hole` and
+// `hole2` its holes' openers, `id` when only an identifier right before it opens the holes), char literals and
+// lifetimes (`char`), raw strings with a delimiter (`rustRaw`, `cppRaw`) and pattern literals (`regex`, as jsCode
+// reads them). Returns one flag a character (1: the text of a string, template, char or pattern literal, at any
+// depth). A string that does not close runs to the end, so a text this cannot place reads as literal, never as code.
+export function lexLiterals(text, o) {
+  const t = text || '';
+  const n = t.length;
+  const mask = new Uint8Array(n);
+  const st = []; // open strings ({ close, ... }) and holes ({ depth }), innermost last
+  let i = 0, prev = '';
+  const lit = (a, b) => mask.fill(1, a, Math.min(b, n));
+  const openers = Object.keys(o.quotes).sort((a, b) => b.length - a.length);
+  while (i < n) {
+    const f = st[st.length - 1];
+    if (f && f.close) {
+      if (f.dbl && t.startsWith(f.close + f.close, i)) { lit(i, i + 2 * f.close.length); i += 2 * f.close.length; continue; }
+      if (t.startsWith(f.close, i)) { i += f.close.length; st.pop(); prev = 'x'; continue; }
+      if (f.esc && t[i] === '\\') { lit(i, i + 2); i += 2; continue; }
+      if (f.eol && t[i] === '\n') { st.pop(); continue; }
+      const h = [f.hole, f.hole2].find((x) => x && t.startsWith(x, i));
+      if (h === '{' && t[i + 1] === '{') { lit(i, i + 2); i += 2; continue; } // C#'s {{ is a brace of the text
+      if (h) { i += h.length; st.push({ depth: 0 }); prev = '{'; continue; }
+      lit(i, i + 1); i++; continue;
+    }
+    const c = t[i];
+    if ((o.line || []).some((m) => t.startsWith(m, i))) { const e = t.indexOf('\n', i); i = e < 0 ? n : e; continue; }
+    if (o.block && c === '/' && t[i + 1] === '*') { const e = t.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
+    const word = /[\w$]/.test(t[i - 1] || '');
+    let m = null;
+    if (o.rustRaw && !word && (m = /^b?r(#*)"/.exec(t.slice(i, i + 260)))) { i += m[0].length; st.push({ close: `"${m[1]}` }); continue; }
+    if (o.cppRaw && !word && (m = /^(?:u8|[uUL])?R"([^()\\\s]{0,16})\(/.exec(t.slice(i, i + 24)))) { i += m[0].length; st.push({ close: `)${m[1]}"` }); continue; }
+    const q = openers.find((x) => t.startsWith(x, i) && !(word && /^[A-Za-z]/.test(x)));
+    if (q) {
+      const r = o.quotes[q];
+      const close = r.close || q[q.length - 1].repeat(/^(.)\1\1$/.test(q.slice(-3)) ? 3 : 1);
+      i += q.length;
+      st.push({ ...r, close, hole: r.id && !word ? null : r.hole, hole2: r.id && !word ? null : r.hole2 });
+      continue;
+    }
+    if (o.char && c === "'") {
+      const e = t[i + 1] === '\\' ? t.indexOf("'", i + 3) : t[i + 2] === "'" && t[i + 1] !== '\n' ? i + 2 : -1;
+      if (e > i && e - i <= 12 && !t.slice(i, e).includes('\n')) { lit(i + 1, e); i = e + 1; prev = 'x'; continue; }
+    }
+    if (f && f.depth !== undefined) {
+      if (c === '{') f.depth++;
+      else if (c === '}') { if (f.depth === 0) { i++; st.pop(); prev = 'x'; continue; } f.depth--; }
+    }
+    if (o.regex && c === '/' && (prev === '' || /[=(,:[!&|?{};+\-*%>~^]$/.test(prev) || /\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(prev))) {
+      let j = i + 1, cls = false;
+      for (; j < n && t[j] !== '\n'; j++) {
+        if (t[j] === '\\') { j++; continue; }
+        if (t[j] === '[') cls = true; else if (t[j] === ']') cls = false;
+        else if (t[j] === '/' && !cls) break;
+      }
+      if (t[j] === '/') { lit(i + 1, j); i = j + 1; prev = 'x'; continue; }
+    }
+    if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? (/[\w$]$/.test(prev) ? prev + c : c) : c;
+    i++;
+  }
+  return mask;
+}
+// The languages lexLiterals reads, by file type. `file`: read from the top of the file (a template runs past its
+// line); the others a line at a time, from code, since a string that runs past its line is the fence count's
+// (stringOpen) or a file-wide judgment (UNREAD_STRING). Python has pyLines.
+const ONE_LINE = { esc: true, eol: true };
+const LEX_JS = { file: true, line: ['//'], block: true, regex: true, quotes: { "'": ONE_LINE, '"': ONE_LINE, '`': { esc: true, hole: '${' } } };
+const LITERAL_LEX = [
+  [/\.(m?js|cjs|jsx|ts|mts|cts|tsx)$/i, LEX_JS],
+  [/\.(vue|svelte)$/i, { ...LEX_JS, scripts: true }],
+  [/\.kts?$/i, { line: ['//'], block: true, char: true, quotes: { '"': { ...ONE_LINE, hole: '${' }, '"""': { hole: '${' } } }],
+  [/\.(groovy|gradle)$/i, { line: ['//'], block: true, quotes: { "'": ONE_LINE, '"': { ...ONE_LINE, hole: '${' }, "'''": { esc: true }, '"""': { esc: true, hole: '${' } } }],
+  [/\.scala$/i, { line: ['//'], block: true, char: true, quotes: { '"': { ...ONE_LINE, hole: '${', id: true }, '"""': { hole: '${', id: true } } }],
+  [/\.dart$/i, { line: ['//'], block: true, quotes: { "'": { ...ONE_LINE, hole: '${' }, '"': { ...ONE_LINE, hole: '${' }, "'''": { esc: true, hole: '${' }, '"""': { esc: true, hole: '${' },
+    "r'": { eol: true, close: "'" }, 'r"': { eol: true, close: '"' }, "r'''": { close: "'''" }, 'r"""': { close: '"""' } } }],
+  [/\.cs$/i, { line: ['//'], block: true, char: true, quotes: { '"': ONE_LINE, '$"': { ...ONE_LINE, hole: '{', close: '"' }, '@"': { dbl: true, close: '"' },
+    '$@"': { dbl: true, hole: '{', close: '"' }, '@$"': { dbl: true, hole: '{', close: '"' }, '"""': {}, '$"""': { hole: '{', close: '"""' } } }],
+  [/\.php$/i, { line: ['//', '#'], block: true, quotes: { "'": { esc: true }, '"': { esc: true, hole: '{$', hole2: '${' } } }],
+  [/\.rs$/i, { line: ['//'], block: true, char: true, rustRaw: true, quotes: { '"': { esc: true } } }],
+  [/\.(c|h|cc|cpp|cxx|hpp|hh)$/i, { line: ['//'], block: true, char: true, cppRaw: true, quotes: { '"': ONE_LINE } }],
+  [/\.(java)$/i, { line: ['//'], block: true, char: true, quotes: { '"': ONE_LINE, '"""': { esc: true } } }],
+  [/\.go$/i, { line: ['//'], block: true, char: true, quotes: { '"': ONE_LINE, '`': {} } }],
+];
+const lexOf = (f) => (LITERAL_LEX.find(([ext]) => ext.test(f)) || [])[1] || null;
+// A whole file's literal flags: from the top, and in a .vue or .svelte file inside its <script> blocks alone.
+function fileLiterals(text, o) {
+  const t = text || '';
+  if (!o.scripts) return lexLiterals(t, o);
+  const mask = new Uint8Array(t.length);
+  for (const m of t.matchAll(/(<script\b[^>]*>)([^]*?)(?:<\/script\s*>|$)/gi)) mask.set(lexLiterals(m[2], o), m.index + m[1].length);
+  return mask;
+}
+// Whether a whitespace-only change touches literal text: each run of whitespace that differs between the head
+// line and the base line, read in each line's flags (`hm` and `bm`, from where `ho` and `bo` say each line
+// starts). 'lead' when it is the line's indentation, 'in' when it is inside the line, null when it touches none.
+export function spacingInLiteral(head, base, hm, ho, bm, bo) {
+  let i = 0, j = 0;
+  while (i < head.length || j < base.length) {
+    const hs = /\s/.test(head[i] || ''), bs = /\s/.test(base[j] || '');
+    if (!hs && !bs) { i++; j++; continue; }
+    const i0 = i, j0 = j;
+    while (/\s/.test(head[i] || '')) i++;
+    while (/\s/.test(base[j] || '')) j++;
+    if (head.slice(i0, i) === base.slice(j0, j)) continue;
+    let hit = false;
+    for (let k = i0; k < i && !hit; k++) hit = hm[ho + k] === 1;
+    for (let k = j0; k < j && !hit; k++) hit = bm[bo + k] === 1;
+    if (hit) return i0 === 0 && j0 === 0 ? 'lead' : 'in';
+  }
+  return null;
+}
+const lineStarts = (t) => { const s = [0]; for (let k = (t || '').indexOf('\n'); k >= 0; k = t.indexOf('\n', k + 1)) s.push(k + 1); return s; };
 // A slash where an expression starts reads as a pattern literal (/a b/), not a division.
 const PATTERN_START = /(?:^|[=(,:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await))\s*\/(?![/*])/;
 // Whether a whitespace edit sits between two slashes of the code (quoted text blanked, a trailing // comment
@@ -910,6 +1029,20 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
       jsx: JS_FILE.test(f) && JSX_TAG.test(jsCode(text)),
       unread: unreadString(f, text) || unreadString(f, baseTextOf(basePath)),
     });
+    // Spacing in literal text that the reading above took for formatting: a nested template's or string's
+    // (lexLiterals), read from the top of both versions where a template runs past its line, else a line at a time.
+    const lex = lexOf(f);
+    let lits = null;
+    const literalSpacing = (L, bL, now, was) => {
+      if (!lex) return null;
+      let at;
+      if (lex.file || lex.scripts) {
+        const bt = baseTextOf(basePath);
+        lits ??= { h: fileLiterals(text, lex), hs: lineStarts(text), b: fileLiterals(bt, lex), bs: lineStarts(bt) };
+        at = spacingInLiteral(now, was, lits.h, lits.hs[L - 1], lits.b, lits.bs[bL - 1]);
+      } else at = spacingInLiteral(now, was, lexLiterals(now, lex), 0, lexLiterals(was, lex), 0);
+      return at === 'lead' ? 'indentation or spacing inside a multi-line string' : at ? 'spacing inside quoted text' : null;
+    };
     let fenced = null, pyHead = null, pyBase = null;
     const added = [];
     const wsMeaning = [];
@@ -937,7 +1070,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
           wsOnly = true;
           // A base line it cannot read is never taken as formatting.
           const why = was === null ? 'the base line could not be read'
-            : whitespaceMeaning(f, now, was, { ...open, ...fileStrings() });
+            : whitespaceMeaning(f, now, was, { ...open, ...fileStrings() }) || literalSpacing(L, rW.baseLine, now, was);
           if (why) wsMeaning.push({ base: rW.baseLine, why });
         }
         if (firstBase === null) firstBase = rW.baseLine;
@@ -1116,6 +1249,11 @@ function selfTest() {
     w('ci.yaml', ['script: |', '  echo "a  b"', ''].join('\n'));
     w('Makefile', ['SEP := ,', 'all:', ''].join('\n'));
     w('src/help.js', ['const tip = "Wrap code in a ` mark";', ''].join('\n'));
+    // Templates and strings nested in a hole: the flat reading pairs their quotes in order.
+    w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b} ${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`,y);', ''].join('\n'));
+    w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '  <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b} ${c}"}"', 'val s = "${if (x) "a, b" else ""}"', ''].join('\n'));
+    w('src/rawq.rs', ['let s = r#"say "hi, you" now"#;', ''].join('\n'));
     // File names a diff header quotes or splits wrongly, each edited on line 2, and renamed ones.
     const named = (id, v) => [`export function f() {`, `  return ${v};`, '}', `export const origin = ${JSON.stringify(`first written as ${id}, with text to pair it`)};`, ''].join('\n');
     const NAMES = ['app/dashboard "a".js', 'src/Area b/thing.js', 'src/tab\there.js', 'src/back\\slash.js', 'src/ctl\u0001\u007f.js'];
@@ -1246,6 +1384,10 @@ function selfTest() {
     w('ci.yaml', ['script: |', '  echo "a  b"  ', ''].join('\n'));
     w('Makefile', ['SEP := ,  ', 'all:', ''].join('\n'));
     w('src/help.js', ['const tip = "Wrap code  in a ` mark";', ''].join('\n'));
+    w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b}${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`, y);', ''].join('\n'));
+    w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '    <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b}${c}"}"', 'val s = "${if (x) "a,b" else ""}"', ''].join('\n'));
+    w('src/rawq.rs', ['let s = r#"say "hi,you" now"#;', ''].join('\n'));
     for (const n of NAMES) w(n, named(n, 20));
     g('mv', 'src/old"q".js', 'src/new"q".js'); w('src/new"q".js', named('src/old"q".js', 20));
     g('rm', '-q', 'src/del"q".js');
@@ -1448,6 +1590,12 @@ function selfTest() {
     expect('trailing spaces in a YAML block scalar need judgment', one('ci.yaml:2').result, wsJudge);
     expect('trailing spaces in a Makefile value need judgment', one('Makefile:1').result, wsJudge);
     expect('a backtick inside an ordinary string is no template fence', one('src/help.js:1').result, wsJudge);
+    expect('spacing inside a template nested in a hole needs judgment', one('src/nest.js:1').lines[0], 'src/nest.js:1 | whitespace changed | base src/nest.js:1; spacing inside quoted text');
+    expect('   spacing beside one is formatting', one('src/nest.js:2').result, 'unchanged since base');
+    expect('   re-indenting a line of a multi-line template nested in a hole needs judgment', one('src/nest2.js:2').lines[0], 'src/nest2.js:2 | whitespace changed | base src/nest2.js:2; indentation or spacing inside a multi-line string');
+    expect('spacing inside a Kotlin string nested in a template needs judgment', one('src/Nest.kt:1').result, wsJudge);
+    expect('   and inside a string in a hole', one('src/Nest.kt:2').result, wsJudge);
+    expect('spacing inside a Rust raw string, past a quote in it, needs judgment', one('src/rawq.rs:1').result, wsJudge);
     // File names: never read from the diff header.
     for (const n of NAMES) expect(`an edit in ${JSON.stringify(n)} is introduced`, one(`${n}:2`).result, 'introduced');
     expect('a renamed file with a quote in its name: an edited line is introduced', one('src/new"q".js:2').result, 'introduced');
