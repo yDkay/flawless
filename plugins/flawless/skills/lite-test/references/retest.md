@@ -78,7 +78,10 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   `base-sha.mjs` with `--head <head sha>`, read as item 4 reads its
   exit (with the base uncertain, R3 applies no migration and each
   dispatch's base sha says `base uncertain`). Every read below uses it,
-  never the tip of `<base ref>`.
+  never the tip of `<base ref>`. When neither the user nor a PR names the
+  base, and the bugfix prompts of the record found below name another
+  (`base <x> at merge base`), the first run measured from `<x>`: run item
+  3's `base-ref.sh --named` on it, then read the base sha again.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved

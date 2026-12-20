@@ -51,9 +51,11 @@ Bitbucket's `DECLINED` and `SUPERSEDED` are `closed`.
 
 ### The base branch
 
-The PR's base branch. With no PR: the config's `git.base` (the loader
+The one the user's message names (`base <x>`, as in `base release/2.4`),
+else the PR's base branch, else the config's `git.base` (the loader
 fills it, `main` when the config names none). Then one rule, the one
-`/flawless:lite-test` uses too:
+`/flawless:lite-test` uses too, with `--named` before `<remote>` for a
+base the user named:
 
 ```bash
 sh "<skill dir>/scripts/base-ref.sh" <remote> <base>
@@ -77,6 +79,14 @@ not connected and the config's base is used, step 0 says so in one line
 (a re-test in its step-0 message), since a PR into another branch then
 reads a wrong diff. With `codeHost.kind` `none`, that line reads `the
 config names no code host, so the config's base is used`.
+
+In a full run with no PR read and no base named by the user, once the
+base sha (below) is known,
+`node "<skill dir>/scripts/nearer-base.mjs" <remote> <base ref> <base sha>`
+prints nothing, or one line that names
+a nearer branch merged into this one: step 0 says it as it reads. The
+base never moves for it: that branch may be the one this was cut from or
+one cut from this, and git holds the same history for both.
 
 ### The base sha: attribution always reads the merge base
 

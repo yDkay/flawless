@@ -140,6 +140,12 @@ changing one.
   `scripts/base-ref.sh` trusts a ref the repo's last fetch brought, since
   nothing newer came in after it, so the fetch that comes before it (its
   `--fetch`) leaves that record alone when it fails.
+  Which branch is the base is never guessed from history: the one the
+  user names (`base <x>`), else the PR's, else the config's. A branch
+  merged into this one may be its parent or a child merged back, with the
+  same commits either way, so `scripts/nearer-base.mjs` names it with both
+  sizes and the user decides. A base too far shows itself in the size; one
+  too near would hide the branch's own work.
   Before any model judges blame, the attribution helper
   (`scripts/attribute.mjs`) says whether each cause line sits in a hunk
   this branch changed (`introduced`) or was already on the base

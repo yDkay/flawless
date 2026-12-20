@@ -1,0 +1,4 @@
+{
+  "_comment": "Names a branch merged into the branch under test that lies nearer to it than the base. The base never moves: the user says `base <x>`. It runs base-ref.sh, base-sha.mjs and diff-size.sh beside it.",
+  "scripts/nearer-base.mjs": ["heavy-test", "lite-test", "test"]
+}

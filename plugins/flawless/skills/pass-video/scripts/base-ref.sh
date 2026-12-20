@@ -3,6 +3,7 @@
 # base-ref.sh: the ref a QA run compares the branch against, by one rule.
 #
 #   base-ref.sh <remote> <base>      e.g. base-ref.sh origin main
+#   base-ref.sh --named <remote> <base>    the base the user asked for
 #   base-ref.sh --fetch <remote> [<ref>]   e.g. --fetch origin refs/heads/my-branch
 #   base-ref.sh --self-test
 #
@@ -36,6 +37,10 @@
 # is not here, and the remote's default stands in, so the branch may have left
 # another base: base-sha.mjs takes --guess with it. Neither is a stop. 2:
 # nothing exists to compare against, or a usage error.
+#
+# --named: no other branch stands in for <base>, which may be written with its
+# <remote>/ too: the remote branch, else the local one, else exit 2 with a line
+# that names it.
 #
 # --fetch is every other fetch a skill makes: the branches of <remote> the
 # clone's own refspecs cover, pruned, or the one <ref>. The prune goes by the
@@ -130,6 +135,7 @@ say() {
 
 resolve() {
   remote=$1 base=$2
+  [ $named = 0 ] || base=${base#"$remote/"}
   has_remote=0
   git remote get-url "$remote" >/dev/null 2>&1 && has_remote=1
   if [ $has_remote = 1 ]; then
@@ -150,6 +156,8 @@ resolve() {
       say "refs/remotes/$remote/$base" "$remote/$base"
       return $code
     fi
+  fi
+  if [ $has_remote = 1 ] && [ $named = 0 ]; then
     branch=$(git symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)
     branch=${branch#"refs/remotes/$remote/"}
     [ -n "$branch" ] || branch=$(GIT_TERMINAL_PROMPT=0 git ls-remote --symref "$remote" HEAD 2>/dev/null \
@@ -171,11 +179,17 @@ resolve() {
     fi
   fi
   if git rev-parse --verify -q "refs/heads/$base" >/dev/null; then
-    if [ $has_remote = 1 ]; then why="$remote has no $base and no default branch"; else why="this repo has no remote $remote"; fi
+    if [ $named = 1 ] && [ $has_remote = 1 ]; then why="there is no $remote/$base"
+    elif [ $has_remote = 1 ]; then why="$remote has no $base and no default branch"; else why="this repo has no remote $remote"; fi
     echo "Base is the local $base branch, since $why: it may be stale." >&2
     say "refs/heads/$base" "$base"
     [ -z "$(git remote)" ] || return 3
     return 0
+  fi
+  if [ $named = 1 ]; then
+    echo "There is no branch $base to measure from, on $remote or here. Name one that exists." >&2
+    [ $has_remote = 0 ] || echo "$said" | grep -q 'find remote ref' || echo "The fetch failed too: $said" >&2
+    return 2
   fi
   echo "No $remote/$base, no $remote/HEAD, and no local $base: nothing to compare against." >&2
   return 2
@@ -208,6 +222,10 @@ self_test() {
   g clone -q --single-branch --branch master "$t/up" "$t/single"
   want 'a single-branch clone fetches the named base' "$t/single" origin/release 0 '' origin release
   want 'a single-branch clone finds the default, with a note' "$t/single" origin/main 0 'origin has no develop branch: using origin/main' origin develop
+  want 'a base the user named' "$t/clone" origin/release 0 '' --named origin release
+  want '   written with its remote' "$t/clone" origin/release 0 '' --named origin origin/release
+  want '   only here: the local branch, exit 3' "$t/clone" feature 3 'since there is no origin/feature' --named origin feature
+  want '   nowhere: no default stands in, exit 2' "$t/clone" '' 2 'There is no branch develop to measure from' --named origin develop
   g clone -q "$t/up" "$t/offline"
   (cd "$t/offline" && g remote set-url origin "$t/gone")
   want 'a failed fetch keeps the remote ref, with a note, exit 3' "$t/offline" origin/main 3 'Could not fetch origin main' origin main
@@ -317,5 +335,7 @@ if [ "${1:-}" = --fetch ]; then
   shift
   case $# in 1|2) fetch_all "$@"; exit;; *) usage;; esac
 fi
+named=0
+[ "${1:-}" != --named ] || { named=1; shift; }
 [ $# -eq 2 ] || usage
 resolve "$1" "$2"

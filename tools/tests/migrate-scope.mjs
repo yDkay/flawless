@@ -13,7 +13,7 @@
 // working tree deleted, the old name of one it renumbered and a base migration the index lost do not, and a name
 // with accents or spaces prints as it is. Last, the base those migrations are read against: every document that
 // runs base-ref.sh says its exits 3 and 4 go on, every one that then runs base-sha.mjs says what they change, the
-// base check of lite-test and test fetches the branch it names, and no other fetch a run makes can empty the record
+// base check of all three runs never moves the base, and no other fetch a run makes can empty the record
 // of the user's own (FETCH_HEAD), which base-ref.sh reads. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -91,9 +91,10 @@ for (const k of ['heavy', 'lite']) {
   check(`${k} retest fetches through base-ref.sh --fetch`, s.includes('scripts/base-ref.sh" --fetch <remote>`'), 'its fetch is gone or written another way');
   check(`${k} retest: the base is read again after a fetch the user made`, /fetch[^.]{0,120}`base-ref\.sh`[^.]{0,30}(?:again|once more)|`base-ref\.sh` and `base-sha\.mjs` again/.test(s), 'a resumed round keeps an uncertain base');
 }
-for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md']) {
-  const s = flat(read(f)), i = s.indexOf('**The base check**'), part = s.slice(i, s.indexOf('git rev-list --count <its sha>', i));
-  check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*the flag of its exit/.test(part), 'the base check reads a branch nothing fetched');
+for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md', 'shared/references/hosts.md']) {
+  const s = flat(read(f));
+  check(`${f}: the base is the one the user names, else the PR's, else the config's`, /names \(`base <x>`.{0,40}\), else the PR's base(?: branch)?, else .{0,30}git\.base/.test(s) && /`--named` before `<remote>`/.test(s), 'the order is gone, or a named base can be stood in for');
+  check(`${f}: a nearer branch is named and never becomes the base`, /nearer-base\.mjs" <remote> .{0,400}The base never moves for it/.test(s) && !/base becomes|never counts as hit/.test(s), 'the base check moves the base again, or is gone');
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
 

@@ -37,6 +37,7 @@ const SELF_TESTS = [
   { file: 'shared/scripts/attribute.mjs', flag: '--self-test' },
   { file: 'shared/scripts/base-ref.sh', flag: '--self-test' },
   { file: 'shared/scripts/base-sha.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/nearer-base.mjs', flag: '--self-test' },
   { file: 'shared/scripts/bug-ticket.mjs', flag: '--self-test' },
   { file: 'shared/scripts/change-history.sh', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
@@ -52,10 +53,10 @@ const SELF_TESTS = [
   { file: 'shared/scripts/stage-ledger.sh', flag: '--self-test' },
   { file: 'shared/scripts/tree-id.mjs', flag: '--self-test' },
   { file: 'shared/scripts/what-matters.mjs', flag: '--self-test' },
-  // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
-  { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
   // The git commands the re-tests run and hand over, taken from their text and run on scratch repos.
   { file: 'tools/tests/retest-git.mjs', flag: '--self-test' },
+  // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
+  { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
 ];
 

@@ -163,6 +163,7 @@ Read the argument first. A leading `dev` or `qa`, before or after
   number when the code host has a PR with it, else a ticket id. The free
   text is what the user wants: a focus ("only the export flow"), which
   narrows the cases (step 3); a correction to a case (step 3, The file);
+  the base to measure from (`base release/2.4`, step 0 item 3);
   a hint (a route, a user, a file to use), which goes to the browser
   dispatches as their `RUNNER` line; pasted test cases or acceptance
   criteria, which count as a test plan from the user; or a request for
@@ -376,8 +377,10 @@ file is never re-attached.
    `<remote>` is `<cfg> get git.remote`. The PR: read
    `<skill>/references/tracker.md` now and follow its code host part for
    `<cfg> get codeHost.kind` (the PR the argument names, else the
-   branch's). The base branch: the PR's base, else `<cfg> get git.base`.
-   Then `sh "<skill>/scripts/base-ref.sh" <remote> <that branch>` prints
+   branch's). The base branch: the one the user's message names
+   (`base <x>`), else the PR's base, else `<cfg> get git.base`.
+   Then `sh "<skill>/scripts/base-ref.sh" <remote> <that branch>`
+   (`--named` before `<remote>` for one the user named) prints
    the base ref, and `<base>` is that ref without its `<remote>/`. Each
    line it prints on stderr goes on the checklist message as it reads;
    exit 3 (it may be stale) and 4 (the remote's default stands in) go on,
@@ -408,30 +411,13 @@ file is never re-attached.
    browser dispatch says `base uncertain` beside the base sha, so its
    attribution helper takes `--base-uncertain`. Exit 4 or 2: stop with
    its line, since nothing on this checkout can be compared.
-   **The base check**, only when no PR was read (the base came from
-   `git.base` or the remote's default). Read the branch each subject of
-   `git log --merges --format=%s <base sha>..HEAD` names
-   (`Merge branch '<x>'`, `Merge remote-tracking branch '<remote>/<x>'`,
-   `Merged <x> into`, `Merged in <x>`, or a branch name in free text
-   that has a `<remote>/<x>` ref), leaving out the branch under test,
-   its own remote copy, and any name with no `<remote>/<x>` ref
-   (`git rev-parse -q --verify 'refs/remotes/<remote>/<x>'` fails, as
-   for a branch deleted after its merge). For each one left, run
-   `sh "<skill>/scripts/base-ref.sh" <remote> '<x>'`, which fetches it, then
-   `node "<skill>/scripts/base-sha.mjs" '<the ref it printed>'`, with
-   the flag of its exit (item 3; never a bare
-   `git merge-base`, which takes one of a criss-cross's merge bases by
-   date and does not see a merged branch); an exit 4 or 2 leaves `<x>`
-   out. Count `git rev-list --count <its sha>..HEAD` and take the fewest
-   (a tie on one sha is one base: name both). When that is at most half
-   of `git rev-list --count <base sha>..HEAD`, the branch was most likely
-   cut from `<x>`: the base becomes `<x>` and the base sha the one
-   base-sha.mjs printed for it, never a question, its exit read as above
-   (its stderr line goes on the checklist message, and an exit 3 makes
-   the base uncertain with all that follows from it), and the checklist
-   message says so in one line, with both size lines (`diff-size.sh` of
-   step 1, once against each base):
-   `Base: <x>, merged into this branch, rather than <base> (no pull request was read); <size line of each>.`
+   **The base check**, in a first run with no PR read and no base named
+   by the user: `node "<skill>/scripts/nearer-base.mjs" <remote> <base ref> <base sha>`
+   prints nothing, or one line that names a nearer branch, `<x>`, merged
+   into this one and fetched by `base-ref.sh`, with both size lines. The line goes as it reads on the
+   checklist message and the report's On your behalf line. The base
+   never moves for it: `<x>` may be the branch this one was cut from or
+   one cut from this one, and git holds the same history for both.
 5. **The PR head.** When the PR's head sha is not `HEAD`, both shas go on
    the checklist message and the Run on line (`HEAD 3f2a9c1, PR head
    8b7e6d5`). Never a stop: the run tests what is checked out.
@@ -641,14 +627,15 @@ Lite would run about <n> cases here, roughly <a> to <b> min (<the ticket's plan 
 
 <the earlier record line, when step 1 found one>
 
-Reply **yes** to run lite anyway, or **yes, only <area>** to focus it, or <run `/flawless:heavy-test` yourself / when step 1 found a `/flawless:heavy-test` record at this sha: `/flawless:heavy-test retest` once the developer has committed or answered>.
+Reply **yes** to run lite anyway, or **yes, only <area>** to focus it, <when the base check printed its line: or **base <x>** when this branch was cut from <x>, to measure from there,> or <run `/flawless:heavy-test` yourself / when step 1 found a `/flawless:heavy-test` record at this sha: `/flawless:heavy-test retest` once the developer has committed or answered>.
 ```
 
 Estimate from the plan and the `--stat`: about 4 minutes per case in the
 longest chain you expect, plus 10 to 15 minutes around it; a failure
 adds about 5. On a yes, step 3 runs with the scope the answer gives: the
 plan in full, plus added cases for the risky parts of the diff it does
-not cover; a focus narrows both.
+not cover; a focus narrows both. On `base <x>`, step 0 runs again from
+item 3.
 
 ## Step 3: the checklist, then the dispatch
 
