@@ -3,10 +3,11 @@
 // warm-up fits it, in a real browser: it records what the page showed. A notice that stays on the page and takes a new
 // text (a status going "Saving…" to "Saved", a text node's data) is recorded each time; one cleared and shown again is
 // recorded again; hidden text (display none, visibility hidden, the hidden attribute, no height) is not, until it shows;
-// a notice a modal dialog marked aria-hidden, a screen-reader-only live region, a notice that shows by a style alone, a
-// new or replaced node and react-toastify's nested markup are recorded, and a re-render with the same text is not. Its
-// own self-check, the one setup's warm-up and every run's start check run, passes on the page, and fails on the 1.0.0
-// helper (tools/tests/fixtures/watchNotices-1.0.0.js), which missed the change of text and recorded the hidden one.
+// a notice a modal dialog marked aria-hidden, a screen-reader-only live region, a display: contents notice, a notice
+// that shows by a style alone, a new or replaced node and react-toastify's nested markup are recorded, and a re-render
+// with the same text is not. Its own self-check, the one setup's warm-up and every run's start check run, passes on the
+// page, and fails on the 1.0.0 helper (tools/tests/fixtures/watchNotices-1.0.0.js), which missed the change of text and
+// recorded the hidden one.
 //
 //   node tools/tests/watch-notices.mjs --self-test
 //
@@ -54,6 +55,7 @@ const PAGE = `<!doctype html><html><head><style>.sr{position:absolute;width:1px;
 <div id="ha" role="alert" hidden>Saved three</div>
 <div id="fl" role="alert" class="flat">Saved four</div>
 <div id="sr" role="status" class="sr"></div>
+<div id="dc" role="status" style="display:contents"></div>
 <div id="behind" aria-hidden="true"></div>
 <div id="slot"></div><div class="Toastify"></div>
 <a id="away" href="/other">Other</a></main></body></html>`;
@@ -103,6 +105,9 @@ try {
   const n3 = (await texts()).length;
   const sr = await after(() => { document.getElementById('sr').textContent = 'Announced'; }, n3);
   report('a screen-reader-only live region is recorded', same(sr, ['Announced']), JSON.stringify(sr));
+  const n3a = (await texts()).length;
+  const dc = await after(() => { document.getElementById('dc').textContent = 'Contents only'; }, n3a);
+  report('a display: contents notice whose only child is text is recorded', same(dc, ['Contents only']), JSON.stringify(dc));
   const n4 = (await texts()).length;
   const behind = await after(() => { const d = document.createElement('div'); d.setAttribute('role', 'status'); d.textContent = 'Saved behind a dialog'; document.getElementById('behind').appendChild(d); }, n4);
   report('a notice on the screen under aria-hidden (a modal dialog hides the rest from screen readers) is recorded', same(behind, ['Saved behind a dialog']), JSON.stringify(behind));

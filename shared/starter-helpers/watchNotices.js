@@ -1,4 +1,4 @@
-// watchNotices(page, sel = <this app's notification selector>): starts recording every notification the page shows until it navigates, as { t, text, bg } with bg its background color: a notice when it shows, and again each time it shows a new text (the same element going from "Saving…" to "Saved", or cleared and shown again), never text that does not show (display none, the hidden attribute, visibility hidden, no box: Playwright's toBeVisible rule, so aria-hidden alone hides nothing); sel is the CSS selector of one notification (role alert and role status, plus the UI library's own toasts and snackbars, which setup's warm-up fits to this app); noticesSeen reads them. Touches: any page. Not checked yet.
+// watchNotices(page, sel = <this app's notification selector>): starts recording every notification the page shows until it navigates, as { t, text, bg } with bg its background color: a notice when it shows, and again each time it shows a new text (the same element going from "Saving…" to "Saved", or cleared and shown again), never text that does not show (display none, the hidden attribute, visibility hidden, no box: Playwright's toBeVisible rule, so aria-hidden alone hides nothing), in the page's own document (not in a shadow root or a frame, as before); sel is the CSS selector of one notification (role alert and role status, plus the UI library's own toasts and snackbars, which setup's warm-up fits to this app); noticesSeen reads them. Touches: any page. Not checked yet.
 const watchNotices = async (page, sel = '[role=alert], [role=status]') => page.evaluate((SEL) => {
   window.__qaNotices = [];
   if (window.__qaNoticeObs) window.__qaNoticeObs.disconnect();
@@ -6,7 +6,11 @@ const watchNotices = async (page, sel = '[role=alert], [role=status]') => page.e
   // The text each notice showed when last read ('' for none): a new one is recorded, the same one again is not.
   const last = new WeakMap();
   let present = new Set();
-  const boxed = (el) => { const r = el.getBoundingClientRect(); return (r.width > 0 && r.height > 0) || (getComputedStyle(el).display === 'contents' && [...el.children].some(boxed)); };
+  // A box of its own; a display: contents notice has its children's, elements or text, as Playwright counts them.
+  const boxed = (n) => {
+    const r = n.nodeType === 3 ? (() => { const g = document.createRange(); g.selectNodeContents(n); return g.getBoundingClientRect(); })() : n.getBoundingClientRect();
+    return (r.width > 0 && r.height > 0) || (n.nodeType === 1 && getComputedStyle(n).display === 'contents' && [...n.childNodes].some((c) => (c.nodeType === 1 || c.nodeType === 3) && boxed(c)));
+  };
   const scan = () => {
     const now = new Set();
     for (const el of document.querySelectorAll(SEL)) {
@@ -23,8 +27,8 @@ const watchNotices = async (page, sel = '[role=alert], [role=status]') => page.e
     present = now;
   };
   window.__qaNoticeObs = new MutationObserver(scan);
-  window.__qaNoticeObs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open'] });
-  // A notice may show with no change to the page's elements (a CSS transition): read every 250 ms too.
+  window.__qaNoticeObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  // A notice may show by a class, a style or a CSS transition alone: read every 250 ms too.
   window.__qaNoticeTick = setInterval(scan, 250);
   scan();
   return 'watching';
