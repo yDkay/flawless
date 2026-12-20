@@ -448,12 +448,19 @@ schema are ⬜ with `migration <name> fails when applied`. Exit 2: the
 environment or the config (the database, a lock, a timeout, a `pending`
 list the loader cannot read), never the branch; try once more before
 the first case, then the cases that need it are ⬜ with the loader's
-line. A line that quotes the apply's own words (`after it said "FAILED
-..."`) is exit 1's finding when those are about one of the branch's
-migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
+line. A line with `after it said "FAILED ..."` is exit 1's finding when
+those words are about one of the branch's migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
 `SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
 `migrate` again only once the branch is back. At step 0, the same branch
-at a newer sha starts step 0 again from item 1 instead. Any other exit (64, or a
+at a newer sha starts step 0 again from item 1 instead. When a line
+starts `UNKNOWN what the database holds`, apply read a file that changed
+under it, and the database has it recorded: never the branch's. A `note:`
+that a migration was applied while its file was written again means the
+same, beside `none pending` and exit 0 too. With `data.dbRead`, compare
+what the branch's file defines with the database: the same, it counts as
+applied, and a failure quoted beside it is exit 1's finding. Otherwise
+its cases are ⬜ with the line, and To do gives its step (undo that
+migration by hand, then run again). Any other exit (64, or a
 signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
 it with: kill -TERM -<pid>` says part of an apply still runs: that is the
 user's step, never a command of yours and no defect of the branch. Give

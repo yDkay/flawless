@@ -1775,19 +1775,42 @@ function committedOnly(pending) {
 // list the two. A name without an extension (a version, a class name, a file's stem) can also be the name of some
 // unrelated folder of the base, so an added path that holds it as a word makes it the branch's. Not so for a file
 // name: an editor's 001_a.sql.bak does not make 001_a.sql the branch's.
+const gitList = (root, ...args) => execFileSync('git', [...args, '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+const inPath = (f, n) => `/${f}/`.includes(`/${n}/`);
+// The files a migration's name stands for: the file, what its folder holds, or the file of a bare version or class name.
+const filesNamed = (files, n) => { const own = files.filter((f) => inPath(f, n)); return own.length ? own : migrationsNamed(files, n); };
+const branchAdds = (base, root) => [...gitList(root, 'diff', '--no-renames', '--name-only', '--diff-filter=A', base), ...gitList(root, 'ls-files', '--others', '--exclude-standard')];
 function baseHolds(names, base, root) {
   if (!names.length) return [];
-  const list = (...args) => execFileSync('git', [...args, '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
-  const holds = (files, n) => files.some((f) => `/${f}/`.includes(`/${n}/`));
+  const holds = (files, n) => files.some((f) => inPath(f, n));
   const stem = (files, n) => !/\.[a-z]\w*$/i.test(n) && files.some((f) => wordAt(f, n, /[a-z0-9]/i) >= 0);
   try {
-    const held = list('ls-tree', '-r', '--name-only', '--full-tree', base);
+    const held = gitList(root, 'ls-tree', '-r', '--name-only', '--full-tree', base);
     const old = names.filter((n) => holds(held, n));
     if (!old.length) return [];
     const onBase = new Set(held);
-    const added = [...list('diff', '--no-renames', '--name-only', '--diff-filter=A', base), ...list('ls-files', '--others', '--exclude-standard')].filter((f) => !onBase.has(f));
+    const added = branchAdds(base, root).filter((f) => !onBase.has(f));
     return old.filter((n) => !holds(added, n) && !stem(added, n));
   } catch { return []; }
+}
+
+// Whether a migration's files were written while apply ran: the inode, modification time and size of each file the
+// branch adds under its name, now against just before apply. git writes a new file for each one a switch, a stash or a
+// restore changes and leaves the others alone, so a switch there and back shows too, and a commit or the schema dump
+// apply writes does not. Not the change time: a chmod or an attribute a desktop app sets moves that. Out of sight: a
+// name no file fits, a file the migration itself loads, and, where a disk keeps times to the second, a rewrite in the
+// same second as the last write, of the same size and inode. A tool that rewrites a migration as it applies it
+// always shows: nothing here can tell its write from another's.
+function migrationStamps(names, base, root) {
+  let added;
+  try { added = [...new Set(branchAdds(base, root))]; } catch { added = []; }
+  const stamp = (f) => { try { const s = statSync(path.join(root, f), { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return 'gone'; } };
+  const files = new Map(names.map((n) => [n, filesNamed(added, n)]));
+  const read = (n) => files.get(n).map(stamp).join();
+  const before = new Map(names.map((n) => [n, read(n)]));
+  let edited = new Set();
+  try { edited = new Set(gitList(root, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--no-renames').map((e) => e.slice(3))); } catch { /* unknown */ }
+  return { rewritten: (n) => read(n) !== before.get(n), uncommitted: (n) => files.get(n).some((f) => edited.has(f)) };
 }
 
 // Where text holds word with no character of inWord on either side, or -1.
@@ -1843,11 +1866,16 @@ function migrationsNamed(names, text) {
 // nothing here can tell. So it is left alone, since a kill could cut a migration in half, and the lock stays, while
 // the group runs (lockState) and 30 minutes at most, or to a deadline when what still runs left the group. This
 // call says so at once, and so does a migrate that waits for it, each with the group's stop command.
+// A migration whose file was written again while apply ran (migrationStamps) is never a plain APPLIED, nor is its FAILED
+// the branch's: the text apply read may be another branch's, or half of an edit. The database has an applied one
+// recorded, so migrations.log keeps the doubt (DOUBT): every later migrate that finds the branch holding that name says
+// so in a note, and no failure beside it is the branch's, until the name is applied again or the line is deleted.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
 // not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
 // a name twice, or more than it keeps), or the checkout is not, or did not stay, the run's: never the branch's.
 // 3: no app.migrate. 4: some are pending but data.belowUiWrites is read-only. 5: the config is unusable.
 // 128 + the signal: stopped.
+const DOUBT = 'applied, its file changed';
 async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
   const m = cfg.app.migrate;
   if (!m) { console.log('no app.migrate in the config: this project\'s migrations are not a run\'s to apply'); return 3; }
@@ -1917,20 +1945,25 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
   // What apply said, as it came, colour codes dropped. A name is applied or failed when only that was said of it: with both, or neither,
   // only the database knows. A line about no name it was given decides nothing (stray); extra: the migrations it
   // says it applied without being asked.
-  const said = { applied: new Set(), failed: new Map(), stray: new Set(), extra: new Set() };
+  // shaken: the names whose file had been written again when apply first spoke of them. A later write changes nothing.
+  const said = { applied: new Set(), failed: new Map(), stray: new Set(), extra: new Set(), shaken: new Set() };
+  let stamps = null;
   const hear = (raw) => {
     const line = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
     const word = ['APPLIED', 'FAILED'].find((w) => line.startsWith(`${w} `));
     if (!word) return;
     const rest = line.slice(word.length).trim();
+    const about = word === 'APPLIED' && names.includes(rest) ? [rest] : migrationsNamed(names, rest);
+    for (const n of about) if (!said.applied.has(n) && !said.failed.has(n) && stamps.rewritten(n)) said.shaken.add(n);
     if (word === 'APPLIED' && names.includes(rest)) { said.applied.add(rest); return; }
-    const about = migrationsNamed(names, rest);
     if (word === 'FAILED' && about.length) { for (const n of about) said.failed.set(n, [...(said.failed.get(n) || []), line]); return; }
     if (word === 'APPLIED' && !about.length && !/\s/.test(rest)) said.extra.add(rest);
     else said.stray.add(line);
   };
+  // The commit migrate started on, and whether the file it applied was the commit's.
+  const atOf = (n) => (stamps.uncommitted(n) ? `${at}+uncommitted` : at);
   const both = (n) => said.applied.has(n) && said.failed.has(n);
-  const outcome = (n) => (both(n) ? 'unknown' : said.applied.has(n) ? 'applied' : said.failed.has(n) ? 'failed' : null);
+  const outcome = (n) => (both(n) ? 'unknown' : said.applied.has(n) ? (said.shaken.has(n) ? DOUBT : 'applied') : said.failed.has(n) ? 'failed' : null);
   const track = (c) => {
     child = c;
     open = true;
@@ -1963,7 +1996,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     if (held && names) {
       const when = new Date().toISOString();
       const why = `\tmigrate was stopped by ${sig} while apply ran; ${over ? 'apply was stopped, so the database may hold it' : 'a process it started still runs and may apply it yet'}`;
-      try { appendFileSync(logFile, names.map((n) => `${when}\t${at}\t${outcome(n) || 'interrupted'}\t${n}${outcome(n) ? '' : why}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
+      try { appendFileSync(logFile, names.map((n) => `${when}\t${atOf(n)}\t${outcome(n) || 'interrupted'}\t${n}${outcome(n) ? '' : why}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
     }
     if (held && over) dropLock(lock, owner.token);
     else if (held) holdLock();
@@ -1977,13 +2010,23 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
     if (stopped) await new Promise(() => {});
   };
+  // The migrations of this branch an earlier migrate left in doubt, each said in a note.
+  const oldDoubts = (except = []) => {
+    const last = new Map();
+    try { for (const l of readFileSync(logFile, 'utf8').split('\n')) { const [when, , st, n] = l.split('\t'); if (n) last.set(n, { when, st }); } } catch { /* no log yet */ }
+    let old = [...last].filter(([n, x]) => x.st === DOUBT && !except.includes(n));
+    if (old.length) try { const added = branchAdds(base, root); old = old.filter(([n]) => filesNamed(added, n).length); } catch { /* said anyway */ }
+    for (const [n, x] of old) console.log(`note: ${n} was applied at ${localTime(x.when)} while its file was written again, so the database may hold another text than the branch's: compare the two; when they agree, delete that line of ${logFile}, else undo that migration by hand and run migrate again`);
+    return old.map(([n]) => n);
+  };
+  const nonePending = () => { console.log('none pending'); oldDoubts(); return 0; };
   try {
     // A first read without the lock: with nothing pending, or a list it cannot read, there is nothing to
     // wait for, so a run on another branch never waits on this project's apply.
     const first = await readSteady(track);
     await settle();
     if (!first.names) { console.log(first.line); return first.code; }
-    if (!first.names.length) { console.log('none pending'); return 0; }
+    if (!first.names.length) return nonePending();
     try { held = await takeLock(lock, owner, 60000); } catch (e) { console.log(`UNKNOWN cannot take the lock ${lock}: ${firstLine(e)}; nothing applied`); return 2; }
     await settle();
     if (!held) {
@@ -2002,7 +2045,11 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     // Another run only takes names off the list, so a new one means the files changed under the same commit.
     const late = p.names.filter((n) => !first.names.includes(n));
     if (late.length) { console.log(`UNKNOWN the pending list gained ${late.slice(0, 5).join(', ')}${late.length > 5 ? ', ...' : ''} while migrate ran, so the migration files changed under it; nothing applied; run migrate again once they stay as they are`); return 2; }
-    if (!p.names.length) { console.log('none pending'); return 0; }
+    if (!p.names.length) return nonePending();
+    stamps = migrationStamps(p.names, base, root);
+    const gone0 = moved();
+    await settle();
+    if (gone0) { console.log(`${gone0}; nothing applied; ${back}`); return 2; }
     names = p.names;
     const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: applyMs, env, onChild: track, onLine: hear });
     await settle();
@@ -2015,24 +2062,30 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     else if (!did && running()) { keepLock = true; still = `part of the apply command still runs in process group ${child.pid} and may still be applying, so the lock stays while it does, until ${localTime(statSync(lock).mtimeMs + LOCK_STALE_MS)} at most; ${waitOrStop(child.pid)}`; }
     const andStill = still && `; ${still}`;
     const gone = missing.length || said.failed.size ? moved() : null;
-    const state = (n) => { const o = outcome(n); return o === 'failed' && gone ? 'unknown' : o || 'not applied'; };
+    const doubt = names.filter((n) => outcome(n) === DOUBT);
+    const before = oldDoubts(names);
+    const failed = names.filter((n) => outcome(n) === 'failed');
+    const shaky = failed.filter((n) => said.shaken.has(n));
+    const state = (n) => { const o = outcome(n); return o === 'failed' && (gone || shaky.length || doubt.length || before.length) ? 'unknown' : o || 'not applied'; };
     const why = (n) => { const f = said.failed.has(n) ? said.failed.get(n)[0].slice(7).trim() : ''; return f && `\t${oneLine(f.startsWith(n) ? f.slice(n.length).replace(/^[\s:]+/, '') : f)}`; };
     const when = new Date().toISOString();
-    try { appendFileSync(logFile, [...names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n'); } catch (e) { console.log(`note: ${logFile} could not be written: ${firstLine(e)}`); }
+    try { appendFileSync(logFile, [...names.map((n) => `${when}\t${atOf(n)}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n'); } catch (e) { console.log(`note: ${logFile} could not be written: ${firstLine(e)}`); }
     for (const n of names) if (outcome(n) === 'applied') console.log(`APPLIED ${n}`);
+    if (doubt.length) console.log(`UNKNOWN what the database holds of ${doubt.join(', ')}: apply printed APPLIED, but the file was written again while it ran (the checkout is ${place(commit())} now), so the database may hold another text than the branch's, and no later migrate applies it again: compare the two, and when they differ undo that migration by hand, then run migrate again`);
     for (const n of [...said.extra].slice(0, 5)) console.log(`note: the apply command also printed APPLIED ${oneLine(n, 120)}, a migration it was not given`);
     const stray = [...said.stray];
     for (const l of stray.slice(0, 5)) console.log(`note: the apply command also printed ${JSON.stringify(oneLine(l))}, which ${!l.startsWith('FAILED') ? 'is not APPLIED and a name as it was given' : did ? 'is no failure of a migration it was given: it applied them all' : 'names no migration it was given'}`);
     if (stray.length > 5) console.log(`note: and ${stray.length - 5} more such lines`);
-    if (gone) { console.log(`${gone}, so what apply said of ${names.filter((n) => outcome(n) !== 'applied').join(', ')} proves nothing about the run's branch: ${oneLine(r.out) || '(no output)'}; ${back}${andStill}`); return 2; }
-    const failed = names.filter((n) => outcome(n) === 'failed');
+    if (gone) { console.log(`${gone}, so what apply said of ${names.filter((n) => !['applied', DOUBT].includes(outcome(n))).join(', ')} proves nothing about the run's branch: ${oneLine(r.out) || '(no output)'}; ${back}${andStill}`); return 2; }
+    if (shaky.length) { console.log(`UNKNOWN the migration files changed while migrate ran: ${shaky.join(', ')}, so what apply said of ${shaky.length > 1 ? 'them' : 'it'} proves nothing about the branch: ${said.failed.get(shaky[0])[0]}; run migrate again once they stay as they are${andStill}`); return 2; }
+    if (failed.length && (doubt.length || before.length)) { console.log(`UNKNOWN whether ${failed.join(', ')} fails by itself: the database may hold another text of ${[...before, ...doubt].join(', ')} than the branch's: ${said.failed.get(failed[0])[0]}; settle that one first, then run migrate again${andStill}`); return 2; }
     for (const l of new Set(failed.flatMap((n) => said.failed.get(n)))) console.log(l);
     if (failed.length && still) console.log(`note: ${still}`);
     const unsure = names.filter(both);
     if (unsure.length) console.log(`UNKNOWN the apply command printed both APPLIED and FAILED for ${unsure.join(', ')} (${said.failed.get(unsure[0])[0]}); the next migrate reads from the database which holds${failed.length ? '' : andStill}`);
     if (failed.length) return 1;
     if (unsure.length) return 2;
-    if (did) return 0;
+    if (did) return doubt.length ? 2 : 0;
     // Its own FAILED about a name nobody gave it may still be the branch's: the line says so, for whoever reads it.
     const unnamed = stray.filter((l) => l.startsWith('FAILED'));
     console.log(`UNKNOWN the apply command ${r.timedOut ? 'timed out' : `exited ${r.code}`} with ${missing.length} not applied (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''})${unnamed.length ? `, after it said ${JSON.stringify(oneLine(unnamed[unnamed.length - 1]))} of no migration it was given` : ''}: ${oneLine(r.out) || '(no output)'}${andStill}`);
@@ -3706,7 +3759,7 @@ done; exit 0
     const appl = path.join(tmp, 'move-apply.sh');
     put(pend, `echo x >> ${sh(n)}; { git diff --no-renames --name-only --diff-filter=A "$QA_BASE" -- ':(glob)db/*.sql'; git ls-files --others --exclude-standard -- ':(glob)db/*.sql'; } | while read -r f; do f=$(basename "$f"); [ -e ${sh(recorded)}/"$f" ] || echo "$f"; done
 [ "$QA_SELFTEST_AT" = "$(($(wc -l < ${sh(n)})))" ] && eval "$QA_SELFTEST_DO" >/dev/null 2>&1; exit 0\n`);
-    put(appl, `for f in "$@"; do [ -f "db/$f" ] || { echo "FAILED $f: no such file"; exit 1; }; touch ${sh(recorded)}/"$f"; echo "APPLIED $f"; [ "$QA_SELFTEST_AT" = apply ] && eval "$QA_SELFTEST_DO" >/dev/null 2>&1; done; exit 0\n`);
+    put(appl, `for f in "$@"; do [ -f "db/$f" ] || { echo "FAILED $f: no such file"; exit 1; }; touch ${sh(recorded)}/"$f"; echo "APPLIED $f"; [ "$QA_SELFTEST_AT" = apply ] && sleep 0.5 && eval "$QA_SELFTEST_DO" >/dev/null 2>&1; done; exit 0\n`);
     put(path.join(home, 'qa.config.mjs'), `export default { project: 'move', match: { path: ${JSON.stringify(co)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: ${JSON.stringify(`sh ${sh(pend)}`)}, apply: ${JSON.stringify(`sh ${sh(appl)}`)} } }, data: { belowUiWrites: 'sandbox' }, login: null };\n`);
     const moves = (name, { when = '', then = '', args = [], code = 2, has, applied = '', on = 'feature' }) => {
       for (const d of [recorded, n]) rmSync(d, { recursive: true, force: true });
@@ -3738,6 +3791,37 @@ done; exit 0
     w('db/003_more.sql');
     gc('add', '-A'); gc('commit', '-q', '-m', 'more');
     moves('a file a switch took away during apply is no failure of the branch', { when: 'apply', then: 'git checkout -q other', has: ['APPLIED 002_feature.sql', 'UNKNOWN the checkout moved while migrate ran: ', 'what apply said of 003_more.sql proves nothing'], applied: '002_feature.sql' });
+    {
+      // red holds the same two names with another text: what a switch between two files makes apply read.
+      gc('checkout', '-q', '-b', 'red', at); w('db/002_feature.sql', 'red\n'); w('db/003_more.sql', 'red\n'); gc('add', '-A'); gc('commit', '-q', '-m', 'red');
+      gc('checkout', '-q', 'feature');
+      const state = () => readFileSync(path.join(home, 'migrations.log'), 'utf8').trim().split('\n').slice(-2).map((l) => l.split('\t').slice(1).join(' ')).join('; ');
+      const both = '002_feature.sql 003_more.sql';
+      const unsure = ['APPLIED 002_feature.sql', 'UNKNOWN what the database holds of 003_more.sql: '];
+      moves('a file read from another branch is no plain success', { when: 'apply', then: 'git checkout -q red', has: unsure, applied: both });
+      moves('   nor once the run\'s branch is back', { when: 'apply', then: 'git checkout -q $([ $(git branch --show-current) = red ] && echo feature || echo red)', has: unsure, applied: both });
+      migCheck('   and the log says so', /applied 002_feature\.sql; \w+ applied, its file changed 003_more\.sql$/.test(state()), state());
+      run('   and so does the next migrate, beside none pending', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at '] });
+      w('db/004_next.sql');
+      run('   and one that applies a newer migration', ['migrate', at], { cwd: co, runs: 'home', has: ['APPLIED 004_next.sql', 'note: 003_more.sql was applied at '] });
+      rmSync(path.join(recorded, '004_next.sql'), { force: true });
+      const worked = readFileSync(appl, 'utf8');
+      put(appl, 'echo "FAILED $1: no such column"; exit 1\n');
+      run('   and a failure beside it is not the branch\'s', ['migrate', at], { cwd: co, runs: 'home', code: 2, has: ['UNKNOWN whether 004_next.sql fails by itself: ', 'another text of 003_more.sql', 'FAILED 004_next.sql: no such column'] });
+      writeFileSync(path.join(home, 'migrations.log'), '');
+      const alone = run('   until its line in the log is deleted', ['migrate', at], { cwd: co, runs: 'home', code: 1, has: ['FAILED 004_next.sql: no such column'] });
+      migCheck('   and then no note names it', !String(alone).includes('003_more.sql'), alone);
+      put(appl, worked);
+      rmSync(path.join(co, 'db/004_next.sql'), { force: true });
+      moves('a failure of a file that changed meanwhile is not the branch\'s', { when: 'apply', then: 'rm -f db/003_more.sql', has: ['UNKNOWN the migration files changed while migrate ran: 003_more.sql'], applied: '002_feature.sql' });
+      gc('checkout', '-q', '--', 'db');
+      w('db/003_more.sql', 'edited\n');
+      moves('a commit and a schema dump during apply change nothing', { when: 'apply', then: 'echo x > db/schema.txt; git commit -q --allow-empty -m meanwhile', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
+      migCheck('   and the log marks a text no commit holds', /^\w+ applied 002_feature\.sql; \w+\+uncommitted applied 003_more\.sql$/.test(state()), state());
+      rmSync(path.join(co, 'db/schema.txt'), { force: true });
+      gc('checkout', '-q', '--', 'db');
+      gc('reset', '-q', '--hard', 'HEAD~2');
+    }
     {
       // A stop that comes in while the loader runs git between the second read and the apply: no apply.
       for (const d of [recorded, n]) rmSync(d, { recursive: true, force: true });

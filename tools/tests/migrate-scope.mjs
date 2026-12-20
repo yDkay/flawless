@@ -104,6 +104,13 @@ const bareCalls = calls.filter((x) => !/migrate <base sha> --head </.test(x.c));
 check("every migrate command of a run passes the run's commit", ['heavy-test/references/step-0.md', 'heavy-test/references/retest.md', 'lite-test/SKILL.md', 'lite-test/references/stack.md'].every((f) => calls.some((x) => x.f === f)) && !bareCalls.length, bareCalls.length ? bareCalls.map((x) => `${x.f}: ${x.c}`).join('; ') : `a text that gave the command gives none now: ${[...new Set(calls.map((x) => x.f))].join(', ')}`);
 // Lite's re-test has no command of its own: it reads stack.md's, after a fast-forward may have moved HEAD.
 check("lite's re-test migrates the head under test", /`<sha>` is the sha under test: step 0 item 3's, in a re-test `<head sha>`/.test(flat(read('plugins/flawless/skills/lite-test/references/stack.md'))), 'stack.md (Migrations) no longer says which sha a re-test passes');
+// What the database holds is in doubt: both texts that read migrate's lines take the line and its later note as one
+// case, never the branch's. The words are the loader's own.
+const loaderText = read('shared/scripts/qa-config.mjs');
+for (const f of ['heavy-test/references/step-0.md', 'lite-test/references/stack.md']) {
+  const s = flat(read(path.join('plugins/flawless/skills', f))), i = s.indexOf('`UNKNOWN what the database holds`'), part = s.slice(i, i + 700);
+  check(`${f}: a migration whose file changed under apply is never the branch's`, i >= 0 && loaderText.includes('`UNKNOWN what the database holds of ') && loaderText.includes('while its file was written again') && /never the branch's\. A `note:` that a migration was applied while its file was written again means the same, beside `none pending`/.test(part) && /are ⬜ with the line/.test(part), 'the line or its note lost its reading');
+}
 
 // The definition at work, with a pattern as config.md describes it.
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'migrate-scope-'));

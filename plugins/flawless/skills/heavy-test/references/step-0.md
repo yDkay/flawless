@@ -191,15 +191,23 @@ here at the start. An unanswered question never holds a step (below).
   database, a lock another apply holds, a timeout, a `pending` list
   the loader cannot read), never the branch: run `migrate` once more
   right before the step 2 lead, and when it still fails the items
-  that need the schema are ⬜ with its line. A line that quotes the
-  apply's own words (`after it said "FAILED ..."`) is exit 1's finding
-  when those are about one of the branch's migration files. When the line starts
+  that need the schema are ⬜ with its line. A line with
+  `after it said "FAILED ..."` is exit 1's finding when those words are
+  about one of the branch's migration files. When the line starts
   `UNKNOWN the checkout`, it is no outage. The same branch at a newer sha,
   before the step 2 lead: no hold, run `migrate` again with that sha
   (step 2 checks the checklist against it); later, the step's own rule
   for moved commits first. Another branch: ask for the run's branch back
   in the one question message, with `HOLD (branch changed)` only once no
-  lead runs, then run `migrate` again. Any other exit (64, or a signal's) is not
+  lead runs, then run `migrate` again. When a line starts
+  `UNKNOWN what the database holds`, apply read a file that changed under
+  it, and the database has it recorded: never the branch's. A `note:` that
+  a migration was applied while its file was written again means the same,
+  beside `none pending` and exit 0 too. With `data.dbRead`, compare what
+  the branch's file defines with the database: the same, it counts as
+  applied, and a failure quoted beside it is exit 1's finding. Otherwise
+  its items are ⬜ with the line, and the final message's To do gives its
+  step (undo that migration by hand, then run again). Any other exit (64, or a signal's) is not
   the branch's either: the same as exit 2. With exit 1 or 2, a line that
   ends `stop it with: kill -TERM -<pid>` says part of an apply still
   runs: that is the user's step, never a command of yours and no defect

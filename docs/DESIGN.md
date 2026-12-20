@@ -48,7 +48,11 @@ changing one.
   where database writes are allowed: only the files the branch adds,
   never the base branch's held-back ones, and never undone. What is
   applied depends on what is checked out, so a run passes the commit it
-  recorded, and the loader applies nothing on another one. A process the run
+  recorded, and the loader applies nothing on another one. A migration
+  file can still change while it is applied, and a frozen copy to apply
+  from would lack the app's database path and its `node_modules`. So the
+  loader watches the files instead: after such a change it says it does
+  not know what the database holds, and blames no branch for it. A process the run
   started is one the user cannot see or stop, and in an unattended
   session Claude Code also stops a background command at its time limit,
   so it could die mid-run, and a reset can wipe the user's local data.
