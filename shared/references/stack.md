@@ -252,7 +252,9 @@ there is one, as When it fails would.
    the log shows, and only then `app.start`.
 
 At most two starts a run; a call that started nothing is none of
-them. The app a run started keeps running after the
+them. A `note:` before the `STARTED` line names an earlier start whose
+server is gone and whose other processes (a watcher) still run: record
+its stop command beside the new one, and the final message names both. The app a run started keeps running after the
 run, and the final message names its stop command.
 
 ## A database newer than the branch

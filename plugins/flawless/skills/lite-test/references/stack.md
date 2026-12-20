@@ -138,7 +138,9 @@ app this start or an earlier one launched still runs, and `app.start`
 would launch a second copy beside it: the user's step starts with that
 command (for `NOT STARTED`, or waits for the app to come up), then the
 fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair; a call that
-started nothing is none.
+started nothing is none. A `note:` before the `STARTED` line names an
+earlier start whose server is gone and whose other processes (a watcher)
+still run: the On your behalf line gives its stop command too.
 
 ### Does the branch break the app
 
@@ -458,9 +460,9 @@ under it, and the database has it recorded: never the branch's. A `note:`
 that a migration was applied while its file was written again means the
 same, beside `none pending` and exit 0 too. With `data.dbRead`, compare
 what the branch's file defines with the database: the same, it counts as
-applied, and a failure quoted beside it is exit 1's finding. Otherwise
-its cases are ⬜ with the line, and To do gives its step (undo that
-migration by hand, then run again). Any other exit (64, or a
+applied, you delete its lines from the `migrations.log` the line names,
+and a failure quoted beside it is exit 1's finding. Otherwise its cases
+are ⬜ with the line, and To do gives the line's own step. Any other exit (64, or a
 signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
 it with: kill -TERM -<pid>` says part of an apply still runs: that is the
 user's step, never a command of yours and no defect of the branch. Give

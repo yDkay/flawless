@@ -33,6 +33,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1177,8 +1178,11 @@ async function cmdHealth(cfg, root) {
 // the command) for as long as its group runs, up or not: a start that saw it up, one that ran out of time, one stopped
 // by a signal and one whose command exited non-zero with a part of the app still in its group (EXITED) all leave it.
 // The next start that holds the lock reads it first: while that group still runs (recordedGroup) it never launches a
-// second copy. Every check down: NOT STARTED with that group's stop command (exit 4), after a minute's wait for one that
-// was up before. Every check up: UP already, with that stop command when no line has given it yet (named).
+// second copy beside a server that lives. Every check down: NOT STARTED with that group's stop command (exit 4), after a
+// minute's wait for one that was up before. Every check up: UP already, with that stop command when no line has given it
+// yet (named). The one launch beside a group that runs: something listened at app.baseURL when the app was up (listens),
+// and after that minute nothing does. Its server ended and what is left only waits (a watcher, a log follower), so the
+// app is launched again, with a note that gives the old group's stop command; the new group's record replaces the old.
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
   if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
@@ -1204,6 +1208,7 @@ async function cmdStart(cfg, root, logFile, asked, source) {
 // line, or { held: true } when it took the lock itself. A start counts as ended only once its lock was seen
 // held: a lock found stale or gone first (the lock was being broken when this start tried it) is tried
 // again, for up to 5 s a pass, in place of the wait.
+// After a start that saw the app up, an app that is down gets the minute startHeld gives it, before its stop command.
 async function awaitOtherStart(cfg, root, lock, owner) {
   const rs = cfg.app.restart;
   const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
@@ -1211,6 +1216,7 @@ async function awaitOtherStart(cfg, root, lock, owner) {
   const since = Date.now();
   const home = path.dirname(lock);
   let seenHeld = false;
+  let endedAt = null;
   // A start stopped by a signal (its owner gone, its app's group recorded): that app, as last seen in the lock.
   let orphan = null;
   // A start stopped during its repair: the lock holds to the repair's deadline, and no run is starting anything.
@@ -1220,6 +1226,7 @@ async function awaitOtherStart(cfg, root, lock, owner) {
     const state = lockState(lock);
     if (state === 'held') seenHeld = true;
     const ended = seenHeld && state !== 'held';
+    endedAt = ended ? endedAt ?? Date.now() : null;
     const o = lockOwner(lock);
     if (o && o.what === 'start' && o.host === os.hostname() && !pidAlive(o.pid)) orphan = { pgid: o.child, lstart: o.lstart, at: o.at, until: o.until, command: o.command };
     // Each pass as the lock reads now: another owner (a live start that took the lock) ends it; a lock gone or
@@ -1231,7 +1238,7 @@ async function awaitOtherStart(cfg, root, lock, owner) {
     if (now.every((r) => r.ok)) {
       // No run has printed that app's stop command since it came up: the first waiter that claims its record
       // does, and owns it; later ones say nothing of it.
-      const note = runs && claimLeft(home, runs) ? `; the start that launched ${launched(runs)} was stopped before it saw it up, so stop it with: kill -TERM -${runs.pgid}` : '';
+      const note = runs && claimLeft(home, runs, await seenListening(cfg)) ? `; the start that launched ${launched(runs)} was stopped before it saw it up, so stop it with: kill -TERM -${runs.pgid}` : '';
       console.log(first ? `UP already: nothing started${note}` : `UP after ${secs} s: started by another run; nothing started${note}`);
       return { code: 0 };
     }
@@ -1239,10 +1246,11 @@ async function awaitOtherStart(cfg, root, lock, owner) {
     if (runs && (ended || Date.now() - since >= timeoutMs)) { console.log(`NOT STARTED: the start that launched ${launched(runs)} was stopped, and that app still runs without passing its health checks (${down(now)} down after ${secs} s); stop it with: kill -TERM -${runs.pgid}; nothing started`); return { code: 4 }; }
     if (ended && repairing) { console.log(`NOT UP: the repair a stopped start ran ended without bringing it back (${down(now)} still down after ${secs} s); nothing started`); return { code: 2 }; }
     const left = ended ? readLeft(home, true) : null;
-    if (left) { console.log(`NOT STARTED: the other run's start ended and left ${launched(left)}, which still runs without passing its health checks (${down(now)} down after ${secs} s); stop it with: kill -TERM -${left.pgid}; nothing started`); return { code: 4 }; }
-    if (ended) { console.log(`NOT UP: the other run's start ended without bringing it up (${down(now)} still down after ${secs} s); nothing started`); return { code: 2 }; }
+    const comesBack = left && left.named && Date.now() - endedAt < Math.min(timeoutMs, 60000) && Date.now() - since < START_MS;
+    if (left && !comesBack) { console.log(`NOT STARTED: the other run's start ended and left ${launched(left)}, which still runs without passing its health checks (${down(now)} down after ${secs} s); stop it with: kill -TERM -${left.pgid}; nothing started`); return { code: 4 }; }
+    if (ended && !left) { console.log(`NOT UP: the other run's start ended without bringing it up (${down(now)} still down after ${secs} s); nothing started`); return { code: 2 }; }
     if (Date.now() - since >= timeoutMs && repairing) { console.log(`NOT UP after ${secs} s (${down(now)} still down): the repair a stopped start ran holds the lock (${lock}) until ${localTime(repairing.until)}; nothing started`); return { code: 2 }; }
-    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return { code: 2 }; }
+    if (Date.now() - since >= timeoutMs && !ended) { console.log(`NOT UP after ${secs} s (${down(now)} still down): another run is starting it (${lock}); nothing started`); return { code: 2 }; }
     if (!seenHeld && state !== 'held') {
       try { if (await takeLock(lock, owner, 5000)) return { held: true }; continue; } catch { /* wait as for a held lock */ }
     }
@@ -1250,7 +1258,32 @@ async function awaitOtherStart(cfg, root, lock, owner) {
   }
 }
 
-// held: { lock, owner, home } of the start lock (cmdStart).
+// What one call may take beside its health checks, so it fits one 600 s Bash call: app.restart.timeoutMs's own limit.
+const START_MS = 540000;
+
+// host:port of app.baseURL, and whether something accepts a connection there: 'open', 'closed' (refused, at both
+// loopback addresses for a localhost name), or 'unknown' (a connection that times out: a server too busy to answer lives).
+function appAddress(cfg) {
+  const u = new URL(cfg.app.baseURL);
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return { host, port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80), name: `${u.hostname}:${u.port || (u.protocol === 'https:' ? 443 : 80)}` };
+}
+async function listening(cfg) {
+  const { host, port } = appAddress(cfg);
+  const one = (h) => new Promise((done) => {
+    const s = net.connect({ host: h, port });
+    const end = (v) => { s.destroy(); done(v); };
+    s.setTimeout(2000, () => end('unknown'));
+    s.once('connect', () => end('open'));
+    s.on('error', (e) => end(['ECONNREFUSED', 'EADDRNOTAVAIL', 'EAFNOSUPPORT', 'ENETUNREACH'].includes(e.code) ? 'closed' : 'unknown'));
+  });
+  const all = await Promise.all((/(?:^|\.)localhost$/.test(host) ? ['127.0.0.1', '::1'] : [host]).map(one));
+  return all.includes('open') ? 'open' : all.every((x) => x === 'closed') ? 'closed' : 'unknown';
+}
+// For the record of an app that is up: the address something listened at, or null.
+const seenListening = async (cfg) => ((await listening(cfg)) === 'open' ? appAddress(cfg).name : null);
+
+// held: { lock, owner, home } of the start lock (cmdStart), and waited, the ms this call gave an app to come back.
 async function startHeld(cfg, root, logFile, source, held) {
   const rs = cfg.app.restart;
   const left = readLeft(held.home);
@@ -1258,7 +1291,7 @@ async function startHeld(cfg, root, logFile, source, held) {
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
   if (before.every((r) => r.ok)) {
     // Something answers: maybe that app, maybe a server the user started. Its stop command, once.
-    const note = left && claimLeft(held.home, left) ? `; a start that ended before it saw the app up launched ${launched(left)}, which still runs; stop it with: kill -TERM -${left.pgid}` : '';
+    const note = left && !left.named && claimLeft(held.home, left, await seenListening(cfg)) ? `; a start that ended before it saw the app up launched ${launched(left)}, which still runs; stop it with: kill -TERM -${left.pgid}` : '';
     console.log(`UP already: nothing started${note}`);
     return 0;
   }
@@ -1278,16 +1311,24 @@ async function startHeld(cfg, root, logFile, source, held) {
     // One that was up before may only be reloading, or on a machine under load: it gets a minute to come back.
     let now = before;
     let runs = true;
-    for (const t0 = Date.now(); left.named && runs && Date.now() - t0 < Math.min(timeoutMs, 60000); runs = recordedGroup(left)) {
+    const t0 = Date.now() - (held.waited || 0);
+    while (left.named && runs && Date.now() - t0 < Math.min(timeoutMs, 60000)) {
       await new Promise((r) => setTimeout(r, 5000));
       now = await healthResults(cfg, root);
       if (now.every((r) => r.ok)) { console.log(`UP already: nothing started (it came back after ${Math.round((Date.now() - t0) / 1000)} s)`); return 0; }
+      runs = recordedGroup(left);
     }
-    // It ended meanwhile: everything is read again, since what answers now may be another server.
-    if (!runs) return startHeld(cfg, root, logFile, source, held);
-    console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down); stop it with: kill -TERM -${left.pgid}; nothing started`);
-    return 4;
+    held.waited = Date.now() - t0;
+    // It ended meanwhile, or a part of it is back: everything is read again, with no second minute.
+    if (!runs || now.some((r) => r.ok && (!starts || starts.includes(r.name)))) return startHeld(cfg, root, logFile, source, held);
+    const { name } = appAddress(cfg);
+    if (!left.named || left.listens !== name || await listening(cfg) !== 'closed') {
+      console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down); stop it with: kill -TERM -${left.pgid} (-KILL when it does not end); nothing started`);
+      return 4;
+    }
+    console.log(`note: a start launched ${launched(left)}; its server is gone (nothing listens at ${name} any more), so the app is launched again; what still runs of the old one: stop it with: kill -TERM -${left.pgid} (-KILL when it does not end)`);
   }
+  const limitMs = Math.min(timeoutMs, START_MS - (held.waited || 0));
   const log = path.resolve(logFile);
   mkdirSync(path.dirname(log), { recursive: true });
   const fd = openSync(log, 'a');
@@ -1298,7 +1339,7 @@ async function startHeld(cfg, root, logFile, source, held) {
   let record = null;
   if (child.pid) {
     const at = new Date().toISOString();
-    const until = Date.now() + timeoutMs + 60000;
+    const until = Date.now() + limitMs + 60000;
     Object.assign(held.owner, { what: 'start', child: child.pid, until, at, command, lstart: null });
     writeLockOwner(held.lock, held.owner);
     record = { pgid: child.pid, host: os.hostname(), lstart: null, at, until, command };
@@ -1338,13 +1379,13 @@ async function startHeld(cfg, root, logFile, source, held) {
       // The record stays while the group runs, so no later start launches a second copy beside an app that was up and
       // fails its checks now. named: its stop command is on the line below, so no other line gives it again.
       const stop = stopLine();
-      if (left && record) writeLeft(held.home, { ...record, named: true, members: (psGroup(child.pid) || {}).members || [] });
+      if (left && record) writeLeft(held.home, { ...record, named: true, listens: await seenListening(cfg), members: (psGroup(child.pid) || {}).members || [] });
       else dropLeft(held.home, child.pid);
       console.log(`UP after ${secs} s; ${stop}`);
       return 0;
     }
     if (failed) { console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}; what it started still runs in process group ${child.pid} without passing its health checks (${down(now)} down); stop it with: kill -TERM -${child.pid}`); return 2; }
-    if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down)${left ? ', left running' : ''}; ${stopLine()}`); return 2; }
+    if (Date.now() - since >= limitMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down)${left ? ', left running' : ''}; ${stopLine()}`); return 2; }
   }
 }
 
@@ -1371,7 +1412,7 @@ async function repairPartly(cfg, root, before, source, held) {
   const env = shellEnv(cfg, root);
   const since = Date.now();
   const secs = () => Math.round((Date.now() - since) / 1000);
-  const bound = Math.min(repair.boundSeconds, 480) * 1000;
+  const bound = Math.min(repair.boundSeconds * 1000, 480000 - (held.waited || 0));
   const onChild = (c) => {
     if (!c.pid) return;
     Object.assign(held.owner, { what: 'repair', child: c.pid, hold: true, until: Date.now() + 60000 + bound + 60000 });
@@ -1739,8 +1780,9 @@ function dropLeft(home, pgid) {
   try { if (JSON.parse(readFileSync(f, 'utf8')).pgid === pgid) rmSync(f, { force: true }); } catch { /* none */ }
 }
 
-// Marks the record of pgid as named, true for one caller only (a rename), so its stop command is printed once.
-function claimLeft(home, { pgid }) {
+// Marks the record of pgid as named, true for one caller only (a rename), so its stop command is printed once. listens:
+// seenListening, since every check passes now.
+function claimLeft(home, { pgid }, listens) {
   const f = path.join(home, '.start.left');
   const mine = `${f}.claimed.${process.pid}`;
   const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -1750,7 +1792,7 @@ function claimLeft(home, { pgid }) {
   const r = read(mine);
   const got = !!r && r.pgid === pgid && !r.named;
   // Back in its place, unless another start wrote a record of its own meanwhile.
-  if (got) try { writeFileSync(mine, JSON.stringify({ ...r, named: true, members: (psGroup(pgid) || r).members || [] })); } catch { /* as it was */ }
+  if (got) try { writeFileSync(mine, JSON.stringify({ ...r, named: true, listens, members: (psGroup(pgid) || r).members || [] })); } catch { /* as it was */ }
   if (r && !existsSync(f)) try { renameSync(mine, f); } catch { /* none left: the next start judges by the checks alone */ }
   rmSync(mine, { force: true });
   return got;
@@ -1778,8 +1820,10 @@ function committedOnly(pending) {
 // name: an editor's 001_a.sql.bak does not make 001_a.sql the branch's.
 const gitList = (root, ...args) => execFileSync('git', [...args, '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
 const inPath = (f, n) => `/${f}/`.includes(`/${n}/`);
-// The files a migration's name stands for: the file, what its folder holds, or the file of a bare version or class name.
-const filesNamed = (files, n) => { const own = files.filter((f) => inPath(f, n)); return own.length ? own : migrationsNamed(files, n); };
+const lastPart = (f) => f.split('/').pop();
+// The files a migration's name stands for: the file, what its folder holds, or the file of a stem, a version or a class
+// name. Never a file named by a part of the name only: a marker per version, which a structure dump writes again.
+const filesNamed = (files, n) => { const own = files.filter((f) => inPath(f, n)); return own.length ? own : migrationsNamed(files.filter((f) => lastPart(f).length >= lastPart(n).length), n); };
 const branchAdds = (base, root) => [...gitList(root, 'diff', '--no-renames', '--name-only', '--diff-filter=A', base), ...gitList(root, 'ls-files', '--others', '--exclude-standard')];
 function baseHolds(names, base, root) {
   if (!names.length) return [];
@@ -1802,16 +1846,14 @@ function baseHolds(names, base, root) {
 // name no file fits, a file the migration itself loads, and, where a disk keeps times to the second, a rewrite in the
 // same second as the last write, of the same size and inode. A tool that rewrites a migration as it applies it
 // always shows: nothing here can tell its write from another's.
-function migrationStamps(names, base, root) {
+function migrationWatch(names, base, root) {
   let added;
   try { added = [...new Set(branchAdds(base, root))]; } catch { added = []; }
   const stamp = (f) => { try { const s = statSync(path.join(root, f), { bigint: true }); return `${s.ino} ${s.mtimeNs} ${s.size}`; } catch { return 'gone'; } };
   const files = new Map(names.map((n) => [n, filesNamed(added, n)]));
   const read = (n) => files.get(n).map(stamp).join();
   const before = new Map(names.map((n) => [n, read(n)]));
-  let edited = new Set();
-  try { edited = new Set(gitList(root, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--no-renames').map((e) => e.slice(3))); } catch { /* unknown */ }
-  return { rewritten: (n) => read(n) !== before.get(n), uncommitted: (n) => files.get(n).some((f) => edited.has(f)) };
+  return (n) => read(n) !== before.get(n);
 }
 
 // Where text holds word with no character of inWord on either side, or -1.
@@ -1867,10 +1909,10 @@ function migrationsNamed(names, text) {
 // nothing here can tell. So it is left alone, since a kill could cut a migration in half, and the lock stays, while
 // the group runs (lockState) and 30 minutes at most, or to a deadline when what still runs left the group. This
 // call says so at once, and so does a migrate that waits for it, each with the group's stop command.
-// A migration whose file was written again while apply ran (migrationStamps) is never a plain APPLIED, nor is its FAILED
+// A migration whose file was written again while apply ran (migrationWatch) is never a plain APPLIED, nor is its FAILED
 // the branch's: the text apply read may be another branch's, or half of an edit. The database has an applied one
 // recorded, so migrations.log keeps the doubt (DOUBT): every later migrate that finds the branch holding that name says
-// so in a note, and no failure beside it is the branch's, until the name is applied again or the line is deleted.
+// so in a note, and no failure beside it is the branch's, until the name is applied again or its lines are deleted.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
 // not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
 // a name twice, or more than it keeps), or the checkout is not, or did not stay, the run's: never the branch's.
@@ -1948,23 +1990,24 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
   // says it applied without being asked.
   // shaken: the names whose file had been written again when apply first spoke of them. A later write changes nothing.
   const said = { applied: new Set(), failed: new Map(), stray: new Set(), extra: new Set(), shaken: new Set() };
-  let stamps = null;
+  let rewritten = null;
   const hear = (raw) => {
     const line = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
     const word = ['APPLIED', 'FAILED'].find((w) => line.startsWith(`${w} `));
     if (!word) return;
     const rest = line.slice(word.length).trim();
     const about = word === 'APPLIED' && names.includes(rest) ? [rest] : migrationsNamed(names, rest);
-    for (const n of about) if (!said.applied.has(n) && !said.failed.has(n) && stamps.rewritten(n)) said.shaken.add(n);
+    for (const n of about) if (!said.applied.has(n) && !said.failed.has(n) && rewritten(n)) said.shaken.add(n);
     if (word === 'APPLIED' && names.includes(rest)) { said.applied.add(rest); return; }
     if (word === 'FAILED' && about.length) { for (const n of about) said.failed.set(n, [...(said.failed.get(n) || []), line]); return; }
     if (word === 'APPLIED' && !about.length && !/\s/.test(rest)) said.extra.add(rest);
     else said.stray.add(line);
   };
-  // The commit migrate started on, and whether the file it applied was the commit's.
-  const atOf = (n) => (stamps.uncommitted(n) ? `${at}+uncommitted` : at);
   const both = (n) => said.applied.has(n) && said.failed.has(n);
   const outcome = (n) => (both(n) ? 'unknown' : said.applied.has(n) ? (said.shaken.has(n) ? DOUBT : 'applied') : said.failed.has(n) ? 'failed' : null);
+  // As the log has it: one applied from a changed file stays in doubt even when apply said FAILED of it too.
+  const logged = (n) => (said.applied.has(n) && said.shaken.has(n) ? DOUBT : outcome(n));
+  const howToSettle = `compare the two, and when they agree delete its lines from ${logFile}, else undo that migration by hand and run migrate again`;
   const track = (c) => {
     child = c;
     open = true;
@@ -1997,7 +2040,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     if (held && names) {
       const when = new Date().toISOString();
       const why = `\tmigrate was stopped by ${sig} while apply ran; ${over ? 'apply was stopped, so the database may hold it' : 'a process it started still runs and may apply it yet'}`;
-      try { appendFileSync(logFile, names.map((n) => `${when}\t${atOf(n)}\t${outcome(n) || 'interrupted'}\t${n}${outcome(n) ? '' : why}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
+      try { appendFileSync(logFile, names.map((n) => `${when}\t${at}\t${logged(n) || 'interrupted'}\t${n}${outcome(n) ? '' : why}`).join('\n') + '\n'); } catch { /* the line below still says it */ }
     }
     if (held && over) dropLock(lock, owner.token);
     else if (held) holdLock();
@@ -2017,7 +2060,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     try { for (const l of readFileSync(logFile, 'utf8').split('\n')) { const [when, , st, n] = l.split('\t'); if (n) last.set(n, { when, st }); } } catch { /* no log yet */ }
     let old = [...last].filter(([n, x]) => x.st === DOUBT && !except.includes(n));
     if (old.length) try { const added = branchAdds(base, root); old = old.filter(([n]) => filesNamed(added, n).length); } catch { /* said anyway */ }
-    for (const [n, x] of old) console.log(`note: ${n} was applied at ${localTime(x.when)} while its file was written again, so the database may hold another text than the branch's: compare the two; when they agree, delete that line of ${logFile}, else undo that migration by hand and run migrate again`);
+    for (const [n, x] of old) console.log(`note: ${n} was applied at ${x.when} while its file was written again, so the database may hold another text than the branch's: ${howToSettle}`);
     return old.map(([n]) => n);
   };
   const nonePending = () => { console.log('none pending'); oldDoubts(); return 0; };
@@ -2047,7 +2090,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     const late = p.names.filter((n) => !first.names.includes(n));
     if (late.length) { console.log(`UNKNOWN the pending list gained ${late.slice(0, 5).join(', ')}${late.length > 5 ? ', ...' : ''} while migrate ran, so the migration files changed under it; nothing applied; run migrate again once they stay as they are`); return 2; }
     if (!p.names.length) return nonePending();
-    stamps = migrationStamps(p.names, base, root);
+    rewritten = migrationWatch(p.names, base, root);
     const gone0 = moved();
     await settle();
     if (gone0) { console.log(`${gone0}; nothing applied; ${back}`); return 2; }
@@ -2067,12 +2110,12 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     const before = oldDoubts(names);
     const failed = names.filter((n) => outcome(n) === 'failed');
     const shaky = failed.filter((n) => said.shaken.has(n));
-    const state = (n) => { const o = outcome(n); return o === 'failed' && (gone || shaky.length || doubt.length || before.length) ? 'unknown' : o || 'not applied'; };
+    const state = (n) => { const o = logged(n); return o === 'failed' && (gone || shaky.length || doubt.length || before.length) ? 'unknown' : o || 'not applied'; };
     const why = (n) => { const f = said.failed.has(n) ? said.failed.get(n)[0].slice(7).trim() : ''; return f && `\t${oneLine(f.startsWith(n) ? f.slice(n.length).replace(/^[\s:]+/, '') : f)}`; };
     const when = new Date().toISOString();
-    try { appendFileSync(logFile, [...names.map((n) => `${when}\t${atOf(n)}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n'); } catch (e) { console.log(`note: ${logFile} could not be written: ${firstLine(e)}`); }
+    try { appendFileSync(logFile, [...names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n'); } catch (e) { console.log(`note: ${logFile} could not be written: ${firstLine(e)}`); }
     for (const n of names) if (outcome(n) === 'applied') console.log(`APPLIED ${n}`);
-    if (doubt.length) console.log(`UNKNOWN what the database holds of ${doubt.join(', ')}: apply printed APPLIED, but the file was written again while it ran (the checkout is ${place(commit())} now), so the database may hold another text than the branch's, and no later migrate applies it again: compare the two, and when they differ undo that migration by hand, then run migrate again`);
+    if (doubt.length) console.log(`UNKNOWN what the database holds of ${doubt.join(', ')}: apply printed APPLIED, but the file was written again while it ran (the checkout is ${place(commit())} now), so the database may hold another text than the branch's, and no later migrate applies it again: ${howToSettle}`);
     for (const n of [...said.extra].slice(0, 5)) console.log(`note: the apply command also printed APPLIED ${oneLine(n, 120)}, a migration it was not given`);
     const stray = [...said.stray];
     for (const l of stray.slice(0, 5)) console.log(`note: the apply command also printed ${JSON.stringify(oneLine(l))}, which ${!l.startsWith('FAILED') ? 'is not APPLIED and a name as it was given' : did ? 'is no failure of a migration it was given: it applied them all' : 'names no migration it was given'}`);
@@ -2992,6 +3035,7 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
   const upB = path.join(tmp, 'start-up-b');
   const startPort = path.join(tmp, 'start-port'); // race: a second copy of the app finds the port taken
   const startRuns = path.join(tmp, 'start-runs');
+  const startServer = path.join(tmp, 'start-server');
   const modes = {
     off: false,
     on: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000 },
@@ -3007,6 +3051,8 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     leaves: { command: `echo run >> ${sh(startRuns)}; sleep 60 >/dev/null 2>&1 & sleep 1; echo boom; exit 7`, timeoutMs: 20000 },
     leavesup: { command: `(sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60) >/dev/null 2>&1 & exit 7`, timeoutMs: 20000 },
     hands: { command: `${sh(process.execPath)} -e ${sh(`const c = require("child_process").spawn("sleep", ["8"], { detached: true, stdio: "ignore" }); c.unref(); for (const f of ${JSON.stringify([upA, upB])}) require("fs").writeFileSync(f, "")`)}`, timeoutMs: 20000 },
+    // A server on a port, and beside it a process that outlives it, as a watcher does.
+    watched: { command: `echo run >> ${sh(startRuns)}; ${sh(process.execPath)} -e ${sh(`require("net").createServer((s) => s.destroy()).listen(Number(process.env.QA_SELFTEST_PORT), "localhost", () => { const fs = require("fs"); fs.writeFileSync(${JSON.stringify(startServer)}, String(process.pid)); for (const f of ${JSON.stringify([upA, upB])}) fs.writeFileSync(f, ""); })`)} & exec sleep 60`, timeoutMs: 9000 },
     again: { command: `echo run >> ${sh(startRuns)}; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 4000 },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
@@ -3039,7 +3085,7 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
   const startConfig = `const modes = ${JSON.stringify(modes)};
 const ticketFormats = ${JSON.stringify(ticketFormats)};
 const repairSets = ${JSON.stringify(repairSets)};
-export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', restart: modes[process.env.QA_SELFTEST_START || 'off'], healthChecks: ${JSON.stringify(checks)}, repairs: repairSets[process.env.QA_SELFTEST_REPAIRS || 'none'] }, tracker: { kind: 'jira', bugTicket: ticketFormats[process.env.QA_SELFTEST_TICKET || 'none'] }, options: process.env.QA_SELFTEST_BUGBODY ? { bugBody: process.env.QA_SELFTEST_BUGBODY } : {}, login: null };
+export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, app: { baseURL: 'http://localhost:' + (process.env.QA_SELFTEST_PORT || 3000), start: 'none', restart: modes[process.env.QA_SELFTEST_START || 'off'], healthChecks: ${JSON.stringify(checks)}, repairs: repairSets[process.env.QA_SELFTEST_REPAIRS || 'none'] }, tracker: { kind: 'jira', bugTicket: ticketFormats[process.env.QA_SELFTEST_TICKET || 'none'] }, options: process.env.QA_SELFTEST_BUGBODY ? { bugBody: process.env.QA_SELFTEST_BUGBODY } : {}, login: null };
 `;
   put(path.join(qaHome, 'start', 'qa.config.mjs'), startConfig);
   // The same config as a repo config: a QA_CONFIG file inside the start checkout, approved.
@@ -3193,9 +3239,11 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const pid = startedPid(a.o);
       sick();
       const b = await start().done;
-      check('an app that was up and is down now while it runs is never launched twice', a.code === 0 && b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
+      check('an app that was up and is down now while it runs is never launched twice', a.code === 0 && b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid} (-KILL when it does not end); nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
+      // Once a start holds the lock it looks at once, and again 5 s later.
+      const looked = async () => { await until(() => existsSync(startLock)); await new Promise((r) => setTimeout(r, 1500)); };
       const c = start();
-      await new Promise((r) => setTimeout(r, 3000));
+      await looked();
       for (const f of [upA, upB]) writeFileSync(f, '');
       const back = await c.done;
       check('   and one that comes back by itself is up already', back.code === 0 && /^UP already: nothing started \(it came back after \d+ s\)$/.test(back.o) && startRunCount() === 1, `exit ${back.code}; ${back.o}`);
@@ -3207,11 +3255,39 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       // It ends during that minute: read again, then launched.
       sick();
       const e = start();
-      await new Promise((r) => setTimeout(r, 1500));
+      await looked();
       stopGroup(d.o);
       const f = await e.done;
       check('   and is launched again when it ends during that wait', f.code === 0 && startRunCount() === 3 && startedPid(f.o) !== startedPid(d.o), `exit ${f.code}; command ran ${startRunCount()} times; ${f.o}`);
+      // A part of it is back after that wait: the partly up answer, its repair included.
+      sick();
+      const h = spawnStart({ QA_SELFTEST_START: 'again', QA_SELFTEST_REPAIRS: 'fixes' });
+      await looked();
+      writeFileSync(upA, '');
+      const mended = await h.done;
+      check('   and is repaired when only a part comes back', mended.code === 0 && mended.o.startsWith('REPAIRED after ') && startRunCount() === 3, `exit ${mended.code}; ${mended.o}`);
       stopGroup(f.o);
+    }
+    {
+      // Its server is gone and what is left only waits (a watcher after a crash): launched again, twice in one night too.
+      fresh();
+      const { createServer } = net;
+      const port = await new Promise((done) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
+      const start = () => spawnStart({ QA_SELFTEST_START: 'watched', QA_SELFTEST_PORT: String(port) }).done;
+      const crash = () => { process.kill(Number(readFileSync(startServer, 'utf8')), 'SIGKILL'); for (const f of [upA, upB]) rmSync(f, { force: true }); };
+      const all = [await start()];
+      for (const name of ['an app whose server is gone and whose watcher runs is launched again', '   and the second time too, each time naming the group before it']) {
+        crash();
+        const old = startedPid(all[all.length - 1].o);
+        const r = await start();
+        all.push(r);
+        check(name, r.code === 0 && startRunCount() === all.length && startedPid(r.o) !== old && r.o.startsWith('note: a start launched `') && r.o.includes(`nothing listens at localhost:${port} any more`) && r.o.split('\n')[0].includes(`kill -TERM -${old} `) && r.o.endsWith(`kill -TERM -${startedPid(r.o)}`), `exit ${r.code}; command ran ${startRunCount()} times; ${r.o}`);
+      }
+      // The same app failing its checks while its server still listens.
+      for (const f of [upA, upB]) rmSync(f, { force: true });
+      const lives = await start();
+      check('   but never beside a server that still listens', lives.code === 4 && lives.o.startsWith('NOT STARTED: ') && startRunCount() === all.length, `exit ${lives.code}; ${lives.o}`);
+      for (const r of all) stopGroup(`kill -TERM -${startedPid(r.o)}`);
     }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
       fresh();
@@ -3299,7 +3375,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const a = await spawnStart({ QA_SELFTEST_START: 'bgslow' }).done;
       const pid = startedPid(a.o);
       const b = await spawnStart({ QA_SELFTEST_START: 'bgslow' }).done;
-      check('a group whose leader exited still counts as the app a start launched', a.code === 2 && b.code === 4 && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${a.o} | ${b.o}`);
+      check('a group whose leader exited still counts as the app a start launched', a.code === 2 && b.code === 4 && b.o.includes(`stop it with: kill -TERM -${pid} (-KILL when it does not end); nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${a.o} | ${b.o}`);
       stopGroup(`kill -TERM -${pid}`);
     }
     {
@@ -3311,7 +3387,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       check('a start whose command exits with an error names what it left running', a.code === 2 && /\nEXITED 7 after \d+ s: boom; what it started still runs in process group \d+ without passing its health checks \(a, b down\); stop it with: kill -TERM -\d+$/.test(a.o) && a.o.endsWith(`kill -TERM -${pid}`), `exit ${a.code}; ${a.o}`);
       if (existsSync(leftFile)) writeFileSync(leftFile, JSON.stringify({ ...JSON.parse(readFileSync(leftFile, 'utf8')), until: Date.now() - 1000 }));
       const b = await spawnStart({ QA_SELFTEST_START: 'leaves' }).done;
-      check('the next start launches no second copy beside it, past the deadline too', b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exit ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
+      check('the next start launches no second copy beside it, past the deadline too', b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid} (-KILL when it does not end); nothing started`) && startRunCount() === 1, `exit ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
       writeFileSync(upA, '');
       const c = await spawnStart({ QA_SELFTEST_START: 'leaves' }).done;
       check('a start that finds the app partly up names it too', c.code === 4 && c.o.startsWith('PARTLY UP: b down') && c.o.endsWith(`kill -TERM -${pid}`) && startRunCount() === 1, `exit ${c.code}; ${c.o}`);
@@ -3373,7 +3449,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const a = await spawnStart({ QA_SELFTEST_START: 'slowup', LC_ALL: 'de_DE.UTF-8', LANG: 'de_DE.UTF-8', TZ: 'Asia/Tokyo' }).done;
       const pid = startedPid(a.o);
       const b = await spawnStart({ QA_SELFTEST_START: 'slowup', LC_ALL: 'C', LANG: 'C', TZ: 'America/Sao_Paulo' }).done;
-      check('a start after one that ran out of time launches no second copy of the app still coming up, in another locale and time zone', a.code === 2 && /NOT UP after/.test(a.o) && b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${a.o} | ${b.o}`);
+      check('a start after one that ran out of time launches no second copy of the app still coming up, in another locale and time zone', a.code === 2 && /NOT UP after/.test(a.o) && b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid} (-KILL when it does not end); nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${a.o} | ${b.o}`);
       await until(() => existsSync(upA) && existsSync(upB));
       const c = await spawnStart({ QA_SELFTEST_START: 'slowup' }).done;
       const d = await spawnStart({ QA_SELFTEST_START: 'slowup' }).done;
@@ -3818,8 +3894,21 @@ done; exit 0
       gc('checkout', '-q', '--', 'db');
       w('db/003_more.sql', 'edited\n');
       moves('a commit and a schema dump during apply change nothing', { when: 'apply', then: 'echo x > db/schema.txt; git commit -q --allow-empty -m meanwhile', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
-      migCheck('   and the log marks a text no commit holds', /^\w+ applied 002_feature\.sql; \w+\+uncommitted applied 003_more\.sql$/.test(state()), state());
       rmSync(path.join(co, 'db/schema.txt'), { force: true });
+      moves('   and so does a file named by a part of a migration\'s name', { when: 'apply', then: 'mkdir -p marks; date > marks/002; date > marks/003', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
+      put(path.join(co, 'marks/003'), 'x\n');
+      const stems = readFileSync(pend, 'utf8');
+      put(pend, '[ -e "$QA_SELFTEST_DB/003_more" ] || echo 003_more\n');
+      const worked2 = readFileSync(appl, 'utf8');
+      put(appl, 'touch "$QA_SELFTEST_DB/$1"; date >> marks/003; eval "$QA_SELFTEST_DO"; echo "APPLIED $1"; eval "$QA_SELFTEST_THEN"; exit 0\n');
+      const stem = (name, more, code, has) => { rmSync(path.join(recorded, '003_more'), { force: true }); return run(name, ['migrate', at], { cwd: co, runs: 'home', extra: { QA_SELFTEST_DB: recorded, ...more }, code, has }); };
+      stem('   nor a marker file per version, for a name without an extension', {}, 0, ['APPLIED 003_more']);
+      stem('   whose own file is still watched', { QA_SELFTEST_DO: 'echo y >> db/003_more.sql' }, 2, ['UNKNOWN what the database holds of 003_more: ', 'delete its lines from ']);
+      stem('a file that changed stays in doubt when apply says both words', { QA_SELFTEST_DO: 'echo z >> db/003_more.sql', QA_SELFTEST_THEN: 'echo "FAILED $1: late"' }, 2, ['UNKNOWN the apply command printed both']);
+      run('   and the next migrate says so', ['migrate', at], { cwd: co, runs: 'home', extra: { QA_SELFTEST_DB: recorded }, has: ['none pending', 'note: 003_more was applied at '] });
+      put(pend, stems);
+      put(appl, worked2);
+      rmSync(path.join(co, 'marks'), { recursive: true, force: true });
       gc('checkout', '-q', '--', 'db');
       gc('reset', '-q', '--hard', 'HEAD~2');
     }
@@ -3898,6 +3987,7 @@ done; exit 0
     for (const key of Object.keys(SECTIONS)) for (const bad of [null, 'x']) {
       write({ [key]: bad });
       run(`check names ${key}: ${JSON.stringify(bad)}`, ['check'], { cwd: co, runs: 'home', code: 1, has: [`${key}: ${SECTIONS[key]}`] });
+      run('   and where says so beside its answer', ['where'], { cwd: co, runs: 'home', has: [`note: ${key} in `] });
       if (bad === null) for (const c of [['migrate', at], ['health']]) run(`   and ${c[0]} exits 5`, c, { cwd: co, runs: 'home', code: 5, has: ['has problems', `${key}: `] });
     }
     write({});
@@ -4066,7 +4156,12 @@ async function main(argv) {
     return CONFIG_EXIT[cmd][e.kind];
   }
   const cfg = resolve(loc);
-  if (cmd === 'where') return cmdWhere(loc, cfg);
+  if (cmd === 'where') {
+    // Skills that write no run read only this: a section that is no object would fall back to its defaults unseen.
+    const odd = Object.keys(SECTIONS).filter((k) => isPlainObject(loc.raw) && loc.raw[k] !== undefined && !isPlainObject(loc.raw[k]));
+    if (odd.length) console.error(`note: ${odd.join(', ')} in ${loc.file} ${odd.length > 1 ? 'are' : 'is'} not an object, so the defaults stand there; the check command says what to write`);
+    return cmdWhere(loc, cfg);
+  }
   if (cmd === 'get') return cmdGet(cfg, args[0]);
 
   const { errors, warnings } = validate(loc, cfg);
@@ -4102,8 +4197,8 @@ const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(i
 if (isMain) {
   main(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },
-    // An error nobody caught is the loader's: never an exit 1 that a run reads as a failed migration (migrate) or as code
-    // that is not served (served).
-    (e) => { console.error(`qa-config: ${e && e.stack ? e.stack : e}`); process.exitCode = (CONFIG_EXIT[process.argv[2]] || {}).broken === 5 ? 2 : 1; },
+    // An error nobody caught is the loader's: never the exit 1 of migrate (a migration of the branch failed) or of served
+    // (the app serves other code).
+    (e) => { console.error(`qa-config: ${e && e.stack ? e.stack : e}`); process.exitCode = ['migrate', 'served'].includes(process.argv[2]) ? 2 : 1; },
   );
 }
