@@ -352,8 +352,11 @@ never asked mid-round.
   is on disk (the PR line of `step-1-digest.md`, `(<author> → <base>)`,
   in the run folder the full run's record names on its `Run folder:`
   line, or a bugfix prompt's header, `base <base> at merge base <sha>`), run
-  `base-ref.sh` with that base, and the step-0 message says so in place
-  of hosts.md's one line. Each line it printed on stderr goes on the
+  `base-ref.sh --named` with that base, `<x>`, and the step-0 message
+  says, in place of hosts.md's one line,
+  `Base: <x>, as in the last run. To measure from <base>, run again with "base <base>".`
+  On its exit 2, `<x>` is gone: keep item 1's base and say so, never a
+  stop. Each line it printed on stderr goes on the
   step-0 message. `<base sha>`
   is what `base-sha.mjs` prints for that ref with `--head <head sha>`
   (hosts.md, The base sha, its exits included: with the base uncertain,

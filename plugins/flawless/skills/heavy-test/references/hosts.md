@@ -55,7 +55,9 @@ The one the user's message names (`base <x>`, as in `base release/2.4`),
 else the PR's base branch, else the config's `git.base` (the loader
 fills it, `main` when the config names none). Then one rule, the one
 `/flawless:lite-test` uses too, with `--named` before `<remote>` for a
-base the user named:
+base the user named (on its exit 2, `<x>` is no branch: stop with its
+line when the user meant one, and go on without it when "base" was a word
+of a sentence):
 
 ```bash
 sh "<skill dir>/scripts/base-ref.sh" <remote> <base>
@@ -83,10 +85,9 @@ config names no code host, so the config's base is used`.
 In a full run with no PR read and no base named by the user, once the
 base sha (below) is known,
 `node "<skill dir>/scripts/nearer-base.mjs" <remote> <base ref> <base sha>`
-prints nothing, or one line that names
-a nearer branch merged into this one: step 0 says it as it reads. The
-base never moves for it: that branch may be the one this was cut from or
-one cut from this, and git holds the same history for both.
+prints nothing, or one line that names the nearer branches merged into
+this one (exit 2: go on without it): step 0 and the final message say it
+as it reads. The base never moves for it.
 
 ### The base sha: attribution always reads the merge base
 

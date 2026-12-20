@@ -20,7 +20,7 @@ description: >-
   or waits on the user.
   Never touches a deployed environment, never edits the repo (a `qa`
   re-test may fast-forward the checkout), never posts to the tracker.
-argument-hint: "[dev|qa] [<PR number> | <ticket id>] [free text] | retest [dev|qa] [<anchor sha>] [free text]"
+argument-hint: "[dev|qa] [<PR number> | <ticket id>] [base <branch>] [free text] | retest [dev|qa] [<anchor sha>] [free text]"
 ---
 
 This skill runs only in Claude Code on the user's machine, inside the
@@ -380,7 +380,9 @@ file is never re-attached.
    branch's). The base branch: the one the user's message names
    (`base <x>`), else the PR's base, else `<cfg> get git.base`.
    Then `sh "<skill>/scripts/base-ref.sh" <remote> <that branch>`
-   (`--named` before `<remote>` for one the user named) prints
+   (`--named` before `<remote>` for one the user named; on its exit 2,
+   `<x>` is no branch: stop with its line when the user meant one, and go
+   on without it when "base" was a word of a sentence) prints
    the base ref, and `<base>` is that ref without its `<remote>/`. Each
    line it prints on stderr goes on the checklist message as it reads;
    exit 3 (it may be stale) and 4 (the remote's default stands in) go on,
@@ -413,11 +415,10 @@ file is never re-attached.
    its line, since nothing on this checkout can be compared.
    **The base check**, in a first run with no PR read and no base named
    by the user: `node "<skill>/scripts/nearer-base.mjs" <remote> <base ref> <base sha>`
-   prints nothing, or one line that names a nearer branch, `<x>`, merged
-   into this one and fetched by `base-ref.sh`, with both size lines. The line goes as it reads on the
-   checklist message and the report's On your behalf line. The base
-   never moves for it: `<x>` may be the branch this one was cut from or
-   one cut from this one, and git holds the same history for both.
+   prints nothing, or one line that names the nearer branches merged into
+   this one, with their size lines (exit 2: go on without it). The line
+   goes as it reads on the checklist message and the report's On your
+   behalf line. The base never moves for it.
 5. **The PR head.** When the PR's head sha is not `HEAD`, both shas go on
    the checklist message and the Run on line (`HEAD 3f2a9c1, PR head
    8b7e6d5`). Never a stop: the run tests what is checked out.
