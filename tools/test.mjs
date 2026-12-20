@@ -71,6 +71,8 @@ const BROWSER_SELF_TESTS = [
   { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest'] },
   // smoke and lite-test's ready scripts against a test app on 127.0.0.1: an error ready page fails.
   { file: 'tools/tests/smoke-status.mjs', flag: '--self-test', args: ['--self-test'] },
+  // The notifications watcher setup ships: each text a notice shows is recorded, hidden text never.
+  { file: 'tools/tests/watch-notices.mjs', flag: '--self-test', args: ['--self-test'] },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
   // The off-machine guard, the loader's and the CLI's, against a loopback stand-in for another host.
   { file: 'shared/scripts/local-guard.cjs', flag: '--self-test', args: ['--self-test'] },
