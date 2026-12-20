@@ -1980,8 +1980,8 @@ function migrationsNamed(names, text) {
 // later migrate that finds the checkout holding such a file, whatever the base is by then, says so in a note, and no
 // failure beside it is the branch's, until the file holds the recorded text again, the name is applied again, or a
 // person who compared the two settles it (--settle: the log then records the text its file holds now, still watched).
-// Nothing is undone. With none pending while another migrate's apply runs, migrate waits for its lock, as with
-// names pending, so it reads what that one logged.
+// Nothing is undone. With none pending while another migrate of this project applies, migrate waits for that one to
+// end, up to 60 s and without the lock, so it reads what that one logged.
 // Exit 0: none pending, every one applied, or every name given to --settle recorded. 1: a migration failed (its
 // FAILED line). 2: the commands could
 // not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
@@ -2184,15 +2184,35 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead, settles = []) {
     return old.map(([n]) => n);
   };
   const nonePending = () => { console.log('none pending'); oldDoubts(); return 0; };
-  // Another migrate of this project whose apply runs now logs what it found only when that ends.
-  const applyingNow = () => { const o = lockOwner(lock); return !!o && o.applying === true && lockState(lock) === 'held' && (o.host !== os.hostname() || pidAlive(o.pid)); };
+  // Another migrate of this project that applies now logs what it found only when it ends: apply says so in the
+  // owner file, that migrate runs, and so does its apply's process group, or it just ended (the log is written then).
+  // Not one that ran on another host, a dead one, or one whose process id another process took (no group for 5 s).
+  // null: none such; waited: one ended, or was none such after all; still: one still applies after 60 s.
+  const othersApply = async () => {
+    let quiet = 0;
+    for (let waited = null, end = Date.now() + 60000; ; waited = 'waited') {
+      const o = lockOwner(lock);
+      if (!o || o.applying !== true || o.host !== os.hostname() || !pidAlive(o.pid) || lockState(lock) !== 'held') return waited;
+      quiet = pidAlive(o.child, true) ? 0 : quiet + 1;
+      if (quiet > 10) return 'waited';
+      if (Date.now() > end) return 'still';
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  };
   try {
     // A first read without the lock: with nothing pending, or a list it cannot read, there is nothing to
     // wait for, so a run on another branch never waits on this project's apply, but for one that applies now.
     const first = await readSteady(track);
     await settle();
     if (!first.names) { console.log(first.line); return first.code; }
-    if (!first.names.length && !applyingNow()) return nonePending();
+    if (!first.names.length) {
+      const other = await othersApply();
+      await settle();
+      if (other === 'still') { console.log(`UNKNOWN another migrate of this project still applies (${lock}); nothing is pending here, but what it finds is not logged yet; run migrate again once it ends`); return 2; }
+      const gone = other === 'waited' && moved();
+      if (gone) { console.log(`${gone}; nothing applied; ${back}`); return 2; }
+      return nonePending();
+    }
     try { held = await takeLock(lock, owner, 60000); } catch (e) { console.log(`UNKNOWN cannot take the lock ${lock}: ${firstLine(e)}; nothing applied`); return 2; }
     await settle();
     if (!held) {
@@ -2217,7 +2237,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead, settles = []) {
     await settle();
     if (gone0) { console.log(`${gone0}; nothing applied; ${back}`); return 2; }
     names = p.names;
-    // In the lock's owner file as apply starts, for a migrate that finds none pending meanwhile (applyingNow).
+    // In the lock's owner file as apply starts, for a migrate that finds none pending meanwhile (othersApply).
     owner.applying = true;
     const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: applyMs, env, onChild: track, onLine: hear });
     await settle();
@@ -3781,22 +3801,41 @@ done; exit 0
     run('with nothing pending, migrate does not wait for another apply\'s lock', ['migrate', migBase], { ...migAs(), has: ['none pending'] });
     migCheck('with nothing pending, migrate returns at once', Date.now() - t0 < 20000, `it took ${Math.round((Date.now() - t0) / 1000)} s`);
   }
-  // Beside a migrate whose apply runs now, an empty list waits for its lock, then reads what that one logged.
+  // Beside a migrate whose apply runs now (its owner runs, and so does its apply's group), an empty list waits for it
+  // to end, then reads what it logged. listed: pending's mark, so the wait is judged after the list was read.
   migReset();
   put(path.join(migCo, 'db', '009_x.sql'), 'x\n');
+  const listed = path.join(migDb, 'listed');
+  const listing = { QA_SELFTEST_MIG_PENDING: `touch ${sh(listed)}; sh ${sh(pendingSh)}` };
+  const applying = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
   mkdirSync(migLock);
-  writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'live', child: null, applying: true }));
+  writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'live', child: applying.pid, applying: true }));
   {
-    const a = migSpawn();
-    await new Promise((r) => setTimeout(r, 1500));
-    const waited = a.child.exitCode === null;
+    rmSync(listed, { force: true });
+    const a = migSpawn(listing);
+    for (const end = Date.now() + 15000; !existsSync(listed) && Date.now() < end;) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 3000));
+    const waited = existsSync(listed) && a.child.exitCode === null;
     appendFileSync(path.join(migHome, 'migrations.log'), `${new Date().toISOString()}\tabc1234\tapplied, its file changed\t009_x.sql\tfiles:["db/009_x.sql"]\n`);
     rmSync(migLock, { recursive: true, force: true });
     const ra = await a.done;
     migCheck('with nothing pending beside a migrate whose apply runs, migrate waits for it and reads what it found', waited && ra.code === 0 && /^none pending\nnote: 009_x\.sql was applied at /.test(ra.o()), `${waited ? 'waited' : 'did not wait'}; exit ${ra.code}; ${ra.o()}`);
   }
+  try { process.kill(-applying.pid, 'SIGKILL'); } catch { /* gone */ }
   rmSync(path.join(migCo, 'db'), { recursive: true, force: true });
   rmSync(path.join(migHome, 'migrations.log'), { force: true });
+  {
+    // An owner file that says applying, of a process that runs but has no apply group: a crashed migrate whose
+    // process id another process took. Not waited for past a few seconds, and none pending stays exit 0.
+    migReset();
+    mkdirSync(migLock);
+    writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'taken', child: spawnSync(process.execPath, ['-e', '']).pid, applying: true }));
+    const t0 = Date.now();
+    const ra = await migSpawn().done;
+    const secs = Math.round((Date.now() - t0) / 1000);
+    migCheck('with nothing pending beside an owner whose process id another process took, migrate says none pending soon', ra.code === 0 && ra.o() === 'none pending' && secs < 15, `exit ${ra.code} after ${secs} s; ${ra.o()}`);
+    rmSync(migLock, { recursive: true, force: true });
+  }
   migReset('001_a.sql');
   mkdirSync(migLock);
   const old = new Date(Date.now() - 31 * 60000);
@@ -3881,6 +3920,20 @@ done; exit 0
   const waited = { o: '' };
   waiter.stdout.on('data', (d) => { waited.o += d; });
   waited.done = new Promise((ok) => waiter.on('close', ok));
+  // Nothing pending beside an apply that runs past the wait (60 s), in a project of its own, beside the cases below.
+  const busyHome = path.join(qaHome, 'busy');
+  const busyCo = path.join(tmp, 'busy-co');
+  mkdirSync(busyCo);
+  g(busyCo, 'init', '-q'); g(busyCo, 'commit', '-q', '--allow-empty', '-m', 'selftest');
+  put(path.join(busyHome, 'qa.config.mjs'), `export default { project: 'busy', match: { path: ${JSON.stringify(busyCo)} }, app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: 'true', apply: 'true' } }, data: { belowUiWrites: 'sandbox' }, login: null };\n`);
+  const busyApply = spawn('sleep', ['150'], { detached: true, stdio: 'ignore' });
+  mkdirSync(path.join(busyHome, '.migrate.lock'));
+  writeFileSync(path.join(busyHome, '.migrate.lock', 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'busy', child: busyApply.pid, applying: true }));
+  const busyT0 = Date.now();
+  const busy = spawn(process.execPath, [self, 'migrate', (g(busyCo, 'rev-parse', 'HEAD').stdout || '').trim()], { cwd: busyCo, env: { ...base, QA_HOME: qaHome } });
+  const busied = { o: '' };
+  busy.stdout.on('data', (d) => { busied.o += d; });
+  busied.done = new Promise((ok) => busy.on('close', ok));
   const ownSession = `${sh(process.execPath)} -e ${sh(`require("child_process").spawn("sh", [${JSON.stringify(workSh)}, process.argv[1]], { detached: true, stdio: "inherit" }).unref()`)}`;
   const leaving = { group: `f() { sh ${sh(workSh)} "$1" & exit 0; }; f`, own: ownSession, quiet: `f() { sh ${sh(workSh)} "$1" >/dev/null 2>&1 & exit 0; }; f` };
   const workReset = () => { migReset('001_a.sql'); rmSync(workLog, { force: true }); };
@@ -4208,6 +4261,13 @@ done; exit 0
     migCheck('a migrate that gives up on a lock an earlier apply\'s leftover keeps names its group, the same deadline and the stop command', code === 2 && waited.o.startsWith(`UNKNOWN what the apply of an earlier migrate left running, process group ${group}, holds `) && (/ until (.*) at most; nothing applied; /.exec(waited.o) || [])[1] === (/ until (.*) at most; /.exec(waitLeft) || [0, '-'])[1] && waited.o.trim().endsWith(`stop it with: kill -TERM -${group}`), `exit ${code}; ${waited.o.trim()}`);
     stopGroup(waitLeft);
     rmSync(waitHome, { recursive: true, force: true });
+  }
+  {
+    const code = await busied.done;
+    const secs = Math.round((Date.now() - busyT0) / 1000);
+    migCheck('with nothing pending beside an apply that runs past the wait, migrate says what is true', code === 2 && secs >= 55 && busied.o.startsWith('UNKNOWN another migrate of this project still applies (') && busied.o.includes('nothing is pending here, but what it finds is not logged yet'), `exit ${code} after ${secs} s; ${busied.o.trim()}`);
+    try { process.kill(-busyApply.pid, 'SIGKILL'); } catch { /* gone */ }
+    rmSync(busyHome, { recursive: true, force: true });
   }
 
   // A section that is no object: check names it, and the commands a run reads exit 5, never 1.
