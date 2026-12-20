@@ -86,7 +86,7 @@ function makeGit(repo) {
     const remote = run(['remote']).stdout.split('\n').filter((x) => x && name.startsWith(`${x}/`)).sort((x, y) => y.length - x.length)[0];
     if (!remote || !commit(`refs/remotes/${name}`)) return null;
     const b = name.slice(remote.length + 1);
-    return `git fetch --refmap= ${remote} +refs/heads/${b}:refs/remotes/${name}`;
+    return `git fetch --refmap= --no-tags ${remote} +refs/heads/${b}:refs/remotes/${name}`;
   };
   // Whether a is an ancestor of b (or b itself).
   const holds = (b, a) => {
@@ -459,8 +459,8 @@ function selfTest() {
     // The way out a stale remote base names: the fetch.
     x.g('remote', 'add', 'origin', path.join(tmp, 'gone'));
     const wayOut = (ref) => /run `([^`]+)` in your own terminal, then start again/.exec(run(x, ref, { stale: true }).note || '')?.[1];
-    expect('--stale: the note gives the fetch to run, with the ref it fills', wayOut('origin/main'), 'git fetch --refmap= origin +refs/heads/main:refs/remotes/origin/main');
-    expect('   for the long form of the ref too', wayOut('remotes/origin/main'), 'git fetch --refmap= origin +refs/heads/main:refs/remotes/origin/main');
+    expect('--stale: the note gives the fetch to run, with the ref it fills', wayOut('origin/main'), 'git fetch --refmap= --no-tags origin +refs/heads/main:refs/remotes/origin/main');
+    expect('   for the long form of the ref too', wayOut('remotes/origin/main'), 'git fetch --refmap= --no-tags origin +refs/heads/main:refs/remotes/origin/main');
     const lone = path.join(tmp, 'lone');
     execFileSync('git', ['init', '-q', '-b', 'other', lone], { env });
     const l = mk(lone); l.w('x', 'x\n'); l.g('add', '.'); l.g('commit', '-qm', 'lone');

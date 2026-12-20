@@ -47,7 +47,7 @@
 # go by the refspecs that fill refs/remotes/ alone: one for tags would make it
 # delete the tags only this clone has. With none, there is no remote ref to
 # refresh, and nothing is fetched; a <remote> this repo does not have is exit 2,
-# with a line. A clone made with --single-branch or --depth covers
+# with a line (with a <ref>, git's own exit). A clone made with --single-branch or --depth covers
 # one branch, and its fetch works and leaves every other ref as it was, so the
 # branch under test is fetched as refs/heads/<branch>: into
 # refs/remotes/<remote>/<branch>, whatever the refspecs cover. When <remote> has
@@ -183,7 +183,7 @@ resolve() {
         fetched=1
         note="$remote has no $base branch: using $remote/$branch, its default branch."
       else
-        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale. To settle it, run \`git fetch --refmap= $remote +refs/heads/$base:refs/remotes/$remote/$base\` in your own terminal, then start again."
+        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale. To settle it, run \`git fetch --refmap= --no-tags $remote +refs/heads/$base:refs/remotes/$remote/$base\` in your own terminal, then start again."
       fi
       if git rev-parse --verify -q "refs/remotes/$remote/$branch" >/dev/null; then
         echo "$note" >&2

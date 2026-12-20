@@ -1039,7 +1039,11 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
         const bt = baseTextOf(basePath);
         lits ??= { h: fileLiterals(text, lex), hs: lineStarts(text), b: fileLiterals(bt, lex), bs: lineStarts(bt) };
         at = spacingInLiteral(now, was, lits.h, lits.hs[L - 1], lits.b, lits.bs[bL - 1]);
-      } else if (!open?.atStart) at = spacingInLiteral(now, was, lexLiterals(now, lex), 0, lexLiterals(was, lex), 0);
+      } else {
+        // A line that starts inside a multi-line string is read from its closing fence on, as whitespaceMeaning cuts it.
+        const [h, b] = [now, was].map((l) => (open?.atStart ? l.slice(stringSplit(f, l, { atStart: true }).pre.length) : l));
+        at = spacingInLiteral(h, b, lexLiterals(h, lex), 0, lexLiterals(b, lex), 0) && 'in';
+      }
       return at === 'lead' ? 'indentation or spacing inside a multi-line string' : at ? 'spacing inside quoted text' : null;
     };
     let fenced = null, pyHead = null, pyBase = null;
@@ -1251,7 +1255,7 @@ function selfTest() {
     // Templates and strings nested in a hole: the flat reading pairs their quotes in order.
     w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b} ${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`,y);', ''].join('\n'));
     w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '  <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
-    w('src/Nest.kt', ['val k = "${a}-${"${b} ${c}"}"', 'val s = "${if (x) "a, b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a,b)', ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b} ${c}"}"', 'val s = "${if (x) "a, b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a,b)', 'val u = """', '  c', '""" + "${if (x) "a, b" else ""}"', ''].join('\n'));
     w('src/rawq.rs', ['let s = r#"say "hi, you" now"#;', ''].join('\n'));
     // File names a diff header quotes or splits wrongly, each edited on line 2, and renamed ones.
     const named = (id, v) => [`export function f() {`, `  return ${v};`, '}', `export const origin = ${JSON.stringify(`first written as ${id}, with text to pair it`)};`, ''].join('\n');
@@ -1385,7 +1389,7 @@ function selfTest() {
     w('src/help.js', ['const tip = "Wrap code  in a ` mark";', ''].join('\n'));
     w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b}${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`, y);', ''].join('\n'));
     w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '    <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
-    w('src/Nest.kt', ['val k = "${a}-${"${b}${c}"}"', 'val s = "${if (x) "a,b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a, b)', ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b}${c}"}"', 'val s = "${if (x) "a,b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a, b)', 'val u = """', '  c', '""" + "${if (x) "a,b" else ""}"', ''].join('\n'));
     w('src/rawq.rs', ['let s = r#"say "hi,you" now"#;', ''].join('\n'));
     for (const n of NAMES) w(n, named(n, 20));
     g('mv', 'src/old"q".js', 'src/new"q".js'); w('src/new"q".js', named('src/old"q".js', 20));
@@ -1598,6 +1602,7 @@ function selfTest() {
     expect('spacing inside a Kotlin string nested in a template needs judgment', one('src/Nest.kt:1').result, wsJudge);
     expect('   and inside a string in a hole', one('src/Nest.kt:2').result, wsJudge);
     expect('   formatting after a closing triple quote is formatting', one('src/Nest.kt:5').result, 'unchanged since base');
+    expect('   spacing inside a string nested in a hole after a closing triple quote needs judgment', one('src/Nest.kt:8').result, wsJudge);
     const pat = 'if (a) x();\nelse return /a b/;';
     expect('the lexer reads a pattern after two words, as `else return /a b/`', lexLiterals(pat, LEX_JS)[pat.indexOf('a b') + 1], 1);
     expect('spacing inside a Rust raw string, past a quote in it, needs judgment', one('src/rawq.rs:1').result, wsJudge);
