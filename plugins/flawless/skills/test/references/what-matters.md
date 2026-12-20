@@ -18,6 +18,7 @@ onboarding/              the papers no run reads
   runs.tsv               one line per deep read: its date, readers, minutes and tokens
   draft/                 a page and area notes that wait for the user's yes
   replaced/<stamp>/      the page and notes an approval replaced
+  .approving/            only while an approval is under way, or stopped partway
 ```
 
 A run reads only `what-matters.md` and `areas/`. Nothing in `onboarding/` is a run's to read or write.

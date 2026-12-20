@@ -305,8 +305,14 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null, now = today() 
     const f = n.file;
     const rel = areaRel(areasDir, f);
     const nested = rel.split('/').length > 2;
+    const inIndex = page.areas.find((a) => a.rel === rel);
+    n.listed = Boolean(inIndex);
+    n.nested = nested;
+    const slug = `areas/${n.name ? slugOf(n.name) : path.basename(f, '.md')}.md`;
+    // One a page does not list may be kept aside (an archive): no run reads it, and it is never brought back unasked.
+    if (nested && !inIndex) { problems.push(`${f}:1: a file in a folder under areas/ that the Areas section does not list, so no run reads it: move it out of areas/, or to ${slug} and list it, as the user says`); continue; }
     if (!n.name) problems.push(`${f}:1: the first line is "# <the area's name>"`);
-    if (nested) problems.push(`${f}:1: an area note lives directly in areas/, not in a folder under it: move it to areas/${n.name ? slugOf(n.name) : path.basename(f, '.md')}.md and list that path`);
+    if (nested) problems.push(`${f}:1: an area note lives directly in areas/, not in a folder under it: move it to ${slug} and list that path`);
     else if (n.name && slugOf(n.name) + '.md' !== path.basename(f)) problems.push(`${f}:1: an area named "${n.name}" lives in ${slugOf(n.name)}.md`);
     if (!n.foldersLine) problems.push(`${f}:3: no "Folders:" line`);
     else if (!n.folders.length) problems.push(`${f}:${n.foldersLine}: "Folders:" names no path in backticks`);
@@ -336,10 +342,7 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null, now = today() 
     }
     if (!n.sections.some((s) => s.name === 'What matters')) problems.push(`${f}:1: no "## What matters" section`);
     n.lines.forEach((l, k) => { if (DASHES.test(l)) problems.push(`${f}:${k + 1}: a dash character: end the sentence or use a comma`); });
-    const inIndex = page.areas.find((a) => a.rel === rel);
-    n.listed = Boolean(inIndex);
-    n.nested = nested;
-    if (!inIndex) problems.push(`${pageFile}:1: the Areas section does not list \`${rel}\`${nested ? ', and no run reads it there' : ''}`);
+    if (!inIndex) problems.push(`${pageFile}:1: the Areas section does not list \`${rel}\``);
     else if (n.depth && inIndex.depth !== n.depth) problems.push(`${pageFile}:${inIndex.line}: says ${inIndex.depth}, but ${rel} says Depth: ${n.depth}`);
   }
   for (const a of page.areas) {
@@ -462,7 +465,7 @@ function cmdMatch(o) {
   for (const t of rulesOf(page.sections)) rule('page', t);
   for (const n of notes) if (n.name) for (const t of rulesOf(n.sections)) rule(n.name, t);
   for (const p of problems) console.log(`WARN: ${p}`);
-  if (existsSync(path.join(home, 'onboarding', APPROVING)) && existsSync(path.join(home, 'onboarding', 'draft', PAGE))) {
+  if (unfinished(home)) {
     console.log(`WARN: an approval of the draft did not finish (${path.join(home, 'onboarding', APPROVING)} is there), so the page and its notes may not match: /flawless:onboarding approve finishes it`);
   }
   if (base) for (const a of areas) for (const raw of a.folders) {
@@ -476,8 +479,8 @@ function cmdMatch(o) {
       // diff-size.sh lists a rename by its new path, or as a deletion and an addition when the user's git finds
       // no renames: either way the old path's area counts too, so git's rename setting never moves the ladder.
       const from = new Map(files.filter((f) => f.from).map((f) => [f.path, f.from]));
-      const src = counted.filter((f) => !TEST_PATH.test(f));
-      const owners = src.flatMap((f) => [f, from.get(f)].filter((p) => p && !TEST_PATH.test(p)).map((p) => ownerOf(p, areas)));
+      const src = counted.flatMap((f) => [f, from.get(f)]).filter((p) => p && !TEST_PATH.test(p));
+      const owners = src.map((p) => ownerOf(p, areas));
       const deep = [...new Set(owners.filter((a) => a && a.depth === 'deep').map((a) => a.name))];
       const allLight = src.length > 0 && owners.every((a) => a && a.depth === 'light');
       if (deep.length) console.log(`LADDER: up (${deep.join(', ')})`);
@@ -527,14 +530,19 @@ function copyTree(src, dst) {
   }
 }
 
-// The approval puts the new page and notes in place as one set. It first copies the draft's notes into
-// onboarding/.staging and renames that to onboarding/.approving (the mark that a swap may have begun). Then the
-// swap: the page it replaces is copied and the notes folder moved into replaced/<stamp>/, the staged notes move
-// into areas/, and the page is written over (a rename). Only then do the mark and the draft go. So a stop at any
-// point leaves the draft in place, `match` warns while the mark and the draft are both there, and approving
-// again finishes it; an error during the swap puts the old page and notes back.
-const STAGING = '.staging';
+// The approval puts the new page and notes in place as one set. It first copies the draft's notes, then its
+// page, into onboarding/.approving: once the page is there, the mark that a swap may have begun. Then the swap:
+// the page it replaces is copied and the notes folder moved into replaced/<stamp>/, the staged notes move into
+// areas/, and the page is written over. Only then do the mark and the draft go. So a stop at any point leaves
+// the draft in place, `match` warns while the draft is still the one the mark was made from, and approving again
+// finishes it; an error during the swap puts the old page and notes back.
 const APPROVING = '.approving';
+// True while an approval of the draft as it is now may have stopped partway.
+function unfinished(home) {
+  const mark = path.join(home, 'onboarding', APPROVING, PAGE);
+  const draft = path.join(home, 'onboarding', 'draft', PAGE);
+  try { return readFileSync(mark, 'utf8') === readFileSync(draft, 'utf8'); } catch { return false; }
+}
 
 function cmdApprove(o) {
   const home = need(o, 'home');
@@ -542,11 +550,10 @@ function cmdApprove(o) {
   const draftDir = path.join(papers, 'draft');
   const draftPage = path.join(draftDir, PAGE);
   const draftAreas = path.join(draftDir, 'areas');
-  const staging = path.join(papers, STAGING);
   const approving = path.join(papers, APPROVING);
   if (!existsSync(draftPage)) {
     // A mark with no draft is left by an approval that had finished its swap.
-    for (const d of [staging, approving]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* harmless without a draft */ } }
+    try { rmSync(approving, { recursive: true, force: true }); } catch { /* harmless without a draft */ }
     console.log(`NOT APPROVED: no draft at ${draftPage}`);
     return 1;
   }
@@ -563,12 +570,12 @@ function cmdApprove(o) {
 
   // 1. Stage. Nothing a run reads changes here.
   try {
-    for (const d of [staging, approving]) rmSync(d, { recursive: true, force: true });
-    mkdirSync(staging, { recursive: true });
-    if (existsSync(draftAreas)) copyTree(draftAreas, path.join(staging, 'areas'));
-    renameSync(staging, approving);
+    rmSync(approving, { recursive: true, force: true });
+    mkdirSync(approving, { recursive: true });
+    if (existsSync(draftAreas)) copyTree(draftAreas, path.join(approving, 'areas'));
+    copyFileSync(draftPage, path.join(approving, PAGE));
   } catch (e) {
-    for (const d of [staging, approving]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* reported below */ } }
+    try { rmSync(approving, { recursive: true, force: true }); } catch { /* reported below */ }
     console.log(`NOT APPROVED: the draft could not be staged in ${papers} (${first(e)}); the page and notes are as they were`);
     return 1;
   }
@@ -577,6 +584,8 @@ function cmdApprove(o) {
   let replaced = null;
   let oldOut = false;
   let newIn = false;
+  let firstPage = false; // no page and no link at all: one a failed swap wrote is removed
+  try { lstatSync(livePage); } catch { firstPage = true; }
   try {
     if (existsSync(livePage) || existsSync(liveAreas)) {
       replaced = replacedFolder(home);
@@ -589,6 +598,7 @@ function cmdApprove(o) {
     try {
       if (newIn) renameSync(liveAreas, path.join(approving, 'areas'));
       if (oldOut) renameSync(path.join(replaced, 'areas'), liveAreas);
+      if (firstPage) rmSync(livePage, { force: true });
       rmSync(approving, { recursive: true, force: true });
       if (replaced) rmSync(replaced, { recursive: true, force: true });
     } catch (e2) {
@@ -946,6 +956,14 @@ ${body}
       r = run(['match', '--home', home, '--range', `${moveBase}...HEAD`], repo);
       g(repo, 'config', '--unset', 'diff.renames');
       ok('   also when the user\'s git finds no renames', /LADDER: up \(Invoices\)/.test(r.out), r.out);
+      g(repo, 'checkout', '-q', moveBase);
+      g(repo, 'checkout', '-q', '-b', 'to-tests');
+      mkdirSync(path.join(repo, 'test/helpers'), { recursive: true });
+      g(repo, 'mv', 'src/billing/guard.js', 'test/helpers/guard.js');
+      g(repo, 'commit', '-q', '-m', 'the guard becomes a test helper');
+      const ladders = ['true', 'false'].map((v) => { g(repo, 'config', 'diff.renames', v); const x = run(['match', '--home', home, '--range', `${moveBase}...HEAD`], repo).out; return (/LADDER: [^\n]*/.exec(x) || [x])[0]; });
+      g(repo, 'config', '--unset', 'diff.renames');
+      ok('   and a file moved out of it into a test folder moves it up, renames found or not', ladders.every((l) => l === 'LADDER: up (Invoices)'), ladders.join(' / '));
     }
     g(repo, 'checkout', '-q', 'light');
 
@@ -961,7 +979,7 @@ ${body}
     put(path.join(deepHome, 'areas/archive/old.md'), note('Old', '`src/gone/`', 'normal', '- none yet\n\n## Must hold\n- An archived rule. (ruling: 2026-11-30)'));
     r = run(['match', '--home', deepHome, '--today', '2026-12-01'], repo);
     ok('match reads a listed note in a folder, with its rule, and warns', /AREA Shared \| normal/.test(r.out) && /RULE fresh \| said 2026-11-30 \| Shared \| A shared total/.test(r.out) && /WARN: .*shared\.md:1: an area note lives directly in areas\//.test(r.out), r.out);
-    ok('   and never one the page does not list, which it names', !/An archived rule/.test(r.out) && !/AREA Old \|/.test(r.out) && /WARN: .*does not list `areas\/archive\/old\.md`, and no run reads it there/.test(r.out), r.out);
+    ok('   and never one the page does not list, which it names', !/An archived rule/.test(r.out) && !/AREA Old \|/.test(r.out) && /WARN: .*archive\/old\.md:1: a file in a folder under areas\/ that the Areas section does not list, so no run reads it: move it out of areas\//.test(r.out), r.out);
 
     // An approval puts the page and notes in place as one set: a read-only folder leaves them whole, and a stop at
     // any file operation leaves a draft that approving again finishes, with match warning meanwhile.
@@ -1030,6 +1048,13 @@ ${body}
       if (setIs() !== 'new') left.push(`${k}: ${again.out.trim().split('\n').pop()}`);
     }
     ok(`an approval stopped at any of its ${ops} file operations is finished by approving again, and match warns of the ${mixedSeen} mixed states`, ops > 5 && mixedSeen > 0 && !left.length, left.join('; '));
+    // The mark speaks only for the draft it was made from: a new draft written after a stop is not called unfinished.
+    freshSet();
+    mkdirSync(path.join(unitHome, 'onboarding', '.approving'), { recursive: true });
+    copyFileSync(path.join(unitDraft, PAGE), path.join(unitHome, 'onboarding', '.approving', PAGE));
+    const warnsNow = /did not finish/.test(run(['match', '--home', unitHome], repo).out);
+    put(path.join(unitDraft, PAGE), readFileSync(path.join(unitDraft, PAGE), 'utf8') + '\n');
+    ok('match warns of a stopped approval only while the draft is the one it was made from', warnsNow && !/did not finish/.test(run(['match', '--home', unitHome], repo).out));
 
     // a folder that is gone is a warning for a run, never a stop
     put(path.join(home, 'areas/old-admin.md'), note('Old admin', '`src/removed/`', 'light (interview: owner, 2026-11-10)'));
