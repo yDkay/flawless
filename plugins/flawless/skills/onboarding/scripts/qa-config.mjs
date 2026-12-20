@@ -1520,9 +1520,28 @@ async function cmdSmoke(cfg, root, userArg) {
     const left = () => Math.max(1000, ready.timeoutMs - (Date.now() - t0));
     const orAway = (p) => Promise.race([p, state.away.then(() => { throw new Error('left this machine'); })]);
     let notReady = null;
+    let signInLost = null;
     if (ready.waitFor && !state.violation) {
-      await orAway(rawPage.locator(ready.waitFor).first().waitFor({ state: 'attached', timeout: left() })).catch(() => { notReady = `"${ready.waitFor}" never appeared`; });
+      // A lost session's sign-in page never shows a signed-in signal: once the page is quiet and asks for a sign-in, the
+      // visitor's question is asked at once rather than after the whole timeout. A page still fetching (a session being
+      // restored) is asked only once quiet, and the signal ends the wait whenever it shows.
+      let waiting = true;
+      const signal = orAway(rawPage.locator(ready.waitFor).first().waitFor({ state: 'attached', timeout: left() })).then(() => null, () => `"${ready.waitFor}" never appeared`);
+      const signInPage = (async () => {
+        for (const seen = new Set(); waiting; await new Promise((r) => setTimeout(r, 500))) {
+          if (!(await rawPage.waitForLoadState('networkidle', { timeout: 1000 }).then(() => true, () => false)) || !waiting || seen.has(rawPage.url())) continue;
+          seen.add(rawPage.url());
+          const said = await lostSession(browser, rawPage, cfg, ready).catch(() => null);
+          if (said) return said;
+        }
+        return null;
+      })();
+      const first = await Promise.race([signal.then((why) => ({ why })), signInPage.then((said) => (said ? { lost: said } : signal.then((why) => ({ why }))))]);
+      waiting = false;
+      notReady = first.why || null;
+      signInLost = first.lost || null;
     }
+    if (signInLost && !state.violation) { console.error(`smoke failed: ${who}: ${signInLost}`); return 2; }
     if (!notReady && ready.goneText && !state.violation) {
       await orAway(rawPage.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), ready.goneText, { timeout: left() }))
         .catch(() => { notReady = `"${ready.goneText}" was still on the page`; });

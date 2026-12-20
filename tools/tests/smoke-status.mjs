@@ -13,7 +13,8 @@
 // runs it in the browser group.
 //
 // And a sign-in that did not hold: smoke fails a ready page that gives the user the sign-in page a signed-out visitor
-// gets, and nothing else. login opens no page of its own, so it uses up no session.
+// gets, and nothing else, as a sign-in (exit 2) even while it waits for a signed-in ready signal, not after the timeout
+// as a page never ready (exit 3). login opens no page of its own, so it uses up no session.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -198,12 +199,15 @@ try {
   symlinkSync(realpathSync(runtime), path.join(home2, '.runtime'));
   const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public',
     'hash-held': '/#/dashboard', 'lost-hash': '/#/dashboard', 'lost-memory': '/#/dashboard', 'bang-held': '/bang#!/dashboard', 'lost-bang': '/bang#!/dashboard', 'root-held': '/', 'lost-root': '/', 'hash-old': '/#/old', 'hash-tabs': '/#/tabs', 'hash-slash': '/#/home/', anchor: '/dash#part',
-    'shell-500': '/shell-500', 'shell-held': '/shell-login', 'hash-restores': '/restores#/home', 'slow-restores': '/restores?ms=2500#/home', 'lost-restores': '/restores#/home', 'lost-shell': '/shell-login' };
+    'shell-500': '/shell-500', 'shell-held': '/shell-login', 'hash-restores': '/restores#/home', 'slow-restores': '/restores?ms=2500#/home', 'lost-restores': '/restores#/home', 'lost-shell': '/shell-login',
+    'signal-held': '/dash', 'lost-signal': '/dash', 'signal-restores': '/restores?ms=6000#/home' };
+  // A ready signal only a signed-in user sees, as setup advises: a lost session's sign-in page never shows it.
+  const waits = { 'signal-held': 'a[href="/out"]', 'lost-signal': 'a[href="/out"]', 'signal-restores': 'h1:text-is("/home")' };
   writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
   project: 'signs-in',
   match: { path: ${JSON.stringify(checkout)} },
   app: { baseURL: ${JSON.stringify(baseURL)}, start: 'none', ready: { path: '/dash', waitFor: 'main', goneText: null, timeoutMs: 15000 } },
-  users: { default: 'holds', list: ${JSON.stringify(Object.entries(routes).map(([id, p]) => ({ id, role: 'member', ready: { path: p } })))} },
+  users: { default: 'holds', list: ${JSON.stringify(Object.entries(routes).map(([id, p]) => ({ id, role: 'member', ready: { path: p, ...(waits[id] ? { waitFor: waits[id] } : {}) } })))} },
   async login({ context, page, user, baseURL }) {
     if (user === 'lost-memory') { await page.goto(baseURL); await page.evaluate(() => { signed = true; location.hash = '#/home'; }); return user; }
     await context.addCookies([{ name: 'sid', value: user.startsWith('lost') ? 'stale' : 'ok', url: baseURL }]);
@@ -233,6 +237,9 @@ try {
     ['a ready path / that a hash router moves to /#/home passes with no note', 'root-held', 0, /^ok: (?!.*note:)/m],
     ['a ready route a hash router moves to another route passes with its note', 'hash-old', 0, /note: the page ended on \/#\/home, not \/#\/old/],
     ['a hash router that shows its sign-in route while it restores the session passes with no note', 'hash-restores', 0, /^ok: (?!.*note:)/m],
+    ['a lost session with a signed-in ready signal gives 2 for the sign-in, not 3 for a page never ready', 'lost-signal', 2, lost('/dash', '/login')],
+    ['a signed-in ready signal that shows passes', 'signal-held', 0, held],
+    ['a session restored for 6 s on the sign-in route, then the signal, passes', 'signal-restores', 0, /^ok: (?!.*note:)/m],
     ['a page that shows the ready signal and moves on to a 500 during the look gives 2', 'shell-500', 2, /answered 500 \(after a redirect to \/ready\/500\)/],
   ];
   const vars = { ...env, QA_HOME: home2 };
