@@ -65,6 +65,7 @@ None of these are required. Running `/flawless:lite-test` or `/flawless:heavy-te
 | `qa` | Someone else wrote the branch | ✅ | ✅ |
 | `<PR number>` | Tests that PR, which must be checked out | ✅ | ✅ |
 | `<ticket id>` | Sets the ticket, otherwise found from the PR, branch or commits | ✅ | ✅ |
+| `base <branch>` | Measures your change from that branch, for a branch cut from another one than the PR's base or the config's `git.base`. `/flawless:test` takes it too | ✅ | ✅ |
 | `sweep` | Also looks for bugs the base already has ([when to use it](#when-to-use-sweep)) | ❌ | ✅ |
 | `retest` | Checks the fixes | ✅ | ✅ |
 | `retest <sha>` | Checks the fixes, reading the commits after that one | ✅ | ✅ |

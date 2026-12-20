@@ -2,7 +2,8 @@
 # base-ref.sh: the ref a QA run compares the branch against, by one rule.
 #
 #   base-ref.sh <remote> <base>      e.g. base-ref.sh origin main
-#   base-ref.sh --fetch <remote> [<ref>]
+#   base-ref.sh --named <remote> <base>    the base the user asked for
+#   base-ref.sh --fetch <remote> [<ref>]   e.g. --fetch origin refs/heads/my-branch
 #   base-ref.sh --self-test
 #
 # The first of these that exists wins:
@@ -36,12 +37,24 @@
 # another base: base-sha.mjs takes --guess with it. Neither is a stop. 2:
 # nothing exists to compare against, or a usage error.
 #
-# --fetch is every other fetch a skill makes before it reads the base: all of
-# <remote>'s branches, pruned, or the one <ref> (a fork's pull/7/head). It prints
-# nothing when it works, git's own words on stderr when it fails, and exits as
-# git fetch did. A failed plain `git fetch` would empty FETCH_HEAD, the record of
-# the user's own fetch; this one leaves it. One <ref> that came in empties it,
-# since that ref may hold newer base work.
+# --named: no other branch stands in for <base>, which may be written with its
+# <remote>/ too: the remote branch, else the local one (exit 0 when the remote
+# answered that it has none: a branch never pushed), else exit 2 with a line that
+# names it.
+#
+# --fetch is every other fetch a skill makes: the branches of <remote> the
+# clone's own refspecs cover, pruned, or the one <ref>. The prune goes by the
+# refspecs that fill refs/remotes/ alone: one for tags would make it delete the
+# tags only this clone has. A clone made with --single-branch or --depth covers
+# one branch, and its fetch works and leaves every other ref as it was, so the
+# branch under test is fetched as refs/heads/<branch>: into
+# refs/remotes/<remote>/<branch>, whatever the refspecs cover. When <remote> has
+# no such branch, that ref goes, as a prune would take it, a line says so, and
+# the exit is 0. Any other <ref> (a fork's pull/7/head) is brought in with no
+# ref of its own. It prints nothing when it works, git's own words on stderr when
+# it fails, and exits as git fetch did. A failed plain `git fetch` would empty
+# FETCH_HEAD, the record of the user's own fetch; this one leaves it. One <ref>
+# that came in replaces it, since that ref may hold newer base work.
 #
 # Run it from inside the repo. It fetches and reads; it changes no branch,
 # no working tree, and no config. FETCH_HEAD names the branch after a fetch that
@@ -86,10 +99,31 @@ last_fetch_has() {
 
 # --fetch <remote> [<ref>]
 fetch_all() {
-  if [ $# = 2 ]; then git_fetch "$1" "$2"; else git_fetch --prune "$1"; fi
-  code=$?
-  if [ $code != 0 ]; then echo "$said" >&2
-  elif [ $# = 2 ]; then : > "$(git rev-parse --git-path FETCH_HEAD)"; fi
+  case "${2-}" in
+    refs/heads/?*)
+      fetch_branch "$1" "${2#refs/heads/}" && return 0
+      code=$?
+      if echo "$said" | grep -q 'find remote ref'; then
+        echo "$1 has no branch ${2#refs/heads/}." >&2
+        # Only a ref of this exact name: on a disk that ignores letter case, Feature would delete feature's.
+        gone=refs/remotes/$1/${2#refs/heads/}
+        git for-each-ref --format='%(refname)' "$gone" | grep -qxF "$gone" && git update-ref -d "$gone"
+        return 0
+      fi ;;
+    ?*)
+      git_fetch "$1" "$2" && { : > "$(git rev-parse --git-path FETCH_HEAD)"; return 0; }
+      code=$? ;;
+    *)
+      # One refspec a line, split on newlines alone. With none of its own, nothing is pruned.
+      specs=$(git config --get-all "remote.$1.fetch" | grep -E '^\^|:refs/remotes/')
+      if [ -n "$specs" ]; then
+        set -f; IFS='
+'
+        git_fetch --prune "$1" $specs
+      else git_fetch --no-prune "$1"; fi && return 0
+      code=$? ;;
+  esac
+  echo "$said" >&2
   return $code
 }
 
@@ -103,6 +137,7 @@ say() {
 
 resolve() {
   remote=$1 base=$2
+  [ $named = 0 ] || base=${base#"$remote/"}
   has_remote=0
   git remote get-url "$remote" >/dev/null 2>&1 && has_remote=1
   if [ $has_remote = 1 ]; then
@@ -123,6 +158,8 @@ resolve() {
       say "refs/remotes/$remote/$base" "$remote/$base"
       return $code
     fi
+  fi
+  if [ $has_remote = 1 ] && [ $named = 0 ]; then
     branch=$(git symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)
     branch=${branch#"refs/remotes/$remote/"}
     [ -n "$branch" ] || branch=$(GIT_TERMINAL_PROMPT=0 git ls-remote --symref "$remote" HEAD 2>/dev/null \
@@ -144,11 +181,18 @@ resolve() {
     fi
   fi
   if git rev-parse --verify -q "refs/heads/$base" >/dev/null; then
-    if [ $has_remote = 1 ]; then why="$remote has no $base and no default branch"; else why="this repo has no remote $remote"; fi
+    if [ $named = 1 ] && [ $has_remote = 1 ]; then why="$remote/$base is not here"
+    elif [ $has_remote = 1 ]; then why="$remote has no $base and no default branch"; else why="this repo has no remote $remote"; fi
     echo "Base is the local $base branch, since $why: it may be stale." >&2
     say "refs/heads/$base" "$base"
+    [ $named = 0 ] || ! echo "${said-}" | grep -q 'find remote ref' || return 0
     [ -z "$(git remote)" ] || return 3
     return 0
+  fi
+  if [ $named = 1 ]; then
+    echo "There is no branch $base to measure from, on $remote or here. Name one that exists." >&2
+    [ $has_remote = 0 ] || echo "$said" | grep -q 'find remote ref' || echo "The fetch failed too: $said" >&2
+    return 2
   fi
   echo "No $remote/$base, no $remote/HEAD, and no local $base: nothing to compare against." >&2
   return 2
@@ -181,9 +225,15 @@ self_test() {
   g clone -q --single-branch --branch master "$t/up" "$t/single"
   want 'a single-branch clone fetches the named base' "$t/single" origin/release 0 '' origin release
   want 'a single-branch clone finds the default, with a note' "$t/single" origin/main 0 'origin has no develop branch: using origin/main' origin develop
+  want 'a base the user named' "$t/clone" origin/release 0 '' --named origin release
+  want '   written with its remote' "$t/clone" origin/release 0 '' --named origin origin/release
+  want '   never pushed: the local branch, exit 0' "$t/clone" feature 0 'since origin/feature is not here' --named origin feature
+  want '   nowhere: no default stands in, exit 2' "$t/clone" '' 2 'There is no branch develop to measure from' --named origin develop
   g clone -q "$t/up" "$t/offline"
   (cd "$t/offline" && g remote set-url origin "$t/gone")
   want 'a failed fetch keeps the remote ref, with a note, exit 3' "$t/offline" origin/main 3 'Could not fetch origin main' origin main
+  (cd "$t/offline" && g branch mine)
+  want 'offline, a named base only here: exit 3' "$t/offline" mine 3 'since origin/mine is not here' --named origin mine
   want 'offline, a base not here takes the default as it stands, exit 4' "$t/offline" origin/main 4 'there is no origin/develop here: using origin/main' origin develop
   # A failed fetch is confirmed by the last fetch here, when that one brought the base.
   g clone -q "$t/up" "$t/known"
@@ -222,6 +272,32 @@ self_test() {
     want '   one ref that came in unsettles it' "$t/all-$kind" origin/main 3 'it may be stale' origin main
     mv "$t/off" "$t/up"; PATH=$was
   done
+  # A clone whose own refspec covers one branch: the branch under test is fetched by its name.
+  (cd "$t/up" && g branch -f work main)
+  g clone -q --single-branch --branch main "$t/up" "$t/narrow"
+  (cd "$t/narrow" && g fetch origin +refs/heads/work:refs/remotes/origin/work && g tag mine && g config --add remote.origin.fetch '+refs/tags/*:refs/tags/*' && g config fetch.pruneTags true)
+  (cd "$t/up" && g checkout -q work && g commit -q --allow-empty -m 'the fix' && g checkout -q main)
+  # is: name, what git prints in the narrow clone, what it should print
+  is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: '$2', not '$3'"; fail=1; fi; }
+  in_narrow() { (cd "$t/narrow" && git "$@" 2>/dev/null); }
+  want '--fetch in a narrow clone' "$t/narrow" '' 0 '' --fetch origin
+  is '   and its prune left a tag only this clone has' "$(in_narrow tag -l mine)" mine
+  want '   the branch under test, by its name' "$t/narrow" '' 0 '' --fetch origin refs/heads/work
+  work=$(cd "$t/up" && git rev-parse work)
+  is '   and its ref is the pushed commit' "$(in_narrow rev-parse origin/work)" "$work"
+  mv "$t/up" "$t/off"
+  want '   a failed one keeps the exit and the words of git' "$t/narrow" '' 128 'does not appear to be a git repository' --fetch origin refs/heads/work
+  is '   and the ref' "$(in_narrow rev-parse origin/work)" "$work"
+  mv "$t/off" "$t/up"; (cd "$t/up" && g branch -D work)
+  want '   a branch the remote no longer has: exit 0, a line' "$t/narrow" '' 0 'origin has no branch work.' --fetch origin refs/heads/work
+  is '   and its ref is gone' "$(in_narrow rev-parse -q --verify refs/remotes/origin/work)" ''
+  (cd "$t/up" && g branch lower && cd "$t/narrow" && g fetch origin +refs/heads/lower:refs/remotes/origin/lower)
+  want '   a name in another letter case' "$t/narrow" '' 0 'origin has no branch Lower.' --fetch origin refs/heads/Lower
+  is '   leaves the ref of the real one' "$(in_narrow for-each-ref --format='%(refname)' refs/remotes/origin/lower)" refs/remotes/origin/lower
+  want '   one it never had' "$t/narrow" '' 0 'origin has no branch local-only.' --fetch origin refs/heads/local-only
+  (cd "$t/narrow" && g config --unset-all remote.origin.fetch && g config remote.origin.fetch '+refs/tags/*:refs/tags/*')
+  want '   with a refspec for tags alone' "$t/narrow" '' 0 '' --fetch origin
+  is '   the tag stays too' "$(in_narrow tag -l mine)" mine
   # Online, a fetch that brings the branch works whatever else the repo's settings add to it.
   g clone -q "$t/up" "$t/tags" && (cd "$t/up" && g tag nightly) && (cd "$t/tags" && g fetch --tags && g config remote.origin.tagOpt --tags)
   (cd "$t/up" && g commit -q --allow-empty -m more && g tag -f nightly)
@@ -267,5 +343,7 @@ if [ "${1:-}" = --fetch ]; then
   shift
   case $# in 1|2) fetch_all "$@"; exit;; *) usage;; esac
 fi
+named=0
+[ "${1:-}" != --named ] || { named=1; shift; }
 [ $# -eq 2 ] || usage
 resolve "$1" "$2"

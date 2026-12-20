@@ -13,7 +13,7 @@
 // working tree deleted, the old name of one it renumbered and a base migration the index lost do not, and a name
 // with accents or spaces prints as it is. Last, the base those migrations are read against: every document that
 // runs base-ref.sh says its exits 3 and 4 go on, every one that then runs base-sha.mjs says what they change, the
-// base check of lite-test and test fetches the branch it names, and no other fetch a run makes can empty the record
+// base check of all three runs never moves the base, and no other fetch a run makes can empty the record
 // of the user's own (FETCH_HEAD), which base-ref.sh reads. Prints ok <case> / FAIL <case>: ... per line, exit 1 on any.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -81,19 +81,20 @@ const FLAGS = /\b3\b.{0,160}`--stale`.{0,160}`--guess`/;
 for (const f of both) check(`${f} passes base-ref.sh's exits 3 and 4 to base-sha.mjs`, FLAGS.test(flat(read(f))) || (f.includes('/heavy-test/') && /hosts\.md, The base sha/.test(flat(read(f)))) || (/lite-test\/references\/retest/.test(f) && /as item 4 reads/.test(flat(read(f)))), 'it names neither the two flags nor the rule in hosts.md or step 0');
 // A failed plain fetch empties FETCH_HEAD, and with it the record of the fetch the user made to settle the base.
 // So the fetches that come before the base is read go through base-ref.sh --fetch, which a git before 2.29 can run too.
-const AUDIT = 'shared/references/phase-3-audit.md';
-for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) if (f !== AUDIT) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
-// The audit fetches the branch alone, after the base was read: a plain fetch, so what came in is on the record.
-check('the audit fetches the branch with a plain fetch', flat(read(AUDIT)).includes('`git fetch -q <remote> <branch>`'), 'an unrecorded fetch makes a later offline base certain and wrong');
+for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
+// The audit fetches the branch alone, after the base was read: --fetch records what came in, so a later offline base
+// is never certain and wrong.
+check('the audit fetches the branch through base-ref.sh --fetch', flat(read('shared/references/phase-3-audit.md')).includes(`scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'\``), 'its fetch is gone or written another way');
 for (const f of ['onboarding/SKILL.md', 'test/SKILL.md']) check(`${f} fetches through base-ref.sh --fetch`, read(`plugins/flawless/skills/${f}`).includes('scripts/base-ref.sh" --fetch <remote>'), 'its fetch is gone or written another way');
 for (const k of ['heavy', 'lite']) {
   const s = flat(read(`plugins/flawless/skills/${k}-test/references/retest.md`));
   check(`${k} retest fetches through base-ref.sh --fetch`, s.includes('scripts/base-ref.sh" --fetch <remote>`'), 'its fetch is gone or written another way');
   check(`${k} retest: the base is read again after a fetch the user made`, /fetch[^.]{0,120}`base-ref\.sh`[^.]{0,30}(?:again|once more)|`base-ref\.sh` and `base-sha\.mjs` again/.test(s), 'a resumed round keeps an uncertain base');
 }
-for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md']) {
-  const s = flat(read(f)), i = s.indexOf('**The base check**'), part = s.slice(i, s.indexOf('git rev-list --count <its sha>', i));
-  check(`${f}: the base check fetches <x> before it reads its base`, i >= 0 && /base-ref\.sh" <remote> '<x>'.*base-sha\.mjs" '<the ref it printed>'.*the flag of its exit/.test(part), 'the base check reads a branch nothing fetched');
+for (const f of ['plugins/flawless/skills/lite-test/SKILL.md', 'plugins/flawless/skills/test/SKILL.md', 'shared/references/hosts.md']) {
+  const s = flat(read(f));
+  check(`${f}: the base is the one the user names, else the PR's, else the config's`, /names \(`base <x>`.{0,40}\), else the PR's base(?: branch)?, else .{0,30}git\.base/.test(s) && /`--named` before `<remote>`/.test(s), 'the order is gone, or a named base can be stood in for');
+  check(`${f}: a nearer branch is named and never becomes the base`, /nearer-base\.mjs" <remote> .{0,400}The base never moves for it/.test(s) && !/base becomes|never counts as hit/.test(s), 'the base check moves the base again, or is gone');
 }
 check("setup asks with the scope and writes it above pending", /committed or not, since a run tests the working tree as it is/.test(setup.join('\n')) && /comment above `pending`/.test(gen), 'question 8 or step 4 lost the scope line');
 

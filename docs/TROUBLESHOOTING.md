@@ -54,7 +54,7 @@ In Auto mode Claude Code checks each call. A run's browsers sign in to your loca
 
 ## No pull request is read
 
-`gh` is missing or not signed in: run `gh auth login` (`glab auth login` for GitLab).
+`gh` is missing or not signed in: run `gh auth login` (`glab auth login` for GitLab). Until then a run measures your change from the config's `git.base`; when your branch was cut from another one, add `base <branch>` to the command.
 
 ## A video says `NOT RUN` for ffmpeg
 

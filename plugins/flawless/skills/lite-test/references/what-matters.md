@@ -215,7 +215,7 @@ A round that read a page writes the block of 6.7 into its record with its own co
 
 The first-pass runs form a ladder, smallest first. the `test` skill's own list (its section The paths) is the one place the ladder is written, so a run added between two others changes that list and nothing here. The page never names a run: it only marks areas `deep`, `normal` or `light`.
 
-`match` ends with a `LADDER:` line when the script that sizes a change sits beside it (test and lite-test):
+`match` ends with a `LADDER:` line when the script that sizes a change sits beside it. Only `test` and `lite-test` use it: a heavy run and a re-test ignore it.
 
 - `LADDER: up (<areas>)`: the change touches a `deep` area. It moves the pick to the top of the ladder only when an area is **hit**: a hunk under its folders changes what runs, by the same test as a Stakes folder, in a file that can cause what the note's `What matters` lines guard.
 - `LADDER: down (<areas>)`: every counted source file of the change, test files aside, sits in a `light` area. It moves the pick one step down only when the pick was above the bottom for its size alone: no Stakes folder is hit, and no changed function is widely used.

@@ -12,9 +12,11 @@ changes:
   it printed, written out as it printed it, and each stderr line it
   printed goes on the code-check message. With
   `retestHead=remote-fast-forward`,
-  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first (every
-  branch, so the branch's remote head is current; never a plain
-  `git fetch`: a failed one loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first, then
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'`,
+  since a narrow clone's own fetch may not cover the branch: "the fetch"
+  below is this second one (never a plain `git fetch`: a failed one
+  loses the record of the user's own). Nothing below fetches the branch again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and
@@ -76,7 +78,13 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   `base-sha.mjs` with `--head <head sha>`, read as item 4 reads its
   exit (with the base uncertain, R3 applies no migration and each
   dispatch's base sha says `base uncertain`). Every read below uses it,
-  never the tip of `<base ref>`.
+  never the tip of `<base ref>`. When neither the user nor a PR names the
+  base, and the bugfix prompts of the record found below name another
+  (`base <x> at merge base`), run item 3's `base-ref.sh --named` on
+  `<x>`, read the base sha again, and say on the code-check message:
+  `Base: <x>, as in the last run. To measure from <base>, run again with "base <base>".`
+  On its exit 2, `<x>` is gone: keep item 3's base and say so, never a
+  stop.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved
@@ -209,9 +217,11 @@ needs both a code finding from a fresh subagent and a runtime re-test.
 
 ## R1. The delta and the developer's notes
 
-- **The delta** is the branch's own commits since the anchor:
-  `git log --no-merges --format='%h %aI %an %s' <anchor>..<head sha> ^<base sha>`
-  (a merge from the base adds nothing). Its size:
+- **The delta** is the branch's own commits since the anchor, a merge
+  only for what was changed by hand in it (a conflict resolved, a line
+  edited):
+  `bash "<skill>/scripts/diff-size.sh" --log --commits <anchor> <base sha> <head sha>`
+  (a merge with no file under it adds nothing). Its size:
   `bash "<skill>/scripts/diff-size.sh" --commits <anchor> <base sha> <head sha>`.
   With R0's base uncertain, base commits merged into the branch after
   its fork may count in; say so in one line. In
@@ -262,12 +272,14 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   against is `set aside`, with the record's words, and the rest stand
   for this round's new findings. Each result goes on the code-check
   message.
-- **Empty delta.** With no note (a quoted outcome line of the fix
+- **Empty delta**: the size reads `source files 0` and `left out 0 files`,
+  with nothing on stderr. With no note (a quoted outcome line of the fix
   chain counts as one here, so a group the chain left `not reproduced`
   or `blocked` is re-tested): in `remote-fast-forward`, when step 0's
   fetch failed and this retest has not paused for a fetch yet, pause,
-  asking the user to run `git fetch --prune <remote>` in their own
-  terminal (it can usually reach the remote) and say "continue"; on the
+  asking the user to run
+  `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+  in their own terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
   (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha
   read again). Never a second fetch pause. Otherwise
@@ -291,7 +303,7 @@ options, and go on only on a yes to the retest.
 one message, general-purpose, on the session's model (SKILL.md,
 Model), before the
 checkout moves or any browser opens. They read the delta through git
-refs at the fixed head (`git log -p --no-merges <anchor>..<head sha> ^<base sha>`,
+refs at the fixed head (`bash "<skill>/scripts/diff-size.sh" --patch --commits <anchor> <base sha> <head sha>`,
 `git show <head sha>:<path>`), never the working tree, except the
 uncommitted edits R1 named.
 
@@ -434,34 +446,42 @@ fast-forward never lands on a head the code check did not read; at most
 once, as for `local-head`. Then:
 
 - `git branch --show-current` must be the branch under re-test; another
-  branch: pause with `git checkout <branch>` and `git pull --ff-only`,
-  for the user to run.
+  branch: pause with `git checkout --no-overwrite-ignore <branch>`, for
+  the user to run.
 - When `git merge-base --is-ancestor HEAD <head sha>` succeeds and
   `git rev-list --count HEAD..<head sha>` is above zero, note the
   checkout's head (`git rev-parse --short HEAD`) as `<old head>`, written
   into later commands as the plain value it prints (a shell variable
   set here is empty in a later Bash call), then run
-  `git merge --ff-only <head sha>` (never a pull of your own: its
-  second fetch could move the head past what the code check read). Zero:
-  the checkout already is the head.
+  `git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>`
+  (never a pull, and never without the flags, which make git refuse
+  where it would write over a local file; on a git before 2.27, leave
+  out `--no-autostash`). Zero: the checkout already is the head.
 - When `--is-ancestor` fails, R0's anchor check tells the two cases
   apart: the history was rewritten (the anchor is not in `<head sha>`'s
   history): pause with
-  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, for the
-  user to run only after they confirm nothing local is worth keeping;
+  `git checkout --no-overwrite-ignore -B <branch> <head sha>`, for the
+  user to run only after they confirm no local commit is worth keeping;
   otherwise the local branch carries unpushed commits: pause listing
   `git log <head sha>..HEAD --oneline` with
-  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>`,
-  never the bare reset. Never force anything yourself.
+  `git branch <branch>-local && git checkout --no-overwrite-ignore -B <branch> <head sha>`,
+  never that checkout alone. Never a `git reset --hard`: it writes over
+  local files, where the checkout refuses. Never force anything yourself.
 - When the merge refuses because a locally modified file is one it would
   change: pause with git's message, the file names, and the user's two
   commands, their call: `git stash` (the edit comes back with
   `git stash pop` after the merge) or `git checkout -- <file>` (the edit
-  is dropped), then `git merge --ff-only <head sha>`; on resume, compare
+  is dropped). On resume, compare
   the heads again and, when `HEAD` is still behind, run the merge
   yourself.
-- Every command a pause here hands over starts with
-  `git fetch --prune <remote>` when step 0's fetch failed and the user
+- When it refuses because of a file git does not track (its message
+  says `untracked`), often one git ignores: it may be the only copy, and neither command
+  above moves it. Pause with git's message and, per path,
+  `mv -n '<path>' ~/'<a name made from the whole path>.before-<head sha>'`, and say
+  that the app then reads the branch's file. Never `git stash -a`, which
+  takes every ignored file, `.env` included.
+- Every command a pause here hands over starts with R1's fetch command
+  when step 0's fetch failed and the user
   has not fetched since. On the answer to any pause in R3, start R3
   again from the head compare above (with the base uncertain and their
   fetch run, `base-ref.sh` and the base sha first, once more), since their commands may have moved

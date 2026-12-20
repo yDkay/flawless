@@ -148,6 +148,15 @@ changing one.
   `scripts/base-ref.sh` trusts a ref the repo's last fetch brought, since
   nothing newer came in after it, so the fetch that comes before it (its
   `--fetch`) leaves that record alone when it fails.
+  Which branch is the base is never guessed from history: the one the
+  user names (`base <x>`), else the PR's, else the config's. A branch
+  merged into this one may be its parent or a child merged back, with the
+  same commits either way, so `scripts/nearer-base.mjs` names it with both
+  sizes and the user decides. A base too far shows itself in the size; one
+  too near would hide the branch's own work. A re-test's delta is the
+  branch's own commits, so a fix that came in through the base is not in
+  it for lite and the judge; heavy compares the two diffs of the branch,
+  so it can still re-test for one.
   Before any model judges blame, the attribution helper
   (`scripts/attribute.mjs`) says whether each cause line sits in a hunk
   this branch changed (`introduced`) or was already on the base
