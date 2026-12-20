@@ -943,6 +943,9 @@ async function selftest() {
     if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
     // A page whose frame fails, and one that fails until it is warm.
     if (req.url === '/framed') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Reports</h1><iframe src="/error.html"></iframe></body></html>'); return; }
+    // A ready page with a widget that never answers, and such a widget on a page under test.
+    if (where === '/widget') { req.socket.destroy(); return; }
+    if (where === '/widgets') return html(res, 200, `<h1>Dashboard</h1><iframe src="/widget"></iframe>${cookieOf(req, 'user') ? '<div id="signed-in"></div>' : ''}`);
     if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
     const [, who, token] = /(?:^|; )sess=(\w+)\.(\d+)/.exec(req.headers.cookie || '') || [];
     const to = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
@@ -1139,6 +1142,11 @@ async function selftest() {
       // A ready page that sends a signed-in user elsewhere is named as such, not as a lost sign-in.
       signInConfig({ ready: "{ path: '/to-orders', waitFor: null, goneText: null, timeoutMs: 3000, allowStatus: [] }" });
       await expectRun('a ready page that sends the user elsewhere says so', process.execPath, replayOf(clip('ready-moves', 'pass', removed)), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to /orders (set ready.path to the signed-in page)', 'could not tell whether the app is up'] });
+      // A frame of the ready page that fails says nothing of the app.
+      const crashed = "await check('The report shows', async () => { await expect(page.getByRole('heading', { name: 'Report' })).toBeVisible({ timeout: 300 }); });";
+      signInConfig({ ready: "{ path: '/widgets', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }" });
+      await expectRun('a widget of the ready page that never answers does not make the app look down', process.execPath, replayOf(clip('ready-widget', 'bug', crashed, "start: '/error.html', ready: false,")), { has: ['RESULT: REPRODUCED', '/error.html answered 500'] });
+      await expectRun('a check inside a frame that never answered says so', process.execPath, replayOf(clip('frame-gone', 'pass', "await check('No Pay', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Pay' })).toHaveCount(0, { timeout: 300 }); });", "start: '/widgets',")), { has: ['RESULT: VERIFIED', 'NOTE: check "No Pay" looked inside a frame, and a frame of that page /widget did not load'] });
       // A health check that reads the ready page itself: a server that still answers it is up.
       signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
       dashDown = true;

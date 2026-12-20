@@ -70,7 +70,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
 // 5: loginAs() gives the next user a new document and an empty tab, whatever the start page's address, and closes the
 //    other tabs, whose use after it is a SCRIPT ERROR; the start page loads anew after setup too; a tab the app opened is
-//    judged on its own answer, whatever its address reads by then.
+//    judged on its own answer, whatever its address reads by then; a frame of the ready page that fails says nothing of
+//    the app.
 const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
@@ -1086,7 +1087,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (r.request().isNavigationRequest() && isLocalHttp(r.url())) origins.add(new URL(r.url()).origin);
       keep(r.request(), { status: r.status(), url: r.url() });
     });
-    // A frame's own document, when it answered an error: a page's status says nothing of what its frames show.
+    // A frame's own document, when it answered an error or did not load: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
     context.on('response', (r) => {
       try {
@@ -1097,7 +1098,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     });
     context.on('requestfailed', (req) => {
       const why = (() => { try { return req.failure()?.errorText || 'failed'; } catch { return 'failed'; } })();
-      if (!/ERR_ABORTED/.test(why)) keep(req, { failed: why.replace(/^net::/, ''), url: req.url() });
+      if (/ERR_ABORTED/.test(why)) return;
+      keep(req, { failed: why.replace(/^net::/, ''), url: req.url() });
+      try { if (req.isNavigationRequest() && req.frame().parentFrame()) frameDocs.set(req.frame(), `${pathOfURL(req.url())} did not load (${why.replace(/^net::/, '')})`); } catch { /* a frame that is gone */ }
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
@@ -1171,7 +1174,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         let last = null;
         let failed = null;
         p.on('response', (x) => { try { if (x.request().isNavigationRequest() && x.frame() === p.mainFrame()) last = x; } catch { /* a frame that is gone */ } });
-        p.on('requestfailed', (x) => { try { if (x.isNavigationRequest() && !/ERR_ABORTED/.test(x.failure()?.errorText || '')) failed = x.failure()?.errorText; } catch { /* a frame that is gone */ } });
+        // The page itself, as above: a frame in it that fails (a widget's service that is not started) says nothing of the app.
+        p.on('requestfailed', (x) => { try { if (mainNav(x) === p && !/ERR_ABORTED/.test(x.failure()?.errorText || '')) failed = x.failure()?.errorText; } catch { /* a frame that is gone */ } });
         const t0 = Date.now();
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
