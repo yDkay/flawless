@@ -111,8 +111,8 @@ done' 20 "echo x >> '$t/tries'; test \$(wc -l < '$t/tries') -ge 2 && echo done |
   said=$(PATH=$t/clock:$PATH sh "$0" 1 'echo tried; exit 7')
   case "$said" in *'(last check exit 7)
 tried') echo 'ok   a bound that is over before the first try still gets that try';; *) echo "FAIL a bound that is over before the first try still gets that try ($said)"; fail=1;; esac
-  n=$(sh "$0" 9 'head -c 3000000 /dev/zero | tr "\0" x' | wc -c)
-  if [ "$n" -gt 1000000 ] && [ "$n" -lt 1001000 ]; then echo 'ok   no more than 1 MB of output is read'; else echo "FAIL no more than 1 MB of output is read (got $n bytes)"; fail=1; fi
+  sh "$0" 9 'head -c 3000000 /dev/zero | tr "\0" x; echo; echo the error' > "$t/out"; n=$(wc -c < "$t/out")
+  if [ "$n" -gt 900000 ] && [ "$n" -lt 1001000 ] && [ "$(tail -n 1 "$t/out")" = 'the error' ]; then echo 'ok   of an output over 1 MB, the end is printed'; else echo "FAIL of an output over 1 MB, the end is printed (got $n bytes, the last: $(tail -c 40 "$t/out"))"; fail=1; fi
   mkdir "$t/tmp"; TMPDIR=$t/tmp sh "$0" 5 'echo out' >/dev/null
   if [ -z "$(ls -A "$t/tmp")" ]; then echo 'ok   no temporary file is left'; else echo "FAIL a temporary file is left: $(ls -A "$t/tmp")"; fail=1; fi
   sleep 4
@@ -197,8 +197,8 @@ while :; do
   [ "$f" = /dev/null ] || rm -f "$f"
   bounded "$t" >&3 2>&3 3>&- 4<&-
   rc=$?
-  # 50 lines, so blank ones at the end leave 5 to print. The cap is for a child that writes as fast as tail reads.
-  out=$(tail -n 50 <&4 | head -c 1000000)
+  # The last 1 MB. head is for a child that writes as fast as tail reads, which would never end.
+  out=$(tail -c 1000000 <&4 | head -c 1000000)
   if [ "$rc" = 0 ]; then
     echo "qa-wait: ready after $(( $(date +%s) - start )) s"
     [ -n "$out" ] && printf '%s\n' "$out" | tail -n 5
