@@ -1949,7 +1949,8 @@ function migrationsNamed(names, text) {
 // Applies the migrations this branch adds that the database has not recorded, with the config's own two
 // commands (app.migrate), so a run never pauses to ask for them. Only when data.belowUiWrites allows
 // writes; a repo config reaches here only once approved (locate). One apply at a time per project (the
-// project lock above; pending is read once without it, to return at once when nothing is pending, and again
+// project lock above; pending is read once without it, to return at once when nothing is pending (but beside an
+// apply that runs), and again
 // under it, so a list read while another run applied is never used), and every outcome lands in
 // <project home>/migrations.log. --dry-run and a read-only config only read the list, without the lock.
 //
@@ -1974,7 +1975,8 @@ function migrationsNamed(names, text) {
 // and one whose files hold another text by the end of apply (written after its APPLIED line) is the same doubt. Every
 // later migrate that finds the checkout holding such a file, whatever the base is by then, says so in a note, and no
 // failure beside it is the branch's, until the file holds the recorded text again, the name is applied again, or its
-// lines are deleted. Nothing is undone.
+// lines are deleted. Nothing is undone. With none pending while another migrate's apply runs, migrate waits for its
+// lock, as with names pending, so it reads what that one logged.
 // Exit 0: none pending, or every one applied. 1: a migration failed (its FAILED line). 2: the commands could
 // not tell or did not finish, pending printed a list the loader cannot read (a line that is not one name,
 // a name twice, or more than it keeps), the checkout is not, or did not stay, the run's, or the database may hold
@@ -2160,13 +2162,15 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     return old.map(([n]) => n);
   };
   const nonePending = () => { console.log('none pending'); oldDoubts(); return 0; };
+  // Another migrate of this project whose apply runs now logs what it found only when that ends.
+  const applyingNow = () => { const o = lockOwner(lock); return !!o && o.applying === true && lockState(lock) === 'held' && (o.host !== os.hostname() || pidAlive(o.pid)); };
   try {
     // A first read without the lock: with nothing pending, or a list it cannot read, there is nothing to
-    // wait for, so a run on another branch never waits on this project's apply.
+    // wait for, so a run on another branch never waits on this project's apply, but for one that applies now.
     const first = await readSteady(track);
     await settle();
     if (!first.names) { console.log(first.line); return first.code; }
-    if (!first.names.length) return nonePending();
+    if (!first.names.length && !applyingNow()) return nonePending();
     try { held = await takeLock(lock, owner, 60000); } catch (e) { console.log(`UNKNOWN cannot take the lock ${lock}: ${firstLine(e)}; nothing applied`); return 2; }
     await settle();
     if (!held) {
@@ -2191,6 +2195,8 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     await settle();
     if (gone0) { console.log(`${gone0}; nothing applied; ${back}`); return 2; }
     names = p.names;
+    // In the lock's owner file as apply starts, for a migrate that finds none pending meanwhile (applyingNow).
+    owner.applying = true;
     const r = await runShell(`${m.apply} ${names.map(sh).join(' ')}`, { cwd: root, timeoutMs: applyMs, env, onChild: track, onLine: hear });
     await settle();
     const missing = names.filter((n) => !said.applied.has(n));
@@ -3753,6 +3759,22 @@ done; exit 0
     run('with nothing pending, migrate does not wait for another apply\'s lock', ['migrate', migBase], { ...migAs(), has: ['none pending'] });
     migCheck('with nothing pending, migrate returns at once', Date.now() - t0 < 20000, `it took ${Math.round((Date.now() - t0) / 1000)} s`);
   }
+  // Beside a migrate whose apply runs now, an empty list waits for its lock, then reads what that one logged.
+  migReset();
+  put(path.join(migCo, 'db', '009_x.sql'), 'x\n');
+  mkdirSync(migLock);
+  writeFileSync(path.join(migLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'live', child: null, applying: true }));
+  {
+    const a = migSpawn();
+    await new Promise((r) => setTimeout(r, 1500));
+    const waited = a.child.exitCode === null;
+    appendFileSync(path.join(migHome, 'migrations.log'), `${new Date().toISOString()}\tabc1234\tapplied, its file changed\t009_x.sql\tfiles:["db/009_x.sql"]\n`);
+    rmSync(migLock, { recursive: true, force: true });
+    const ra = await a.done;
+    migCheck('with nothing pending beside a migrate whose apply runs, migrate waits for it and reads what it found', waited && ra.code === 0 && /^none pending\nnote: 009_x\.sql was applied at /.test(ra.o()), `${waited ? 'waited' : 'did not wait'}; exit ${ra.code}; ${ra.o()}`);
+  }
+  rmSync(path.join(migCo, 'db'), { recursive: true, force: true });
+  rmSync(path.join(migHome, 'migrations.log'), { force: true });
   migReset('001_a.sql');
   mkdirSync(migLock);
   const old = new Date(Date.now() - 31 * 60000);
