@@ -175,7 +175,7 @@ A run that read a page writes this block into its record, after the sections it 
 <each held-back Minor in full, as its bug comment entry would read, then `Line: "<the page line>" (<its source>)`; or none>
 ```
 
-The `**Page tally:**` line keeps exactly that wording, since `/flawless:onboarding gain` reads it. The script's `WARN:` lines go under the block.
+The `**Page:**` and `**Page tally:**` lines keep exactly that wording, since `/flawless:onboarding gain` reads them: the date on the first says which page the run read. The script's `WARN:` lines go under the block.
 
 ### 6.8 Proposing a line
 

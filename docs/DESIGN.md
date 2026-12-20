@@ -619,7 +619,7 @@ names one. `shared/references/what-matters.md` is the contract.
   message, and filed on `put back <n>`. A project that wants every
   Minor filed sets `pageMinors: 'mark'`. Every run that read a page
   writes one fixed tally line, which `/flawless:onboarding gain` adds
-  up: what the page added, what it held back, and what a later round
+  up for the page as it was last approved: what the page added, what it held back, and what a later round
   still called a miss.
 - **Areas are product parts with folders.** A script matches the
   changed files to each note's folders, the longer path winning, and a

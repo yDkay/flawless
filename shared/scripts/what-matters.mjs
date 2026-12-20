@@ -21,8 +21,10 @@
 //       and moves the draft into place with `Approved <today>.` on its status line. The page keeps
 //       its mode, and a page that is a link stays one: the file it names is written.
 //   what-matters.mjs gain --home <project home>
-//       Adds up the `**Page tally:**` lines of the run records written since the page was
-//       approved, and counts the defects a re-test labelled as missed by an earlier pass.
+//       Adds up the `**Page tally:**` lines of the runs that read the page as it was last
+//       approved, and counts the defects their re-tests labelled as missed by an earlier pass.
+//       A record's `**Page:**` line says which approval its run read (with none, the file's own
+//       date decides). Runs that read an earlier page are added up on a line of their own.
 //   what-matters.mjs size --ref <sha>
 //       Sizes the repo at that commit for the deep read's plan: files by folder, the tests,
 //       the documents, and where a year of fix commits piled up. Run it from the repo root.
@@ -498,6 +500,7 @@ function cmdApprove(o) {
 // ---------- gain ----------
 
 const TALLY = /\*\*Page tally:\*\*\s*cases added (\d+); found by them (\d+) Blocker, (\d+) Serious, (\d+) Minor; ranks using the page (\d+); intended calls (\d+); held back (\d+); marked low (\d+); put back (\d+); proposed (\d+); grounded by a rule (\d+)/;
+const READ = /\*\*Page:\*\*[^\n]*\bapproved (\d{4}-\d{2}-\d{2})/;
 const MISSED = /\((missed in (?:the|my) first pass|missed in an earlier round)\)\s*$/;
 
 function cmdGain(o) {
@@ -507,6 +510,7 @@ function cmdGain(o) {
   const page = parsePage(pageFile);
   const tickets = path.join(home, 'tickets');
   const rows = [];
+  const earlier = [];
   const missed = [];
   const since = page.approved || '0000-00-00';
   if (existsSync(tickets)) for (const t of readdirSync(tickets).sort()) {
@@ -519,21 +523,25 @@ function cmdGain(o) {
       const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const text = readFileSync(file, 'utf8');
       const m = TALLY.exec(text);
-      if (m) rows.push({ date, ticket: t, record: f, n: m.slice(1).map(Number) });
-      if (date >= since) {
-        const k = text.split(/\r?\n/).filter((l) => /^(#{2,4}\s|\d+\.\s)/.test(l) && MISSED.test(l)).length;
+      const mine = ((READ.exec(text) || [])[1] || date) >= since;
+      if (m) (mine ? rows : earlier).push({ date, ticket: t, record: f, n: m.slice(1).map(Number) });
+      if (mine) {
+        // A heavy-test round's record names each new defect twice, in its comment and in its appendix: by number, once.
+        const k = new Set(text.split(/\r?\n/).filter((l) => /^(#{2,4}\s|\d+\.\s)/.test(l) && MISSED.test(l)).map((l) => (/^[^\p{L}\d]*(\d+)\.\s/u.exec(l) || [l, l])[1])).size;
         if (k) missed.push({ ticket: t, record: f, k });
       }
     }
   }
-  if (!rows.length) console.log(`GAIN: no run has read the page yet (approved ${page.approved || 'never'})`);
+  const add = (list) => list.reduce((s, r) => s.map((v, i) => v + r.n[i]), new Array(11).fill(0));
+  const old = add(earlier);
+  const before = earlier.length ? `EARLIER PAGES: ${earlier.length} run${earlier.length === 1 ? '' : 's'} read a page approved before, not in the numbers below: cases added ${old[0]}, found B/S/M ${old[1]}/${old[2]}/${old[3]}, held back ${old[6]}, put back ${old[8]}, by a rule ${old[10]}` : '';
+  if (!rows.length) console.log(`GAIN: no run has read the page yet (approved ${page.approved || 'never'})${before ? `\n${before}` : ''}`);
   else {
     rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    console.log(`GAIN: ${rows.length} run${rows.length === 1 ? '' : 's'} read the page (approved ${page.approved || 'never'})`);
+    console.log(`GAIN: ${rows.length} run${rows.length === 1 ? '' : 's'} read the page (approved ${page.approved || 'never'})${before ? `\n${before}` : ''}`);
     console.log(['date', 'ticket', 'record', 'cases added', 'found B/S/M', 'ranks', 'intended', 'held back', 'marked low', 'put back', 'proposed', 'by a rule'].join('\t'));
-    const sum = new Array(11).fill(0);
+    const sum = add(rows);
     for (const r of rows) {
-      r.n.forEach((v, i) => { sum[i] += v; });
       console.log([r.date, r.ticket, r.record, r.n[0], `${r.n[1]}/${r.n[2]}/${r.n[3]}`, r.n[4], r.n[5], r.n[6], r.n[7], r.n[8], r.n[9], r.n[10]].join('\t'));
     }
     console.log(['TOTAL', '', '', sum[0], `${sum[1]}/${sum[2]}/${sum[3]}`, sum[4], sum[5], sum[6], sum[7], sum[8], sum[9], sum[10]].join('\t'));
@@ -811,6 +819,13 @@ ${body}
     r = run(['gain', '--home', home], repo);
     ok('gain adds the tallies up', /GAIN: 2 runs read the page/.test(r.out) && /TOTAL\t\t\t3\t0\/1\/2\t1\t1\t3\t2\t1\t1\t1/.test(r.out), r.out);
     ok('gain counts the defects a re-test called missed', /MISSED: 1 defect a re-test labelled/.test(r.out), r.out);
+
+    const block = (approved, n, extra = '') => `# x\n${extra}\n## What-matters page\n**Page:** \`x\`, approved ${approved}; notes read: none.\n**Page tally:** cases added ${n}; found by them 0 Blocker, 0 Serious, 0 Minor; ranks using the page 0; intended calls 0; held back 0; marked low 0; put back 0; proposed 0; grounded by a rule 0\n`;
+    put(path.join(home, 'tickets/PROJ-4/reports/report-1111111.md'), block('2026-01-05', 90, '### 🟡 3. Old (missed in the first pass)\n'));
+    put(path.join(home, 'tickets/PROJ-5/reports/report-2222222.md'), block(today(), 4, '### 🟡 8. A label (missed in the first pass)\n\n## Audited verdict list\n\n8. 🟡 The label (missed in the first pass)\n'));
+    r = run(['gain', '--home', home], repo);
+    ok('gain counts the runs of the page as last approved, and an earlier page\'s on a line of their own', /GAIN: 3 runs read the page/.test(r.out) && /TOTAL\t\t\t7\t/.test(r.out) && /EARLIER PAGES: 1 run read .*cases added 90/.test(r.out), r.out);
+    ok('gain counts a missed defect once, however often its record names it', /MISSED: 2 defects/.test(r.out), r.out);
 
     // size
     r = run(['size', '--ref', 'HEAD'], repo);
