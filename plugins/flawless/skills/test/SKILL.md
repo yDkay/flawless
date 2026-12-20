@@ -136,7 +136,7 @@ It is a **re-test** when the branch already has a QA record. A re-test pick is t
 **Rework signals.** The re-test makes the real fix-or-rework call itself. With a re-test pick, when one of these cheap signals shows, add under Warnings the heads-up "the re-test may call this a rework; it re-tests anyway unless it recommends a full run, and then you run <step 4's pick>":
 
 - the anchor, in the clone, is not an ancestor of the head (`git merge-base --is-ancestor <anchor> <head ref>` fails): a rebase or a force push;
-- the developer's own commits since the anchor add a migration: `git log --diff-merges=remerge --diff-filter=A --name-only --format= <anchor>..<head ref> '^<remote>/<base>'`, kept to the Stakes folders whose path says migration;
+- the developer's own commits since the anchor add a migration: a file `bash "${CLAUDE_SKILL_DIR}/scripts/diff-size.sh" --log --commits <anchor> <remote>/<base> <head ref>` marks `A`, kept to the Stakes folders whose path says migration;
 - the delta is past lite-test's limit (step 4 item 4): `bash "${CLAUDE_SKILL_DIR}/scripts/diff-size.sh" --commits <anchor> <remote>/<base> <head ref>`.
 
 A re-test's runner-up is always step 4's pick, "if you want a fresh first pass instead of the re-test". With a re-test pick, step 4's Why sentences (stakes not judged, blame risk) stay out of the Why: the Stakes folders and Blame risk rows carry them.

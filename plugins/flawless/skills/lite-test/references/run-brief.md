@@ -454,7 +454,7 @@ working tree (its line says `not found at head`): check the file:line
 and run the helper again; when no line can be found, decide
 `undecided`, with the helper's line as the WHY. Copy both `RESULT:` lines as
 `HELPER: delta <...>; branch <...>`. Then decide: which hunks of the
-new commits (`git log -p --diff-merges=remerge <anchor>..<head sha> ^<base sha>`,
+new commits (`bash "<skill>/scripts/diff-size.sh" --patch --commits <anchor> <base sha> <head sha>`,
 where a merge shows only what was changed by hand in it) touch the
 failing path, decided as `delta` (a hunk of those commits; a failure on
 an uncommitted edit of a dirty file your dispatch names is `delta` with

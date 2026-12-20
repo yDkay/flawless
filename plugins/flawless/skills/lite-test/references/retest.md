@@ -217,11 +217,9 @@ needs both a code finding from a fresh subagent and a runtime re-test.
 - **The delta** is the branch's own commits since the anchor, a merge
   only for what was changed by hand in it (a conflict resolved, a line
   edited):
-  `git log --diff-merges=remerge --name-status --format='%h %aI %an %s' <anchor>..<head sha> ^<base sha>`
+  `bash "<skill>/scripts/diff-size.sh" --log --commits <anchor> <base sha> <head sha>`
   (a merge with no file under it adds nothing). Its size:
   `bash "<skill>/scripts/diff-size.sh" --commits <anchor> <base sha> <head sha>`.
-  A line it prints on stderr says how to read the merges git cannot show
-  this way: do so, and pass it to each dispatch that reads the delta.
   With R0's base uncertain, base commits merged into the branch after
   its fork may count in; say so in one line. In
   `local-head` with a dirty tree, the uncommitted edits
@@ -302,7 +300,7 @@ options, and go on only on a yes to the retest.
 one message, general-purpose, on the session's model (SKILL.md,
 Model), before the
 checkout moves or any browser opens. They read the delta through git
-refs at the fixed head (`git log -p --diff-merges=remerge <anchor>..<head sha> ^<base sha>`,
+refs at the fixed head (`bash "<skill>/scripts/diff-size.sh" --patch --commits <anchor> <base sha> <head sha>`,
 `git show <head sha>:<path>`), never the working tree, except the
 uncommitted edits R1 named.
 

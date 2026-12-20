@@ -3,7 +3,8 @@
 // on scratch repos, with every placeholder filled. The fast-forward and each command that moves HEAD keep a local file
 // git ignores and a local edit, and land on the reviewed commit alone; the way out of a refused merge keeps the file
 // too. The fetches, the run's own and the one a pause hands over, bring the branch under test into
-// refs/remotes/<remote>/<branch> in a clone whose own refspec does not cover it.
+// refs/remotes/<remote>/<branch> in a clone whose own refspec does not cover it. And no text of the plugin has git
+// redo a merge.
 //
 //   node tools/tests/retest-git.mjs --self-test      prints ok / FAIL per case, exit 1 on any FAIL
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -65,5 +66,9 @@ for (const k of ['lite', 'heavy']) {
     check(`${k}: ${who} bring the branch in a single-branch clone`, list.length > 0 && g(r.cl, 'rev-parse', '--short', 'refs/remotes/origin/feature') === r.head, list.join(' | ') || 'none in the text');
   }
 }
+// Git redoes a merge with the user's own merge drivers, which may write to the checkout: diff-size.sh alone does it, safely.
+const texts = ['shared', 'plugins/flawless/skills'].flatMap((d) => readdirSync(path.join(root, d), { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => path.join(d, f)));
+const redo = texts.filter((f) => /--diff-merges|--remerge-diff/.test(readFileSync(path.join(root, f), 'utf8')));
+check('no text names an option that redoes merges', texts.length > 50 && !redo.length, redo.join(', '));
 console.log(good ? 'SELFTEST: ok' : 'SELFTEST: FAILED');
 process.exit(good ? 0 : 1);
