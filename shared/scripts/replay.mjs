@@ -966,6 +966,7 @@ async function selftest() {
     if (where === '/sala') return inside ? html(res, 200, room) : to('/entrar');
     if (where === '/entrar') return html(res, 200, '<h1>Entrar</h1><input name="email"><button>Continuar</button>');
     if (where === '/leave') return to('/sign_in', { 'set-cookie': 'sess=; Path=/; Max-Age=0' });
+    if (where === '/rewrites') return html(res, 500, '<h1>Internal Server Error</h1><script>history.replaceState(null, "", "/app.html")</script>');
     if (where === '/staff') return who === 'viewer' ? html(res, 500, '<h1>Internal Server Error</h1>') : html(res, 200, room);
     res.writeHead(404); res.end('not found');
   });
@@ -1136,6 +1137,7 @@ async function selftest() {
       // does a failed page it waited out.
       const tab = "const other = await context.newPage(); await other.goto(baseURL + '/error.html');";
       const save = "other.getByRole('button', { name: 'Save' })";
+      const popup = (name, at) => `const [${name}] = await Promise.all([context.waitForEvent('page'), page.evaluate((u) => { window.open(u); }, '${at}')]); await ${name}.waitForLoadState();`;
       const form = "await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 });";
       const notRun = { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] };
       const reads = [
@@ -1151,6 +1153,11 @@ async function selftest() {
         ['a failed page the check reloaded by hand does not void it', "await check('It warms up', async () => { await page.goto('/warms?hand'); if (await page.getByText('Not yet').isVisible()) await page.reload(); await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }],
         ['a true the check worked out from its own reads is not taken for a step\'s, with a NOTE', `await step('Look', async () => { ${tab} console.log(await other.getByRole('heading').isVisible()); }); await check('The app is open', async () => { expect(page.url().includes('/app')).toBe(true); });`, { has: ['RESULT: VERIFIED', 'cannot tell whether it came from there'] }],
         ['the status of a page the check opened itself is judged on that page', "await check('It answers', async () => { const other = await context.newPage(); const r = await other.goto(baseURL + '/error.html'); expect(r.status()).toBe(500); });", notRun],
+        // A tab the app opens is judged on its own answer: a fragment, an address it rewrote and another tab at the same
+        // address change nothing.
+        ...[['with a fragment', '/error.html#refunds', '/error.html'], ['that rewrote its address', '/rewrites', '/rewrites']].map(([what, at, named]) => [`a failed tab the app opened ${what} is judged on its own answer`, `${popup('other', at)} await check('No Save', async () => { await expect(${save}).toBeHidden({ timeout: 500 }); });`, { code: 3, has: ['RESULT: NOT RUN', `${named} answered 500`] }]),
+        ['of two tabs at one address, the failed one is judged on its own answer', `${popup('other', '/warms?first')} ${popup('second', '/warms?first')} await check('No Save', async () => { await expect(${save}).toBeHidden({ timeout: 500 }); });`, { code: 3, has: ['RESULT: NOT RUN', '/warms?first answered 500'] }],
+        ['of two tabs at one address, the healthy one is judged on its own answer', `${popup('second', '/warms?second')} ${popup('other', '/warms?second')} await check('It is warm', async () => { await expect(other.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });`, { has: ['RESULT: VERIFIED'], not: ['NOTE:'] }],
         ['a check inside a frame that answered an error says so', "await step('Open the reports', async () => { await page.goto('/framed'); }); await check('No Save', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Save' })).toBeHidden({ timeout: 500 }); });", { has: ['RESULT: VERIFIED', 'NOTE: check "No Save" looked inside a frame, and a frame of that page /error.html answered 500'] }],
       ];
       // ready: false, since their start page never shows the config's ready signal.

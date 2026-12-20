@@ -69,7 +69,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    and a .resolves whose promise rejected are a SCRIPT ERROR; a check is judged on the pages its expects and its
 //    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip
 //    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
-const VERDICT_LOGIC = 4;
+// 5: a tab the app opened is judged on its own answer, whatever its address reads by then.
+const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -1048,13 +1049,14 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // answer (the page, a goto, a link, a redirect, a page that moved on by itself, loginAs()'s page), or the
     // navigation that failed, which leaves the browser's own error page. A page with no HTTP answer (the
     // demo's file:// page) has no status to read.
-    // A popup's first navigation comes before its frame is known: its answer is kept by URL (unclaimed) and
-    // read for a page whose own answer was never seen.
+    // A popup's first answers (each redirect's, the document's, a failure) come before its page: they are kept with
+    // their requests (early), and each request names its page once the page is there. Never by address: an address
+    // drops the fragment, a page rewrites its own, and two tabs can have the same one.
     const docs = new WeakMap();
-    const unclaimed = new Map();
+    let early = [];
     const mainNav = (req) => {
       try { if (!req.isNavigationRequest()) return null; } catch { return null; }
-      try { const f = req.frame(); return f === f.page().mainFrame() ? f.page() : null; } catch { return 'unclaimed'; }
+      try { const f = req.frame(); return f === f.page().mainFrame() ? f.page() : null; } catch { return 'early'; }
     };
     // When each page last opened or navigated (a counter), for a check on a plain value when the runner cannot
     // watch what the script reads (watchReads): it is judged on the pages opened or navigated since the runner call
@@ -1063,13 +1065,19 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const navAt = new WeakMap();
     // The pages the check that runs now opened or navigated.
     let opened = null;
-    const keep = (p, d) => {
+    const keep = (req, d) => {
+      const p = mainNav(req);
       navCount += 1;
-      if (p === 'unclaimed') unclaimed.set(d.url, { ...d, n: navCount });
+      if (p === 'early') early.push({ req, d });
       else if (p) { docs.set(p, d); navAt.set(p, navCount); opened?.add(p); }
     };
-    context.on('page', (p) => { navCount += 1; navAt.set(p, navCount); opened?.add(p); });
-    context.on('response', (r) => keep(mainNav(r.request()), { status: r.status(), url: r.url() }));
+    context.on('page', (p) => {
+      navCount += 1;
+      navAt.set(p, navCount);
+      opened?.add(p);
+      early = early.filter(({ req, d }) => { if (mainNav(req) !== p) return true; docs.set(p, d); return false; });
+    });
+    context.on('response', (r) => keep(r.request(), { status: r.status(), url: r.url() }));
     // A frame's own document, when it answered an error: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
     context.on('response', (r) => {
@@ -1081,7 +1089,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     });
     context.on('requestfailed', (req) => {
       const why = (() => { try { return req.failure()?.errorText || 'failed'; } catch { return 'failed'; } })();
-      if (!/ERR_ABORTED/.test(why)) keep(mainNav(req), { failed: why.replace(/^net::/, ''), url: req.url() });
+      if (!/ERR_ABORTED/.test(why)) keep(req, { failed: why.replace(/^net::/, ''), url: req.url() });
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
@@ -1092,8 +1100,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one the
     // script's allowStatus lists is the claim: neither is a problem, and neither excuses another page's.
     const problemOf = (p) => {
-      const d = docs.get(p) || unclaimed.get(p.url()) || {};
-      if (!navAt.has(p) && d.n) navAt.set(p, d.n);
+      const d = docs.get(p) || {};
       if (d.failed || p.url().startsWith('chrome-error:')) return { kind: 'browser', path: pathOfURL(d.url || p.url()), why: d.failed || 'no answer' };
       if (!(d.status >= 400) || configAllowed(currentUser, d.status) || (spec.allowStatus || []).includes(d.status)) return null;
       return { kind: d.status >= 500 ? '5xx' : '4xx', status: d.status, path: pathOfURL(d.url), place: placeOf(d.url), signIn: d.status === 401 && project.hasLogin && currentUser !== null };
