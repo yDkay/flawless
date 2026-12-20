@@ -49,8 +49,8 @@ RESUME: none, or the earlier leads' agents files and why each stopped
 The run folder: for step 1, HEAD at step 0; for step 2, HEAD when you
 first send its lead (a new folder when commits landed after step 1);
 steps 3 and 4 use step 2's; a re-dispatch keeps its step's folder. A run
-never reuses a folder an earlier run made: make a new one before the
-dispatch with
+never reuses a folder an earlier run made. When a step needs a new one,
+make it once, before its dispatch, with
 `sh "<skill dir>/scripts/new-folder.sh" "<ticket folder>/runs/run-<sha>" -`,
 which prints the one it made, with its `agents/`: `run-<sha>`, or
 `run-<sha>-2`, `-3` when that is taken. Record its own `tree-id.txt`

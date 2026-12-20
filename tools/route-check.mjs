@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Keep one route for each run situation that two instruction texts once sent two ways, or to an end the run
 // does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status;
-// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean).
+// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean;
+// audit 4: F13's folder of each run and round, lite and heavy, made by new-folder.sh and never taken over).
 //
 //   node tools/route-check.mjs           check, print problems, exit 1 on any
 //
