@@ -2088,7 +2088,8 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
         put();
         const r = take();
         expect(`lock: ${name}`, [want.test(r.said) || r.said, r.quick, !!fs.lstatSync(lock, { throwIfNoEntry: false }), fs.existsSync(`${lock}.break`)], [true, true, !want.test('took it'), false]);
-        fs.rmSync(lock, { recursive: true, force: true });
+        // Not rmSync alone: Node 23.0 to 24.13.0 and 25.0 to 25.3 leave a link to nowhere in place (nodejs/node#61020).
+        try { fs.unlinkSync(lock); } catch { fs.rmSync(lock, { recursive: true, force: true }); }
       }
       owned(owner(process.pid), 0);
       const named = take(1500, 300).ms;
