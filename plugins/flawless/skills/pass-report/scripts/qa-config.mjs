@@ -401,8 +401,22 @@ function defaultTicketPattern(kind) {
   return kind === 'github' || kind === 'gitlab' ? '#?\\d+' : '[A-Z][A-Z0-9]+-\\d+';
 }
 
+// The sections a config holds, each with what check says of one that is no object. resolve gives such a section its
+// defaults, so every command gets as far as check's message: a null is a mistake to name, never a crash.
+const SECTIONS = {
+  options: 'must be an object',
+  app: 'required, an object with at least baseURL and start',
+  users: 'must be an object { default, list }',
+  browser: 'must be an object',
+  git: 'must be an object { remote, base }',
+  tracker: 'must be an object { kind, ticketPattern, parentChild, qaUser, bugTicket }',
+  codeHost: 'must be an object { kind }',
+  data: 'must be an object { belowUiWrites, dbRead, sharedDatabase }',
+};
+
 function resolve(loc) {
-  const raw = isPlainObject(loc.raw) ? loc.raw : {};
+  const raw = isPlainObject(loc.raw) ? { ...loc.raw } : {};
+  for (const k of Object.keys(SECTIONS)) if (!isPlainObject(raw[k])) delete raw[k];
   // A copy of the defaults: merge() keeps the default object of a section the config leaves out, and
   // the lines below write into the resolved sections.
   const merged = merge(structuredClone(DEFAULTS), raw);
@@ -445,6 +459,7 @@ function validate(loc, cfg) {
     for (const k of Object.keys(obj)) if (!keys.includes(k)) warn(`unknown key ${scope ? scope + '.' : ''}${k} (ignored)`);
   }
 
+  for (const [k, what] of Object.entries(SECTIONS)) if (!isPlainObject(raw[k]) && (raw[k] !== undefined || k === 'app')) err(`${k}: ${what}${raw[k] === null && k !== 'app' ? ' (leave the key out for the defaults)' : ''}`);
   if (!str(raw.project) || !/^[a-z0-9][a-z0-9_-]*$/.test(raw.project)) err('project: required, a lowercase slug (letters, digits, - and _), the folder under ~/qa/');
   if (loc.source === 'home') {
     const folder = path.basename(path.dirname(loc.file));
@@ -454,8 +469,7 @@ function validate(loc, cfg) {
   }
   if (raw.match !== undefined && raw.match !== null && !isPlainObject(raw.match)) err('match: must be an object { remote, path }');
   if (!['dev', 'qa'].includes(cfg.audience)) err(`audience: "${cfg.audience}" must be "dev" or "qa"`);
-  if (!isPlainObject(cfg.options)) err('options: must be an object');
-  else {
+  {
     if (isPlainObject(raw.options) && 'fixBrief' in raw.options) warn('options.fixBrief: renamed to options.bugfixPrompt; read as bugfixPrompt, rename it in the config');
     if (isPlainObject(raw.options) && raw.options.bugBody === 'symptom-cause-fix') warn('options.bugBody: "symptom-cause-fix" is renamed to "symptom-cause" (the qa bug comment has no Fix line now); read as symptom-cause, rename it in the config');
     for (const [k, v] of Object.entries(cfg.options)) {
@@ -468,7 +482,6 @@ function validate(loc, cfg) {
 
   // app
   const app = cfg.app;
-  if (!isPlainObject(raw.app)) err('app: required, an object with at least baseURL and start');
   if (!str(app.baseURL)) err('app.baseURL: required, a local URL such as http://localhost:3000');
   else {
     let u = null;
@@ -541,8 +554,7 @@ function validate(loc, cfg) {
   if (!('login' in raw)) err('login: required, a function that signs in as a seeded test user, or null when the app has no sign-in');
   else if (!(raw.login === null || typeof raw.login === 'function')) err('login: must be a function or null');
   const users = cfg.users;
-  if (!isPlainObject(users)) err('users: must be an object { default, list }');
-  else {
+  {
     if (!(users.default === null || str(users.default))) err('users.default: a user id string, or null');
     if (!Array.isArray(users.list)) err('users.list: must be a list of { id, role, note }');
     else {
@@ -561,8 +573,7 @@ function validate(loc, cfg) {
 
   // browser
   const b = cfg.browser;
-  if (!isPlainObject(b)) err('browser: must be an object');
-  else {
+  {
     if (!(b.playwright === null || str(b.playwright))) err('browser.playwright: a path to a Playwright package, or null');
     else if (b.playwright && !playwrightAt(b.playwright)) err(`browser.playwright: no Playwright package at ${b.playwright}`);
     if (!(b.cli === null || str(b.cli))) err('browser.cli: a command, or null');
@@ -1986,7 +1997,7 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead) {
     const state = (n) => { const o = outcome(n); return o === 'failed' && gone ? 'unknown' : o || 'not applied'; };
     const why = (n) => { const f = said.failed.has(n) ? said.failed.get(n)[0].slice(7).trim() : ''; return f && `\t${oneLine(f.startsWith(n) ? f.slice(n.length).replace(/^[\s:]+/, '') : f)}`; };
     const when = new Date().toISOString();
-    appendFileSync(logFile, [...names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n');
+    try { appendFileSync(logFile, [...names.map((n) => `${when}\t${at}\t${state(n)}\t${n}${why(n)}`), ...[...said.extra].map((n) => `${when}\t${at}\tapplied, not asked for\t${n}`)].join('\n') + '\n'); } catch (e) { console.log(`note: ${logFile} could not be written: ${firstLine(e)}`); }
     for (const n of names) if (outcome(n) === 'applied') console.log(`APPLIED ${n}`);
     for (const n of [...said.extra].slice(0, 5)) console.log(`note: the apply command also printed APPLIED ${oneLine(n, 120)}, a migration it was not given`);
     const stray = [...said.stray];
@@ -3738,6 +3749,26 @@ done; exit 0
     rmSync(waitHome, { recursive: true, force: true });
   }
 
+  // A section that is no object: check names it, and the commands a run reads exit 5, never 1.
+  {
+    const co = path.join(tmp, 'shape-co');
+    const home = path.join(qaHome, 'shape');
+    mkdirSync(co, { recursive: true });
+    g(co, 'init', '-q'); g(co, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const at = (g(co, 'rev-parse', 'HEAD').stdout || '').trim();
+    const sections = { app: { baseURL: 'http://localhost:3000', start: 'none', migrate: { pending: 'echo 001_a.sql', apply: 'f() { echo APPLIED $1; }; f' } }, data: { belowUiWrites: 'sandbox' } };
+    const write = (over) => put(path.join(home, 'qa.config.mjs'), `export default ${JSON.stringify({ project: 'shape', match: { path: co }, login: null, ...sections, ...over })};\n`);
+    for (const key of Object.keys(SECTIONS)) for (const bad of [null, 'x']) {
+      write({ [key]: bad });
+      run(`check names ${key}: ${JSON.stringify(bad)}`, ['check'], { cwd: co, runs: 'home', code: 1, has: [`${key}: ${SECTIONS[key]}`] });
+      if (bad === null) for (const c of [['migrate', at], ['health']]) run(`   and ${c[0]} exits 5`, c, { cwd: co, runs: 'home', code: 5, has: ['has problems', `${key}: `] });
+    }
+    write({});
+    mkdirSync(path.join(home, 'migrations.log'));
+    run('a log migrate cannot write is a note, never a failed migration', ['migrate', at], { cwd: co, runs: 'home', has: ['APPLIED 001_a.sql', 'note: ', 'could not be written'] });
+    rmSync(home, { recursive: true, force: true });
+  }
+
   // The request guard follows redirects itself and checks each hop before it is sent. A stand-in for
   // Playwright's request context records what would have been sent; nothing is.
   const app = 'http://localhost:3000';
@@ -3934,6 +3965,8 @@ const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(i
 if (isMain) {
   main(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },
-    (e) => { console.error(`qa-config: ${e && e.stack ? e.stack : e}`); process.exitCode = 1; },
+    // An error nobody caught is the loader's: never an exit 1 that a run reads as a failed migration (migrate) or as code
+    // that is not served (served).
+    (e) => { console.error(`qa-config: ${e && e.stack ? e.stack : e}`); process.exitCode = (CONFIG_EXIT[process.argv[2]] || {}).broken === 5 ? 2 : 1; },
   );
 }
