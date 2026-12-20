@@ -72,7 +72,7 @@ export default {
   report('helpers marks it', h1.code === 0 && /^helpers\/page\/watchNotices\.js: .*\(Flawless took it back: never pasted; setup's warm-up fits the new one\)$/m.test(h1.out) && !/noticesSeen\.js: .*took it back/.test(h1.out), h1.out);
   report('the watchNotices setup ships now is not taken back, the 1.0.0 one is', [retiredHelper('watchNotices', readFileSync(path.join(starters, 'watchNotices.js'), 'utf8')), Boolean(retiredHelper('watchNotices', OLD))].join() === ',true', 'wrong answer');
   const b2 = run('page-script.mjs', ['module', d1, '--library', newLib]);
-  report("a script built from this version's starter is built, and holds no helper taken back", b2.code === 0 && retiredInScript(readFileSync(d1, 'utf8')).length === 0, `exit ${b2.code}: ${b2.out}`);
+  report("a script built from this version's starter is built with it, and holds no helper taken back", b2.code === 0 && /^const watchNotices = /m.test(readFileSync(d1, 'utf8')) && retiredInScript(readFileSync(d1, 'utf8')).length === 0, `exit ${b2.code}: ${b2.out}`);
 
   // defect-2 as an older page-script.mjs built it: the 1.0.0 helper pasted, as the block holds it.
   const d2 = path.join(repros, 'defect-2.mjs');
@@ -80,12 +80,12 @@ export default {
   writeFileSync(d2, [head, '// ---- helpers pasted by page-script.mjs from the kept library: never edit them here, build the script again ----', pasted(OLD), pasted(readFileSync(path.join(starters, 'noticesSeen.js'), 'utf8')), '// ---- end of pasted helpers ----', ...rest].join('\n'));
   report('retiredInScript finds it in the pasted block', retiredInScript(readFileSync(d2, 'utf8')).map((x) => x.name).join() === 'watchNotices', 'not found');
   const r2 = run('clip-runner.mjs', [d2, '--replay', `--out=${path.join(tmp, 'out')}`]);
-  report('the clip runner gives that script a SCRIPT ERROR that names the helper, before any browser starts', r2.code === 2 && /^RESULT: SCRIPT ERROR$/m.test(r2.out) && /^DETAIL: its pasted watchNotices is a helper Flawless took back, the 1\.0\.0 version, .*: build the script again with page-script\.mjs module/m.test(r2.out), `exit ${r2.code}: ${r2.out}`);
+  report('the clip runner gives that script a SCRIPT ERROR that names the helper, before any browser starts', r2.code === 2 && /^RESULT: SCRIPT ERROR$/m.test(r2.out) && /^DETAIL: its pasted watchNotices is a helper Flawless took back, the 1\.0\.0 version, .*: once setup's warm-up \(kept-helpers\.mjs warmup --again\) has put the new one in the kept library, build the script again with page-script\.mjs module/m.test(r2.out), `exit ${r2.code}: ${r2.out}`);
 
   // refresh names the script, and only that one.
   const inst = run('replay.mjs', ['install', ticket]);
   const ref = run('replay.mjs', ['refresh', ticket]);
-  report('replay.mjs refresh names the script that holds it, and only that one', inst.code === 0 && ref.code === 0 && /^CURRENT: /m.test(ref.out) && /^RETIRED: defect-2\.mjs holds watchNotices, a helper Flawless took back \(the 1\.0\.0 version, .*\): its replay is a SCRIPT ERROR until it is built again with page-script\.mjs module$/m.test(ref.out) && !/defect-1\.mjs/.test(ref.out), `${inst.out}\n${ref.out}`);
+  report('replay.mjs refresh names the script that holds it, and only that one', inst.code === 0 && ref.code === 0 && /^CURRENT: /m.test(ref.out) && /^RETIRED: defect-2\.mjs holds watchNotices, a helper Flawless took back \(the 1\.0\.0 version, .*\): its replay is a SCRIPT ERROR until it is built again with page-script\.mjs module, once setup's warm-up \(kept-helpers\.mjs warmup --again\) has put the new one in the kept library$/m.test(ref.out) && !/defect-1\.mjs/.test(ref.out), `${inst.out}\n${ref.out}`);
 } catch (e) {
   good = false;
   console.log(`FAIL the self-test stopped: ${e.stack || e.message}`);

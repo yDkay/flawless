@@ -2459,6 +2459,10 @@ m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, librar
     const droppedOld = path.join(whome, 'helpers', 'page-dropped', 'watchNotices-retired.js');
     expect('warm-up --again: a helper Flawless took back is replaced, the old file moved aside', [wRetired.find((l) => l.startsWith('replaced watchNotices: ')), fs.existsSync(droppedOld) && fs.readFileSync(droppedOld, 'utf8') === retiredText], [`replaced watchNotices: Flawless took back the 1.0.0 version, which recorded a notice that stays on the page only with its first text (a status going from "Saving…" to "Saved" gave "Saving…" alone), and recorded hidden text; the old file is ${droppedOld}`, true]);
     expect('warm-up --again: by the starter it fits now, the library\'s own helpers left as they are', [wRetired.find((l) => /^ok watchNotices: /.test(l)), fs.readFileSync(path.join(wlib, 'watchNotices.js'), 'utf8').includes('new WeakSet'), wRetired.includes('left as it is pageTitle: the library has its own')], ['ok watchNotices: [role=alert], [role=status], .Toastify__toast', false, true]);
+    // Once a run's keep dropped it instead (moved to page-dropped/), --again puts the starter back all the same.
+    fs.renameSync(path.join(wlib, 'watchNotices.js'), path.join(whome, 'helpers', 'page-dropped', 'watchNotices-0000000.js'));
+    const wDropped = warmup({ ...wopts, again: true });
+    expect('warm-up --again: after keep dropped it, the library gets the new one', [wDropped.find((l) => /^ok watchNotices: /.test(l)), fs.existsSync(path.join(wlib, 'watchNotices.js'))], ['ok watchNotices: [role=alert], [role=status], .Toastify__toast', true]);
 
     // The map's text rules: a text is kept only when two users saw the same one, and passes the checks.
     const blankLook = { title: '', heading: null, tables: 0, forms: 0, tabs: 0, signIn: false, links: [] };

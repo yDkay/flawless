@@ -535,7 +535,7 @@ function retiredScripts(repros) {
   for (const f of readdirSync(repros).filter((x) => x.endsWith('.mjs')).sort()) {
     const file = path.join(repros, f);
     if (!lstatSync(file).isFile()) continue;
-    for (const x of retiredInScript(readFileSync(file, 'utf8'))) console.log(`RETIRED: ${f} holds ${x.name}, a helper Flawless took back (${x.why}): its replay is a SCRIPT ERROR until it is built again with page-script.mjs module`);
+    for (const x of retiredInScript(readFileSync(file, 'utf8'))) console.log(`RETIRED: ${f} holds ${x.name}, a helper Flawless took back (${x.why}): its replay is a SCRIPT ERROR until it is built again with page-script.mjs module, once setup's warm-up (kept-helpers.mjs warmup --again) has put the new one in the kept library`);
   }
   return 0;
 }
