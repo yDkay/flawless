@@ -46,7 +46,8 @@
 # clone's own refspecs cover, pruned, or the one <ref>. The fetch and the prune
 # go by the refspecs that fill refs/remotes/ alone: one for tags would make it
 # delete the tags only this clone has. With none, there is no remote ref to
-# refresh, and nothing is fetched. A clone made with --single-branch or --depth covers
+# refresh, and nothing is fetched; a <remote> this repo does not have is exit 2,
+# with a line. A clone made with --single-branch or --depth covers
 # one branch, and its fetch works and leaves every other ref as it was, so the
 # branch under test is fetched as refs/heads/<branch>: into
 # refs/remotes/<remote>/<branch>, whatever the refspecs cover. When <remote> has
@@ -126,6 +127,7 @@ fetch_all() {
       git_fetch "$1" --no-tags --no-recurse-submodules "$1" "$2" && { : > "$(git rev-parse --git-path FETCH_HEAD)"; return 0; }
       code=$? ;;
     *)
+      git remote get-url "$1" >/dev/null 2>&1 || { echo "There is no remote $1 here." >&2; return 2; }
       # One refspec a line, split on newlines alone.
       specs=$(tracking "$1")
       echo "$specs" | grep -q '^[^^]' || return 0
@@ -351,10 +353,11 @@ self_test() {
   g clone -q "$t/up" "$t/mirror"
   (cd "$t/mirror" && g checkout -q -b release origin/release && g checkout -q main && g commit -q --allow-empty -m 'not pushed' \
     && g tag snap && g checkout -q release && g config --add remote.origin.fetch '+refs/heads/*:refs/heads/*' \
-    && g config --add remote.origin.fetch '+refs/heads/main:refs/tags/snap' && g config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*')
+    && g config --add remote.origin.fetch '+refs/heads/main:refs/tags/snap' && g config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*' \
+    && g config --add remote.origin.fetch '^refs/heads/skip')
   mine() { (cd "$t/$1" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags); }
   was=$(mine mirror)
-  (cd "$t/up" && g commit -q --allow-empty -m 'main moves' && g checkout -q release && g commit -q --allow-empty -m 'release moves' && g checkout -q main)
+  (cd "$t/up" && g commit -q --allow-empty -m 'main moves' && g checkout -q release && g commit -q --allow-empty -m 'release moves' && g checkout -q main && g branch skip)
   want 'refspecs into refs/heads/ and refs/tags/: the base, exit 0' "$t/mirror" origin/main 0 '' origin main
   want '   --fetch the checked-out branch, which one of them covers' "$t/mirror" '' 0 '' --fetch origin refs/heads/release
   want '   --fetch' "$t/mirror" '' 0 '' --fetch origin
@@ -362,6 +365,8 @@ self_test() {
   is '   and no local branch or tag moved' "$(mine mirror)" "$was"
   is '   and origin/main and origin/release are the pushes' "$(cd "$t/mirror" && git rev-parse origin/main origin/release)" "$(cd "$t/up" && git rev-parse main release)"
   is '   and a refspec into refs/remotes/ still fills its ref' "$(cd "$t/mirror" && git rev-parse -q --verify refs/remotes/origin/pr/7)" "$(cd "$t/up" && git rev-parse refs/pull/7/head)"
+  is '   and a negative refspec still keeps its branch out' "$(cd "$t/mirror" && git rev-parse -q --verify refs/remotes/origin/skip)" ''
+  want '--fetch from a remote this repo does not have: exit 2, a line' "$t/mirror" '' 2 'There is no remote upstream here.' --fetch upstream
   # One that does not force, on a branch with a commit of its own: git refuses it, and would fail a fetch that worked.
   g clone -q "$t/up" "$t/noforce"
   (cd "$t/noforce" && g checkout -q -b side && g checkout -q main && g commit -q --allow-empty -m 'not pushed' && g checkout -q side \

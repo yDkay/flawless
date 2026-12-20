@@ -526,14 +526,15 @@ export function lexLiterals(text, o) {
       }
       if (t[j] === '/') { lit(i + 1, j); i = j + 1; prev = 'x'; continue; }
     }
-    if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? (/[\w$]$/.test(prev) ? prev + c : c) : c;
+    if (!/\s/.test(c)) prev = /[\w$]/.test(c) && /[\w$]/.test(t[i - 1] || '') ? prev + c : c;
     i++;
   }
   return mask;
 }
 // The languages lexLiterals reads, by file type. `file`: read from the top of the file (a template runs past its
-// line); the others a line at a time, from code, since a string that runs past its line is the fence count's
-// (stringOpen) or a file-wide judgment (UNREAD_STRING). Python has pyLines.
+// line); the others a line at a time, from code, and never a line that starts inside a multi-line string, since
+// such a string is the fence count's (stringOpen) or a file-wide judgment (UNREAD_STRING). Python has pyLines; Java
+// and Go are left to the flat reading, since their quotes cannot nest.
 const ONE_LINE = { esc: true, eol: true };
 const LEX_JS = { file: true, line: ['//'], block: true, regex: true, quotes: { "'": ONE_LINE, '"': ONE_LINE, '`': { esc: true, hole: '${' } } };
 const LITERAL_LEX = [
@@ -549,8 +550,6 @@ const LITERAL_LEX = [
   [/\.php$/i, { line: ['//', '#'], block: true, quotes: { "'": { esc: true }, '"': { esc: true, hole: '{$', hole2: '${' } } }],
   [/\.rs$/i, { line: ['//'], block: true, char: true, rustRaw: true, quotes: { '"': { esc: true } } }],
   [/\.(c|h|cc|cpp|cxx|hpp|hh)$/i, { line: ['//'], block: true, char: true, cppRaw: true, quotes: { '"': ONE_LINE } }],
-  [/\.(java)$/i, { line: ['//'], block: true, char: true, quotes: { '"': ONE_LINE, '"""': { esc: true } } }],
-  [/\.go$/i, { line: ['//'], block: true, char: true, quotes: { '"': ONE_LINE, '`': {} } }],
 ];
 const lexOf = (f) => (LITERAL_LEX.find(([ext]) => ext.test(f)) || [])[1] || null;
 // A whole file's literal flags: from the top, and in a .vue or .svelte file inside its <script> blocks alone.
@@ -1032,14 +1031,15 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
     // (lexLiterals), read from the top of both versions where a template runs past its line, else a line at a time.
     const lex = lexOf(f);
     let lits = null;
-    const literalSpacing = (L, bL, now, was) => {
+    const literalSpacing = (L, bL, now, was, open) => {
       if (!lex) return null;
       let at;
+      now = now.replace(/\r$/, ''); was = was.replace(/\r$/, ''); // git's diff here ignores a carriage return at a line's end
       if (lex.file || lex.scripts) {
         const bt = baseTextOf(basePath);
         lits ??= { h: fileLiterals(text, lex), hs: lineStarts(text), b: fileLiterals(bt, lex), bs: lineStarts(bt) };
         at = spacingInLiteral(now, was, lits.h, lits.hs[L - 1], lits.b, lits.bs[bL - 1]);
-      } else at = spacingInLiteral(now, was, lexLiterals(now, lex), 0, lexLiterals(was, lex), 0);
+      } else if (!open?.atStart) at = spacingInLiteral(now, was, lexLiterals(now, lex), 0, lexLiterals(was, lex), 0);
       return at === 'lead' ? 'indentation or spacing inside a multi-line string' : at ? 'spacing inside quoted text' : null;
     };
     let fenced = null, pyHead = null, pyBase = null;
@@ -1069,7 +1069,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
           wsOnly = true;
           // A base line it cannot read is never taken as formatting.
           const why = was === null ? 'the base line could not be read'
-            : whitespaceMeaning(f, now, was, { ...open, ...fileStrings() }) || literalSpacing(L, rW.baseLine, now, was);
+            : whitespaceMeaning(f, now, was, { ...open, ...fileStrings() }) || literalSpacing(L, rW.baseLine, now, was, open);
           if (why) wsMeaning.push({ base: rW.baseLine, why });
         }
         if (firstBase === null) firstBase = rW.baseLine;
@@ -1251,7 +1251,7 @@ function selfTest() {
     // Templates and strings nested in a hole: the flat reading pairs their quotes in order.
     w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b} ${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`,y);', ''].join('\n'));
     w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '  <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
-    w('src/Nest.kt', ['val k = "${a}-${"${b} ${c}"}"', 'val s = "${if (x) "a, b" else ""}"', ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b} ${c}"}"', 'val s = "${if (x) "a, b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a,b)', ''].join('\n'));
     w('src/rawq.rs', ['let s = r#"say "hi, you" now"#;', ''].join('\n'));
     // File names a diff header quotes or splits wrongly, each edited on line 2, and renamed ones.
     const named = (id, v) => [`export function f() {`, `  return ${v};`, '}', `export const origin = ${JSON.stringify(`first written as ${id}, with text to pair it`)};`, ''].join('\n');
@@ -1385,7 +1385,7 @@ function selfTest() {
     w('src/help.js', ['const tip = "Wrap code  in a ` mark";', ''].join('\n'));
     w('src/nest.js', ['export const k = (a, b, c) => `${a}-${`${b}${c}`}`;', 'export const z = f(`${a}-${`${b} c`}`, y);', ''].join('\n'));
     w('src/nest2.js', ['export const h = (xs) => `<ul>${xs.map((i) => `', '    <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\n'));
-    w('src/Nest.kt', ['val k = "${a}-${"${b}${c}"}"', 'val s = "${if (x) "a,b" else ""}"', ''].join('\n'));
+    w('src/Nest.kt', ['val k = "${a}-${"${b}${c}"}"', 'val s = "${if (x) "a,b" else ""}"', 'val t = """', '  a b', '""".trimIndent(); val z = f(a, b)', ''].join('\n'));
     w('src/rawq.rs', ['let s = r#"say "hi,you" now"#;', ''].join('\n'));
     for (const n of NAMES) w(n, named(n, 20));
     g('mv', 'src/old"q".js', 'src/new"q".js'); w('src/new"q".js', named('src/old"q".js', 20));
@@ -1510,6 +1510,9 @@ function selfTest() {
     w('src/c.js', ['export function untouched() {', '  return "edited in the working tree";', '}', ''].join('\n'));
     w('src/untracked.js', ['export const brandNew = "not in git yet";', ''].join('\n'));
     expect('worktree edit is introduced', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/c.js:2'] }).result, 'introduced');
+    // CRLF in the working tree, against the base's LF: the carriage return at a line's end is no spacing of a template.
+    w('src/nest2.js', ['  export const h = (xs) => `<ul>${xs.map((i) => `', '  <li>${i}</li>', "`).join('')}</ul>`;", ''].join('\r\n'));
+    expect('worktree: re-indenting, with CRLF, a line that ends inside a nested template is formatting', attribute({ repo: dir, base, head: null, worktree: true, causes: ['src/nest2.js:1'] }).result, 'unchanged since base');
     // A rename git was not told of reads as it does once staged, and the user's index stays as it was.
     const wt = (...causes) => attribute({ repo: dir, base, head: null, worktree: true, causes });
     renameSync(path.join(dir, 'src/short.js'), path.join(dir, 'src/brief.js'));
@@ -1594,6 +1597,9 @@ function selfTest() {
     expect('   re-indenting a line of a multi-line template nested in a hole needs judgment', one('src/nest2.js:2').lines[0], 'src/nest2.js:2 | whitespace changed | base src/nest2.js:2; indentation or spacing inside a multi-line string');
     expect('spacing inside a Kotlin string nested in a template needs judgment', one('src/Nest.kt:1').result, wsJudge);
     expect('   and inside a string in a hole', one('src/Nest.kt:2').result, wsJudge);
+    expect('   formatting after a closing triple quote is formatting', one('src/Nest.kt:5').result, 'unchanged since base');
+    const pat = 'if (a) x();\nelse return /a b/;';
+    expect('the lexer reads a pattern after two words, as `else return /a b/`', lexLiterals(pat, LEX_JS)[pat.indexOf('a b') + 1], 1);
     expect('spacing inside a Rust raw string, past a quote in it, needs judgment', one('src/rawq.rs:1').result, wsJudge);
     // File names: never read from the diff header.
     for (const n of NAMES) expect(`an edit in ${JSON.stringify(n)} is introduced`, one(`${n}:2`).result, 'introduced');
