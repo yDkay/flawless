@@ -1090,18 +1090,20 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     });
     // A frame's own document, when it answered an error or did not load: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
+    // Its host when it is not the app's own, its path, and no query, which may hold a token.
+    const frameAt = (u) => { const x = new URL(u); return `${x.origin === new URL(baseURL).origin ? '' : x.host}${x.pathname}`; };
     context.on('response', (r) => {
       try {
         const f = r.request().isNavigationRequest() && r.frame();
         if (!f || !f.parentFrame()) return;
-        if (r.status() >= 400 && !configAllowed(currentUser, r.status()) && !(spec.allowStatus || []).includes(r.status())) frameDocs.set(f, `${pathOfURL(r.url())} answered ${r.status()}`); else frameDocs.delete(f);
+        if (r.status() >= 400 && !configAllowed(currentUser, r.status()) && !(spec.allowStatus || []).includes(r.status())) frameDocs.set(f, `${frameAt(r.url())} answered ${r.status()}`); else frameDocs.delete(f);
       } catch { /* a frame that is gone */ }
     });
     context.on('requestfailed', (req) => {
       const why = (() => { try { return req.failure()?.errorText || 'failed'; } catch { return 'failed'; } })();
       if (/ERR_ABORTED/.test(why)) return;
       keep(req, { failed: why.replace(/^net::/, ''), url: req.url() });
-      try { if (req.isNavigationRequest() && req.frame().parentFrame()) frameDocs.set(req.frame(), `${pathOfURL(req.url())} did not load (${why.replace(/^net::/, '')})`); } catch { /* a frame that is gone */ }
+      try { if (req.isNavigationRequest() && req.frame().parentFrame()) frameDocs.set(req.frame(), `${frameAt(req.url())} did not load (${why.replace(/^net::/, '')})`); } catch { /* a frame that is gone */ }
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
