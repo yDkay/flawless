@@ -73,7 +73,7 @@ In `check` mode, exit 3 with no skipped file that is this checkout's is the whol
 node "${CLAUDE_SKILL_DIR}/scripts/explore.mjs"
 ```
 
-It prints one JSON object, the survey, and changes nothing. In the scripts and Procfile lines it prints, a value set inline is `<hidden>` (`API_KEY=<hidden>`), except a port, a host and a mode (`PORT=3001`); `hiddenValues` says where. Never read such a value from the file: propose a start command by its script's name (`npm run dev`), never a line holding `<hidden>`. Then read, in as few calls as you can:
+It prints one JSON object, the survey, and changes nothing. In the scripts and Procfile lines it prints, a value set inline is `<hidden>` (`API_KEY=<hidden>`), except a port, a host and a mode (`PORT=3001`); `hiddenValues` says where. Never read such a value from the file: propose a start command by its script's name (`npm run dev`, or `bin/dev` for a Procfile), never a line holding `<hidden>`. Then read, in as few calls as you can:
 
 - what starts the app, beyond the scripts and Procfiles the survey prints: a Makefile target's recipe, and the README or local development docs (grep them for `localhost`, `dev`, `compose`), never copying a value they set inline (a password, a token) into the chat, the config or `notes.md`;
 - the sign-in helpers it lists, which show how the repo's own tests sign in locally;
@@ -105,7 +105,7 @@ Then the questions, numbered, each with a proposed answer so the user can reply 
 
 The project name is the existing config's `project`, else a lowercase slug of the repo name (the last part of the remote, else the folder name). When `~/qa/<slug>/` already holds a config whose `match` fits another repo, pick another slug and say so.
 
-Read `references/config.md` in full, then write `qa.config.mjs` from its example, with the required keys, the keys whose values differ from the defaults, and a short comment on every value that is not obvious. Write `login`, `ready`, `probe` and the health checks from `references/sign-in-recipes.md`, one check for each long-running piece answer 1 starts (the web server and a worker each), so a piece left running alone is never taken for the app up. Also:
+Read `references/config.md` in full, then write `qa.config.mjs` from its example, with the required keys, the keys whose values differ from the defaults, and a short comment on every value that is not obvious. Write `login`, `ready`, `probe` and the health checks from `references/sign-in-recipes.md`, and one for each other long-running piece answer 1 starts (a worker) that the piece itself answers: its port, its health URL, or a heartbeat file it writes, never its process name. So `start` sees a piece left running and launches no second copy beside it. Also:
 
 - `app.start` is answer 1, word for word.
 - `match.remote` is the owner and repo part of the survey's `git.remotes` entry for `git.remoteForConfig` (`acme/shop`); with no remote, `match.path` is the repo root instead, and `git.remote` stays out.
