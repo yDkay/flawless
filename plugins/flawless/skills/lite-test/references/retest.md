@@ -12,9 +12,11 @@ changes:
   it printed, written out as it printed it, and each stderr line it
   printed goes on the code-check message. With
   `retestHead=remote-fast-forward`,
-  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first (every
-  branch, so the branch's remote head is current; never a plain
-  `git fetch`: a failed one loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote>` runs first, then
+  `sh "<skill>/scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'`,
+  since a narrow clone's own fetch may not cover the branch: "the fetch"
+  below is this second one (never a plain `git fetch`: a failed one
+  loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and
@@ -266,8 +268,9 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   chain counts as one here, so a group the chain left `not reproduced`
   or `blocked` is re-tested): in `remote-fast-forward`, when step 0's
   fetch failed and this retest has not paused for a fetch yet, pause,
-  asking the user to run `git fetch --prune <remote>` in their own
-  terminal (it can usually reach the remote) and say "continue"; on the
+  asking the user to run
+  `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+  in their own terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
   (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha
   read again). Never a second fetch pause. Otherwise
@@ -460,8 +463,8 @@ once, as for `local-head`. Then:
   is dropped), then `git merge --ff-only <head sha>`; on resume, compare
   the heads again and, when `HEAD` is still behind, run the merge
   yourself.
-- Every command a pause here hands over starts with
-  `git fetch --prune <remote>` when step 0's fetch failed and the user
+- Every command a pause here hands over starts with R1's fetch command
+  when step 0's fetch failed and the user
   has not fetched since. On the answer to any pause in R3, start R3
   again from the head compare above (with the base uncertain and their
   fetch run, `base-ref.sh` and the base sha first, once more), since their commands may have moved

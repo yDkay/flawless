@@ -109,9 +109,11 @@ take it from the state file, never from the sha. `<pw>` is its wrapper,
   fetches the base once at step 0 (`base-ref.sh`, `references/step-0.md`
   item 1);
   `remote-fast-forward` runs
-  `sh "<skill dir>/scripts/base-ref.sh" --fetch <remote>` (every branch,
-  pruned; never a plain `git fetch`: a failed one loses the record of the
-  user's own) at step 0 and at a restart, never between the code check and the merge. A fetch that
+  `sh "<skill dir>/scripts/base-ref.sh" --fetch <remote>`, then
+  `sh "<skill dir>/scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'`,
+  since a narrow clone's own fetch may not cover the branch: "the fetch"
+  below is this second one (never a plain `git fetch`: a failed one loses the record of the
+  user's own), at step 0 and at a restart, never between the code check and the merge. A fetch that
   fails (no network, an SSH agent with no identity loaded, an HTTPS
   remote with no credentials) is never retried with other credentials,
   and none is ever asked for: say so once and carry on with the refs as
@@ -331,9 +333,7 @@ never asked mid-round.
   the one updated last, and the step-0 message lists the others.
 - **The head under re-test**, fixed once here. `local-head`:
   `<head sha>` is `git rev-parse --short HEAD`. `remote-fast-forward`:
-  that fetch runs first, before item 1's `base-ref.sh`
-  (every branch, so the branch's remote head is current and branches
-  deleted on the remote are gone), and `<head sha>` is
+  both fetches run first, before item 1's `base-ref.sh`, and `<head sha>` is
   `git rev-parse --short refs/remotes/<remote>/<branch>`.
   A branch with no `<remote>/<branch>` (never pushed, or deleted on the
   remote) is re-tested as `local-head` would: `<head sha>` is `HEAD`,
@@ -772,7 +772,9 @@ report.
 With `remote-fast-forward`, both empty cases hold only when the fetch
 worked. When it failed, an empty delta most likely means the push never
 reached this clone. Hold STEP 0 with `fetch failed, delta empty`, ask
-the user to run `git fetch --prune <remote>` in their own terminal
+the user to run
+`git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+in their own terminal
 (where the SSH agent usually holds the identity this session lacks), and
 record `git rev-parse refs/remotes/<remote>/<branch>` as it stands in that message.
 When they answer, read the ref again: moved means a restart at step 0;
@@ -1131,7 +1133,7 @@ step-0 message already said the fix may be uncommitted). With
 `remote-fast-forward` and a failed fetch, a NO CHANGE line against a
 note that claims a fix for that defect means the push most likely never
 reached this clone. Hold STEP 1 with `fetch failed, push not seen`, ask
-the user to run `git fetch --prune <remote>` in their own terminal, and
+the user to run step 0's fetch command in their own terminal, and
 resume as step 0 says for a fetch HOLD. Without such a note the NO
 CHANGE lines stand, with the fetch warning.
 

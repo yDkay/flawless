@@ -81,10 +81,10 @@ const FLAGS = /\b3\b.{0,160}`--stale`.{0,160}`--guess`/;
 for (const f of both) check(`${f} passes base-ref.sh's exits 3 and 4 to base-sha.mjs`, FLAGS.test(flat(read(f))) || (f.includes('/heavy-test/') && /hosts\.md, The base sha/.test(flat(read(f)))) || (/lite-test\/references\/retest/.test(f) && /as item 4 reads/.test(flat(read(f)))), 'it names neither the two flags nor the rule in hosts.md or step 0');
 // A failed plain fetch empties FETCH_HEAD, and with it the record of the fetch the user made to settle the base.
 // So the fetches that come before the base is read go through base-ref.sh --fetch, which a git before 2.29 can run too.
-const AUDIT = 'shared/references/phase-3-audit.md';
-for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) if (f !== AUDIT) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
-// The audit fetches the branch alone, after the base was read: a plain fetch, so what came in is on the record.
-check('the audit fetches the branch with a plain fetch', flat(read(AUDIT)).includes('`git fetch -q <remote> <branch>`'), 'an unrecorded fetch makes a later offline base certain and wrong');
+for (const f of own) for (const m of flat(read(f)).matchAll(/`git fetch -q [^`]*`|`[^`]*--no-write-fetch-head[^`]*`/g)) check(`${f}: ${m[0]} goes through base-ref.sh --fetch`, false, 'a failed plain fetch loses the record, and an old git refuses the option');
+// The audit fetches the branch alone, after the base was read: --fetch records what came in, so a later offline base
+// is never certain and wrong.
+check('the audit fetches the branch through base-ref.sh --fetch', flat(read('shared/references/phase-3-audit.md')).includes(`scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'\``), 'its fetch is gone or written another way');
 for (const f of ['onboarding/SKILL.md', 'test/SKILL.md']) check(`${f} fetches through base-ref.sh --fetch`, read(`plugins/flawless/skills/${f}`).includes('scripts/base-ref.sh" --fetch <remote>'), 'its fetch is gone or written another way');
 for (const k of ['heavy', 'lite']) {
   const s = flat(read(`plugins/flawless/skills/${k}-test/references/retest.md`));
