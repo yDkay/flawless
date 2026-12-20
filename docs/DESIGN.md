@@ -583,7 +583,7 @@ names one. `shared/references/what-matters.md` is the contract.
   only when it matters. A rule that fails one grounds nothing, the
   finding is the question it would have been, and the report names
   the rule. `lint` requires an interview or a ruling source with
-  its date on every rule, and `match` says which are fresh. A defect
+  a date it can have been said on for every rule, and `match` says which are fresh. A defect
   that rests on a rule alone is named in the final message, so the
   user looks twice before posting it. bug-report applies the same
   three checks to a defect found by hand, and uses nothing else of the
@@ -619,7 +619,7 @@ names one. `shared/references/what-matters.md` is the contract.
   message, and filed on `put back <n>`. A project that wants every
   Minor filed sets `pageMinors: 'mark'`. Every run that read a page
   writes one fixed tally line, which `/flawless:onboarding gain` adds
-  up: what the page added, what it held back, and what a later round
+  up for the page as it was last approved: what the page added, what it held back, and what a later round
   still called a miss.
 - **Areas are product parts with folders.** A script matches the
   changed files to each note's folders, the longer path winning, and a
@@ -656,7 +656,8 @@ bugs it found on the base. `shared/references/bug-ticket.md` is the contract.
   records.
 - **A draft is judged once, and only its text.** The tracker's fields
   are the team's to change, and markup, spacing and attached pictures
-  are what a tracker changes by itself, so none of them counts. An edit
+  are what a tracker changes by itself, so none of them counts. A
+  character of inline code, or a `_` or `*` inside a word, is text, so it does. An edit
   someone makes later never moves the count, and the user's word wins
   over a read-back. A count that fell for reasons the user did not
   cause would never reach the bar.

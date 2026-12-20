@@ -174,7 +174,7 @@ Only the script writes `records.tsv`, `tickets-to-log.md`, `ticket.md`, `comment
 | Command | What it does |
 |---|---|
 | `<bt> new --home "<home>"` | Reserves the next reference and makes its folder. Prints `REF:` and `FOLDER:` |
-| `<bt> save --home "<home>" --ref <ref> --fields <file> --description <file> --severity <label> --seen <how> [--proof <file>]` | Checks the draft (section 8) and saves it, with the proof lines of section 7 when `--proof` names a file of them, then writes the ticket file again and prints its `TO LOG:` line; saved again under the same reference, it keeps the older text beside the new one, and it refuses a ticket draft already in the tracker (a ticket id on record, or a read-back). `--seen` is `by-hand` (not reproduced), `reproduced`, `run` or `list`, and is required for a ticket and a comment alike. A comment: `--kind comment --for <ticket id>` and no `--fields` |
+| `<bt> save --home "<home>" --ref <ref> --fields <file> --description <file> --severity <label> --seen <how> [--proof <file>]` | Checks the draft (section 8) and saves it, with the proof lines of section 7 when `--proof` names a file of them, then writes the ticket file again and prints its `TO LOG:` line; saved again under the same reference, it keeps the older text, and the older proof lines, beside the new ones (`ticket.<time>.md`, `proof.<time>.md`), and it refuses a ticket draft already in the tracker (a ticket id on record, or a read-back). `--seen` is `by-hand` (not reproduced), `reproduced`, `run` or `list`, and is required for a ticket and a comment alike. A comment: `--kind comment --for <ticket id>` and no `--fields` |
 | `<bt> known --home "<home>" --words <a,b,c>` | What the project's own records hold that may be the same bug (section 5) |
 | `<bt> list --home "<home>" --open` | The drafts no read-back has judged yet |
 | `<bt> found --home "<home>" --ref <ref> --id <ticket id>` | Records the tracker id the user gave for a draft |
@@ -272,7 +272,7 @@ A draft names what the user can attach, in the hand-over and never inside the de
 - **A clip on request.** One line names the command that records one: `/flawless:bug-video <the title>`, with the ticket id once the ticket has one. For a bug a run found, the command names that run's ticket, since its evidence is in that folder. For a bug reproduced by hand, the line adds the path of the script that reproduced it, as a start. No clip is recorded unless the user asks.
 - A trace is never listed: it holds session cookies.
 
-The screenshots also go to the save, so the ticket file lists them beside the draft: a file in the scratchpad, `proof-<ref>.txt`, one `<absolute path>: <what it shows>` line per screenshot, passed as `--proof`. The proof never enters the description.
+The screenshots also go to the save, so the ticket file lists them beside the draft: a file in the scratchpad, `proof-<ref>.txt`, one `<absolute path>: <what it shows>` line per screenshot, passed as `--proof`. For an update of an earlier draft (section 5), the file starts with the lines of that draft's `proof.md`, when it has one, so the ticket file lists both times' screenshots. The proof never enters the description.
 
 ## 8. The checks, the save, and the hand-over
 
@@ -310,7 +310,7 @@ How a draft is judged:
 
 1. A draft that waits (`<bt> list --home "<home>" --open`) is looked for in the tracker by its reference line, read only, as each skill's tracker reference says. The user can also give its id (`<bt> found`).
 2. The ticket's title and description, as the tracker returns them, are written to two scratch files and compared: `<bt> compare --home "<home>" --ref <ref> --id <ticket id> --title-file <file> --description <file>`. A comment is compared by its text alone.
-3. The script sets markup, spacing, pictures and attachments aside, since a tracker changes those by itself, and prints `UNCHANGED:` or `CHANGED:` with what differs (`DRAFT ONLY:` and `TICKET ONLY:` lines), then the `STREAK:` line. It keeps the returned text in the draft's folder.
+3. The script sets markup, spacing, pictures and attachments aside, since a tracker changes those by itself. What stands inside inline code, and a `_` or `*` inside a word (`order_id`), is text: a difference there is a change. It prints `UNCHANGED:` or `CHANGED:` with what differs (`DRAFT ONLY:` and `TICKET ONLY:` lines), then the `STREAK:` line. It keeps the returned text in the draft's folder.
 4. **Only the title and the description count.** The tracker's fields (priority, labels, assignee, state) are the team's to change and are never compared.
 5. **A draft is judged once**, at its first read-back. A later edit by someone else never moves the count.
 6. **The user's word wins.** When they say a ticket reads as changed only because someone else edited it, or that a draft will not be filed, `<bt> mark` records it: `unchanged`, `changed`, or `dropped`. A dropped draft does not move the count, and `status` says how many were dropped since the count began.
