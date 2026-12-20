@@ -1209,8 +1209,12 @@ async function cmdHealth(cfg, root) {
 // second copy beside a server that lives. Every check down: NOT STARTED with that group's stop command (exit 4), after a
 // minute's wait for one that was up before. Every check up: UP already, with that stop command when no line has given it
 // yet (named). The one launch beside a group that runs: something listened at app.baseURL when the app was up (listens),
-// and nothing does at any look of that minute. Its server ended and what is left only waits (a watcher, a log follower), so the
-// app is launched again, with a note that gives the old group's stop command; the new group's record replaces the old.
+// nothing does at any look of that minute, and all that still runs of the group is what started the server that ended
+// (onlyWaits: a watcher, and the shell or npm above it). Its server ended and what is left only waits, so the app is
+// launched again, with a note that gives the old group's stop command; the new group's record replaces the old. Anything
+// more there (a worker, a second service, the server's own process with its port closed, a server the watcher started
+// again) would run twice beside a second copy: NOT STARTED with its stop command. A piece the command needs that is down
+// as the minute ends has everything read again, so nothing is launched while it is down.
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
   if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
@@ -1352,11 +1356,17 @@ async function startHeld(cfg, root, logFile, source, held) {
       await look();
     }
     held.waited = Date.now() - t0;
-    // It ended meanwhile, or a part of it is back: everything is read again, with no second minute.
-    if (!runs || now.some((r) => r.ok && (!starts || starts.includes(r.name)))) return startHeld(cfg, root, logFile, source, held);
+    // It ended meanwhile, a part of it is back, or a piece the command needs went down during the minute: everything is
+    // read again, with no second minute.
+    const back = now.some((r) => r.ok && (!starts || starts.includes(r.name)));
+    const needed = now.some((r) => !r.ok && others.some((o) => o.name === r.name));
+    if (!runs || back || needed) return startHeld(cfg, root, logFile, source, held);
     const { name } = appAddress(cfg);
-    if (!left.named || left.listens !== name || held.lived) {
-      console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down); stop it with: kill -TERM -${left.pgid} (-KILL when it does not end); nothing started`);
+    // null: its server may still live; false: it is gone, but what still runs may be more than a watcher.
+    const waits = left.named && left.listens === name && !held.lived ? onlyWaits(left) : null;
+    if (!waits) {
+      const beside = waits === false ? `; nothing listens at ${name}, but more than a watcher may still run of it (a worker, a second service, the server's own process), and it would run twice beside a second copy` : '';
+      console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down)${beside}; stop it with: kill -TERM -${left.pgid} (-KILL when it does not end); nothing started`);
       return 4;
     }
     console.log(`note: a start launched ${launched(left)}; its server is gone (nothing listens at ${name} any more), so the app is launched again; what still runs of the old one: stop it with: kill -TERM -${left.pgid} (-KILL when it does not end)`);
@@ -1741,28 +1751,28 @@ function dropLock(lock, token) {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let psNoted = false;
 function psGroup(pgid) {
-  const r = spawnSync('ps', ['-A', '-o', 'pgid=,pid=,stat=,lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' } });
+  const r = spawnSync('ps', ['-A', '-o', 'pgid=,pid=,ppid=,stat=,lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' } });
   if (r.error || r.status !== 0) return null;
   const g = parsePs(r.stdout, pgid);
-  if (!g && !psNoted) { psNoted = true; console.error('note: ps printed no line this loader can read (pgid, pid, stat, start time); process groups are judged by kill and their deadline'); }
+  if (!g && !psNoted) { psNoted = true; console.error('note: ps printed no line this loader can read (pgid, pid, parent pid, stat, start time); process groups are judged by kill and their deadline'); }
   return g;
 }
 
-// ps -A -o pgid=,pid=,stat=,lstart= output, for one group: alive when one of its processes is not a zombie
-// (stat Z), leader, its leader's start time in ms (null when the leader is gone), and members, the pid and
-// start time of each process that is no zombie. null when no line of the output parses at all.
+// ps -A -o pgid=,pid=,ppid=,stat=,lstart= output, for one group: alive when one of its processes is not a zombie
+// (stat Z), leader, its leader's start time in ms (null when the leader is gone), and members, the pid, parent pid
+// and start time of each process that is no zombie. null when no line of the output parses at all.
 function parsePs(out, pgid) {
   let parsed = false;
   let alive = false;
   let leader = null;
   const members = [];
   for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*$/.exec(line);
-    if (!m || !MONTHS.includes(m[4])) continue;
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*$/.exec(line);
+    if (!m || !MONTHS.includes(m[5])) continue;
     parsed = true;
     if (Number(m[1]) !== pgid) continue;
-    const start = Date.UTC(Number(m[9]), MONTHS.indexOf(m[4]), Number(m[5]), Number(m[6]), Number(m[7]), Number(m[8]));
-    if (!m[3].startsWith('Z')) { alive = true; members.push({ pid: Number(m[2]), start }); }
+    const start = Date.UTC(Number(m[10]), MONTHS.indexOf(m[5]), Number(m[6]), Number(m[7]), Number(m[8]), Number(m[9]));
+    if (!m[4].startsWith('Z')) { alive = true; members.push({ pid: Number(m[2]), ppid: Number(m[3]), start }); }
     if (Number(m[2]) === pgid) leader = start;
   }
   return parsed ? { alive, leader, members } : null;
@@ -1784,6 +1794,29 @@ function recordedGroup(rec, probe = {}) {
   if (g && g.leader !== null && Number.isFinite(rec.lstart)) return Math.abs(g.leader - rec.lstart) <= 2000;
   if (g && Array.isArray(rec.members) && (g.members || []).some((x) => rec.members.some((m) => m.pid === x.pid && Math.abs(m.start - x.start) <= 2000))) return true;
   return Number.isFinite(rec.until) && now() <= rec.until;
+}
+
+// Whether what still runs of a recorded group (startHeld: one whose server is gone) only waits: a process the record
+// names (members, as the group was when its app was seen up) has ended, and each process that runs in the group now is
+// one the record names and one above an ended one (its parent, that parent's parent, ...: a watcher, the shell or npm
+// that started it). A process beside the ended one (a worker, a second service), one with nothing ended below it (the
+// server's own process with its port closed), or one the record does not name (a server a watcher started again,
+// anything newer) may do work, and so may a group this cannot read (no ps reading, a record without parent pids, from
+// an older loader): false. probe gives the reading (the self-test passes its own).
+function onlyWaits(rec, probe = {}) {
+  const { group = psGroup } = probe;
+  const was = Array.isArray(rec && rec.members) ? rec.members : [];
+  if (!was.length || !was.every((m) => Number.isInteger(m.pid) && Number.isInteger(m.ppid) && Number.isFinite(m.start))) return false;
+  const g = group(rec.pgid);
+  if (!g) return false;
+  const same = (a, b) => a.pid === b.pid && Math.abs(a.start - b.start) <= 2000;
+  const now = g.members || [];
+  if (!now.every((x) => was.some((m) => same(m, x)))) return false;
+  const ended = was.filter((m) => !now.some((x) => same(m, x)));
+  const parent = new Map(was.map((m) => [m.pid, m.ppid]));
+  const above = new Set();
+  for (const m of ended) for (let p = m.ppid; parent.has(p) && !above.has(p); p = parent.get(p)) above.add(p);
+  return ended.length > 0 && now.every((x) => above.has(x.pid));
 }
 
 function localTime(when) {
@@ -3089,6 +3122,8 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
   const startPort = path.join(tmp, 'start-port'); // race: a second copy of the app finds the port taken
   const startRuns = path.join(tmp, 'start-runs');
   const startServer = path.join(tmp, 'start-server');
+  // A server on a port that marks the app up once it listens, and writes its pid (the watched modes below).
+  const serve = `${sh(process.execPath)} -e ${sh(`require("net").createServer((s) => s.destroy()).listen(Number(process.env.QA_SELFTEST_PORT), "localhost", () => { const fs = require("fs"); fs.writeFileSync(${JSON.stringify(startServer)}, String(process.pid)); for (const f of ${JSON.stringify([upA, upB])}) fs.writeFileSync(f, ""); })`)}`;
   const modes = {
     off: false,
     on: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000 },
@@ -3105,7 +3140,11 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     leavesup: { command: `(sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60) >/dev/null 2>&1 & exit 7`, timeoutMs: 20000 },
     hands: { command: `${sh(process.execPath)} -e ${sh(`const c = require("child_process").spawn("sleep", ["8"], { detached: true, stdio: "ignore" }); c.unref(); for (const f of ${JSON.stringify([upA, upB])}) require("fs").writeFileSync(f, "")`)}`, timeoutMs: 20000 },
     // A server on a port, and beside it a process that outlives it, as a watcher does.
-    watched: { command: `echo run >> ${sh(startRuns)}; ${sh(process.execPath)} -e ${sh(`require("net").createServer((s) => s.destroy()).listen(Number(process.env.QA_SELFTEST_PORT), "localhost", () => { const fs = require("fs"); fs.writeFileSync(${JSON.stringify(startServer)}, String(process.pid)); for (const f of ${JSON.stringify([upA, upB])}) fs.writeFileSync(f, ""); })`)} & exec sleep 60`, timeoutMs: 9000 },
+    watched: { command: `echo run >> ${sh(startRuns)}; ${serve} & exec sleep 60`, timeoutMs: 9000 },
+    // The same server with a worker beside it (a second child of the shell), as concurrently "web" "worker" runs them.
+    besides: { command: `echo run >> ${sh(startRuns)}; ${serve} & sleep 61 & exec sleep 60`, timeoutMs: 9000 },
+    // The watched app with b as a piece the command needs and does not start (a database).
+    watchedneeds: { command: `echo run >> ${sh(startRuns)}; ${serve} & exec sleep 60`, timeoutMs: 9000, starts: ['a'], needs: ['b'] },
     again: { command: `echo run >> ${sh(startRuns)}; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 4000 },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
@@ -3246,7 +3285,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       // The readings a record is judged by, given here instead of read: ps lines, the uptime, the clock.
       const unit = (name, ok, why) => { if (ok) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${why}`); } };
       const at = Date.UTC(2026, 11, 17, 5, 13, 35);
-      const line = (pg, pid, stat, sec = 35) => `${String(pg).padStart(5)} ${String(pid).padStart(5)} ${stat.padEnd(4)} Thu Dec 17 05:13:${sec} 2026`;
+      const line = (pg, pid, stat, sec = 35, ppid = 1) => `${String(pg).padStart(5)} ${String(pid).padStart(5)} ${String(ppid).padStart(5)} ${stat.padEnd(4)} Thu Dec 17 05:13:${sec} 2026`;
       const zombies = parsePs([line(1, 1, 'Ss'), line(500, 500, 'Z'), line(500, 501, 'Z+')].join('\n'), 500);
       unit('a group whose processes are all zombies does not run', zombies && zombies.alive === false && zombies.leader === at, JSON.stringify(zombies));
       const mixed = parsePs([line(500, 500, 'Z'), line(500, 502, 'S+')].join('\n'), 500);
@@ -3262,7 +3301,22 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const orphans = (...members) => probe({ group: () => ({ alive: true, leader: null, members }) });
       unit('with the leader gone and the deadline past, a process the record names as left counts', recordedGroup(left, orphans({ pid: 501, start: at + 2000 })) === true, 'not counted');
       unit('   and another process, or that pid started at another time, does not', recordedGroup(left, orphans({ pid: 502, start: at + 1000 }, { pid: 501, start: at + 9000 })) === false, 'counted');
-      unit('ps lists the live processes of a group, each with its start time', JSON.stringify(mixed.members) === JSON.stringify([{ pid: 502, start: at }]), JSON.stringify(mixed.members));
+      unit('ps lists the live processes of a group, each with its parent and start time', JSON.stringify(mixed.members) === JSON.stringify([{ pid: 502, ppid: 1, start: at }]), JSON.stringify(mixed.members));
+      unit('   and a line without the parent pid does not parse', parsePs('  500   502 S+   Thu Dec 17 05:13:35 2026\n', 500) === null, 'parsed');
+      // What runs of a group whose server is gone: the shell (600), a watcher (601) above the server (602); a worker (603)
+      // beside the watcher, as concurrently runs it.
+      const sh0 = { pid: 600, ppid: 1, start: at };
+      const watcher = { pid: 601, ppid: 600, start: at };
+      const server = { pid: 602, ppid: 601, start: at + 1000 };
+      const worker = { pid: 603, ppid: 600, start: at };
+      const runsNow = (...members) => ({ group: () => ({ alive: members.length > 0, leader: at, members }) });
+      const watchedRec = { pgid: 600, members: [sh0, watcher, server] };
+      unit('a group whose server ended and whose watcher and shell wait only waits', onlyWaits(watchedRec, runsNow(sh0, watcher)) === true, 'not so');
+      unit('   but not with a worker beside the watcher', onlyWaits({ pgid: 600, members: [sh0, watcher, server, worker] }, runsNow(sh0, watcher, worker)) === false, 'only waits');
+      unit('   nor when no process of it ended (the server\'s own process lives, its port closed)', onlyWaits(watchedRec, runsNow(sh0, watcher, server)) === false, 'only waits');
+      unit('   nor beside a process the record does not name (a server the watcher started again)', onlyWaits(watchedRec, runsNow(sh0, watcher, { pid: 604, ppid: 601, start: at + 9000 })) === false, 'only waits');
+      unit('   nor beside a pid that came back as another process', onlyWaits(watchedRec, runsNow(sh0, { ...watcher, start: at + 9000 })) === false, 'only waits');
+      unit('   nor from a record without parent pids, or with no ps reading', onlyWaits({ pgid: 600, members: [sh0, watcher, { pid: 602, start: at }] }, runsNow(sh0, watcher)) === false && onlyWaits(watchedRec, { group: () => null }) === false && onlyWaits({ pgid: 600 }, runsNow(sh0)) === false, 'only waits');
       unit('a zombie-only group does not count', recordedGroup(rec, probe({ group: () => ({ alive: false, leader: at }) })) === false, 'counted');
       unit('with the leader gone, the group counts up to the deadline', recordedGroup(rec, probe({ group: () => ({ alive: true, leader: null }) })) === true && recordedGroup(rec, probe({ group: () => ({ alive: true, leader: null }), now: () => at + 61000 })) === false, 'wrong');
       unit('with no ps reading, kill and the deadline decide', recordedGroup(rec, probe({ group: () => null })) === true && recordedGroup(rec, probe({ group: () => null, alive: () => false })) === false, 'wrong');
@@ -3354,6 +3408,26 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const late = await t;
       check('   nor when the server listened at any look of the wait', late.code === 4 && late.o.startsWith('NOT STARTED: ') && startRunCount() === all.length, `exit ${late.code}; ${late.o}`);
       for (const r of all) stopGroup(`kill -TERM -${startedPid(r.o)}`);
+      // Its server is gone and a worker beside it still runs: a second copy would run a second worker.
+      fresh();
+      const w = await start({ QA_SELFTEST_START: 'besides' });
+      crash();
+      const beside = await start({ QA_SELFTEST_START: 'besides' });
+      check('   nor when a worker of it still runs beside the server that is gone', w.code === 0 && beside.code === 4 && beside.o.startsWith('NOT STARTED: a start launched `') && beside.o.includes('more than a watcher may still run of it') && beside.o.includes(`stop it with: kill -TERM -${startedPid(w.o)} `) && startRunCount() === 1, `exits ${w.code}, ${beside.code}; command ran ${startRunCount()} times; ${beside.o}`);
+      stopGroup(`kill -TERM -${startedPid(w.o)}`);
+      // A piece the command needs fails during the wait: nothing is launched while it is down.
+      fresh();
+      writeFileSync(upB, '');
+      const n = await start({ QA_SELFTEST_START: 'watchedneeds' });
+      try { process.kill(Number(readFileSync(startServer, 'utf8')), 'SIGKILL'); } catch { /* judged below by n */ }
+      rmSync(upA, { force: true });
+      const p = start({ QA_SELFTEST_START: 'watchedneeds' });
+      await until(() => existsSync(startLock));
+      await new Promise((r) => setTimeout(r, 1500));
+      rmSync(upB, { force: true });
+      const needs = await p;
+      check('   nor when a piece the command needs goes down during the wait', n.code === 0 && needs.code === 4 && needs.o.startsWith('NOT STARTED: b down, which the restart command needs') && startRunCount() === 1, `exits ${n.code}, ${needs.code}; command ran ${startRunCount()} times; ${needs.o}`);
+      stopGroup(`kill -TERM -${startedPid(n.o)}`);
     }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
       fresh();
