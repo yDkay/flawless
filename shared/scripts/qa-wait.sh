@@ -12,7 +12,8 @@
 # and prints the last attempt's output (last 5 lines) when it ends. Once mode
 # runs the command a single time and passes its output through (for a crash
 # re-run whose output goes to a log). In both modes an attempt that hangs is
-# killed, with its whole process group, when the time runs out, so a curl
+# killed, with its whole process group, when the time runs out (TERM, then
+# KILL a second later for what ignores it), so a curl
 # with no timeout cannot outlive the bound, and the same happens when the
 # wait itself is stopped (TERM, INT or HUP), with exit 143. The first attempt
 # is always made, with a second at least.
@@ -94,6 +95,7 @@ done' 20 "echo x >> '$t/tries'; test \$(wc -l < '$t/tries') -ge 2 && echo done |
   TMPDIR=$t/none check 'a temporary folder that cannot be written costs the output, not the wait' 5 0 'qa-wait: ready after [0-4] s' 5 'echo out'
   if command -v perl >/dev/null 2>&1; then
     check 'a killed check whose child left its process group ends at the bound' 6 124 'qa-wait: timed out after 1 s*' 1 "perl -e 'setpgrp(0, 0); sleep 8' & sleep 8"
+    check 'a check that ignores TERM ends a second after the bound' 6 124 'qa-wait: timed out after 1 s (last check exit 124)' 1 "trap '' TERM; sleep 4; touch '$t/ran-on'"
     # Ctrl-C reaches the whole group. A shell ignores it in a command it puts in the background, so perl starts this one.
     at=$(date +%s)
     perl -e '
@@ -144,15 +146,23 @@ bounded() {
       die "fork: $!\n" unless defined $pid;
       if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127; }
       setpgrp($pid, $pid);
-      $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 124; };
+      # TERM first: a browser wrapper in the check then ends its command, which has a group of its own. KILL after
+      # 1 s for what is left. 1 is WNOHANG: a shell that ended is no longer one of the group.
+      sub over {
+        kill "TERM", -$pid;
+        for (1 .. 20) { waitpid($pid, 1); kill 0, -$pid or exit $_[0]; select(undef, undef, undef, 0.05); }
+        kill "KILL", -$pid; waitpid($pid, 0); exit $_[0];
+      }
+      $SIG{ALRM} = sub { over(124) };
       # the check sits in a group of its own, so a stopped wait takes it down too
-      $SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub { kill "KILL", -$pid; waitpid($pid, 0); exit 143; };
+      $SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub { over(143) };
       alarm $t;
       waitpid($pid, 0);
       alarm 0;
       exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     ' "$1" sh -c "$check"
   elif command -v timeout >/dev/null 2>&1; then
+    # KILL at once: without perl there is no browser wrapper to end its command.
     timeout -s KILL "$1" sh -c "$check"
     r=$?
     # GNU timeout returns 137 (128 + KILL) when it had to kill the command

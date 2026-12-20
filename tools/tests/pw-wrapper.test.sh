@@ -18,7 +18,7 @@ exit $?
 EOF
 cat > "$t/cli" <<'EOF'
 case $1 in
-  hang) perl -e 'setpgrp(0, 0); exec @ARGV' sh -c 'sleep 4; echo > session-stayed' >/dev/null 2>&1 & sleep 3; echo > cli-ran-on; sleep 5 ;;
+  hang) perl -e 'setpgrp(0, 0); exec @ARGV' sh -c 'sleep 4; echo > session-stayed' >/dev/null 2>&1 & sleep 3; echo > "cli-ran-on$2"; sleep 5 ;;
   *) echo "$*"; exit 3 ;;
 esac
 EOF
@@ -30,8 +30,10 @@ is '   and whoever reads its output gets the end of it then' "$([ "$took" -le 5 
 case "$said" in 'pw: TIMEOUT after 1s'*) ok=yes;; *) ok=$said;; esac
 is '   with the line that says so' "$ok" yes
 said=$(sh "$t/pw" two 'a  b' 2>&1); is "any other exit is the CLI's own, with its output" "$?$said" '3two a  b'
+sh "$here/../../shared/scripts/qa-wait.sh" 1 "sh '$t/pw' hang -in-a-wait" >/dev/null
 sleep 5
-is '   the CLI behind the launcher is gone' "$(ls "$t" | grep cli-ran-on)" ''
+is 'a command in a qa-wait.sh check is gone once the wait hit its bound' "$(ls "$t" | grep in-a-wait)" ''
+is 'the CLI behind the launcher is gone' "$(ls "$t" | grep -x cli-ran-on)" ''
 is '   the session it keeps open, in a group of its own, stays' "$(ls "$t" | grep session-stayed)" session-stayed
 rm -rf "$t"
 [ $fail = 0 ] && echo 'all passed'

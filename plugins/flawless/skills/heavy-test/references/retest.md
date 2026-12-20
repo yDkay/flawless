@@ -1200,7 +1200,8 @@ a HOLD of this step resumes: `git branch --show-current` must still be
 the branch under re-test, and `git rev-parse --short HEAD` must still be
 the state file's `HEAD:`, and `tree-id.mjs compare` must name no edit
 (local-qa.md, The served code); after step 1's fast-forward, when it
-names only `HEAD moved`, `renew` the file. Another branch is `HOLD (branch changed)` on
+names only `HEAD moved` and files a HOLD of step 1 had the user move,
+stash or drop, `renew` the file. Another branch is `HOLD (branch changed)` on
 STEP 2, with the user's step (check the branch back out, with
 `remote-fast-forward` the commands of step 1). Another sha on this
 branch, or an edit, means the checkout moved since the code check read it: the round

@@ -507,18 +507,17 @@ file is never re-attached.
 11. **The ticket id**, `<TICKET>`, by `config.md` (Ticket id) and
     `tracker.md` (The ticket id). Then, before anything is read or
     written in the ticket folder, `<cfg> tidy "<ticket dir>"` once.
-12. **The run folder.** One of this run's own:
+12. **The run folder.**
     `sh "<skill>/scripts/new-folder.sh" "<ticket dir>/runs/lite-<sha>" -r <start time>`,
     with the two kept times of each pause that came before it added at
     the end (`<pause start> <answer time>`). It makes the folder with
     `agents/`, `started` and `pauses`, and the path it prints is
     `<run folder>`: `lite-<sha>`, or `lite-<sha>-r2`, `-r3` and so on
     when an earlier run on this sha made the ones before. It stays this
-    run's to the end, after a pause too. Never pick or make it another
-    way, and never take over one that is there, even one with no
-    `checklist.md`: its run may be waiting for the user in another
-    session. Then record the working tree (`stack.md`, Served
-    code):
+    run's to the end, after a pause too. Never take over one that is
+    there, even with no `checklist.md`: its run may be waiting for the
+    user in another session. Then record the working tree (`stack.md`,
+    Served code):
     `node "<skill>/scripts/tree-id.mjs" record <repo root> > <run folder>/tree-id.txt`.
 13. **The what-matters page.** From the repo root,
     `node "<skill>/scripts/what-matters.mjs" match --home "<home>" --range '<base sha>...HEAD'`.

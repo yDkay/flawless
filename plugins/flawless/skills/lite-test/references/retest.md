@@ -468,7 +468,8 @@ once, as for `local-head`. Then:
   `<remote>/<branch>` or `HEAD`.
 
 **After the merge,** `renew` the tree's record when `compare` names only
-`HEAD moved`. `HEAD` is `<head sha>`, so
+`HEAD moved` and files a pause above had the user move, stash or drop.
+`HEAD` is `<head sha>`, so
 R0's base sha, read
 from `<head sha>`, already counts a base the developer merged in: pass
 it to the dispatches below.

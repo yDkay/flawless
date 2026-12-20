@@ -309,7 +309,7 @@ const RULES = [
   {
     name: 'heavy re-test: the tree is compared with the head, and recorded again after the fast-forward',
     file: RETEST, start: '**The head is still the one checked.**', end: '**What step 0 noted missing.**',
-    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved`, `renew` the file", 'an edit they kept is the restart too', 'gets the check above. It passes: send it again'],
+    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved` and files a HOLD of step 1 had the user move, stash or drop, `renew` the file", 'an edit they kept is the restart too', 'gets the check above. It passes: send it again'],
   },
   // A file left out differs from the sha for the rest of the run: a code read that returned it would go round.
   ...[
@@ -372,7 +372,7 @@ const RULES = [
   {
     name: 'lite re-test: the tree is recorded in the round folder, and again after the merge',
     file: LITE_RT, start: '- **The round folder**, now', end: '## R4. The replays',
-    must: ["the tree's `tree-id.txt`", "**After the merge,** `renew` the tree's record"],
+    must: ["the tree's `tree-id.txt`", "**After the merge,** `renew` the tree's record when `compare` names only `HEAD moved` and files a pause above had the user move, stash or drop"],
   },
   // A run folder is made in one step by new-folder.sh, and one that is there is never taken over: two sessions on
   // one commit, or a round after one whose session died, must never share a folder.
