@@ -163,7 +163,8 @@ user is a second browser (below).
 | 2 | the app does not answer, or the sign-in failed | run `<loader> health`: a `FAIL` line is the stack (`STACK DOWN`); all `ok` is the sign-in (Known failures, below) |
 | 5 | no usable config | a subagent returns `ERROR no usable config`; the owning session sets `HOLD (config unusable)` with the step `/flawless:setup` (`references/stack.md`) |
 
-**One browser per user.** After the state loads, go to the user's ready
+**One browser per user.** Open the browser with no address, load the
+state, then go to the user's ready
 page (`<baseURL><ready path>`), never to a sign-in page: some apps show
 their sign-in form even to a signed-in user, which looks like a failed
 sign-in, and some show it at the ready path itself to a session they do

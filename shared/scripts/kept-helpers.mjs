@@ -381,7 +381,7 @@ function runChecks(run, known, members, opts, label) {
     const failed = (opts.login || realLogin)(opts.app.user, stateFile, opts.cwd);
     if (failed) { mark(members.map((m) => m.name), failed); return results; }
     pwCall(run, [`-s=${browser}`, 'close'], 30);
-    const open = pwCall(run, [`-s=${browser}`, 'open', '--browser=chromium', opts.app.baseURL], 60);
+    const open = pwCall(run, [`-s=${browser}`, 'open', '--browser=chromium'], 60);
     if (open.code !== 0) { mark(members.map((m) => m.name), `the browser did not open (exit ${open.code}): ${oneLine(open.out.split('\n').filter(Boolean).pop(), 160)}`); return results; }
     const load = pwCall(run, [`-s=${browser}`, 'state-load', stateFile], 60);
     if (load.code !== 0) { mark(members.map((m) => m.name), `the sign-in state did not load (exit ${load.code})`); return results; }
@@ -1280,7 +1280,7 @@ function visitAs(work, u, k, info, routes, opts, stateFile) {
   const browser = `warmup-${k}`;
   try {
     pwCall(work, [`-s=${browser}`, 'close'], 30);
-    const open = pwCall(work, [`-s=${browser}`, 'open', '--browser=chromium', info.baseURL], 60);
+    const open = pwCall(work, [`-s=${browser}`, 'open', '--browser=chromium'], 60);
     if (open.code !== 0) return { ...u, visits: [], lost: `the browser did not open (exit ${open.code})` };
     const load = pwCall(work, [`-s=${browser}`, 'state-load', stateFile], 60);
     if (load.code !== 0) return { ...u, visits: [], lost: `the sign-in state did not load (exit ${load.code})` };

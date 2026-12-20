@@ -116,9 +116,9 @@ banner: one that does not is a stack problem, never a case's ❌
 (`<cfg> health` tells which: a FAIL is `STACK DOWN`; every check passing
 with the page failing is the sign-in traps of `stack.md` first, then
 `ERROR <the banner or the failure, quoted>` when it stops every case).
-An `open` that fails because the stack is down has still started the
-browser: close it by name (`<pw> -s=<browser> close`) before returning
-`STACK DOWN`. An `open` that fails naming a missing browser build
+A `goto` that fails because the app does not answer (the ready page's in
+`signin.sh` too) leaves the browser open: close it by name
+(`<pw> -s=<browser> close`) before returning `STACK DOWN`. An `open` that fails naming a missing browser build
 returns `CHROMIUM MISSING`; one that cannot find the CLI, `CLI MISSING`.
 Two users at once for a multi-party case are two browsers, each signed
 in this way, never a sign-out.

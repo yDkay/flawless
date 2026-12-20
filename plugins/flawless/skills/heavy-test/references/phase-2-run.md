@@ -249,7 +249,7 @@ subagent drives only the browsers its dispatch names. Opening and
 signing in, in one Bash call, the sign-in line:
 
 ```bash
-B=qa-<TICKET>-<name> && <loader> login <user> --state "<state file>" && <pw> -s=$B open --browser=chromium <baseURL> && <pw> -s=$B state-load "<state file>" && <pw> -s=$B goto <baseURL><ready path>
+B=qa-<TICKET>-<name> && <loader> login <user> --state "<state file>" && <pw> -s=$B open --browser=chromium && <pw> -s=$B state-load "<state file>" && <pw> -s=$B goto '<baseURL><ready path>'
 ```
 
 The sign-in line needs no step for the project's page helpers: `make-pw.sh`
@@ -272,8 +272,9 @@ the audit's re-run and sweep browsers, and
 `<run folder>/state/retest-<name>.json` for a re-test's. `<ready path>` is the
 config's `app.ready.path`, or the user's own `ready.path` when its entry
 in `users.list` has one. `--browser=chromium` is not optional: without
-it the CLI looks for Google Chrome. The `login`'s exit 0 means signed in
-and saved; the ready page shows whether it holds, nothing else does.
+it the CLI looks for Google Chrome. `open` gets no address: a page of the
+app opened before the state is loaded stays the signed-out visitor's. The
+`login`'s exit 0 means signed in and saved; the ready page shows whether it holds, nothing else does.
 Never narrate how the sign-in works. Its
 exit 2 means the app does not answer or the sign-in failed: run
 `<loader> health`; a `FAIL` line is `STACK DOWN`, all `ok` is
@@ -301,17 +302,17 @@ statuses do not list is a stack problem, never an item's ❌. `<loader> health` 
 a `FAIL` line is `STACK DOWN`; every check `ok` with the page failing
 is `ERROR <the banner, the status, or the failure, quoted>`. The ground check's X
 line (Before step 2) is the one item whose subject is the ready page:
-its action is `<loader> smoke <user>`, whose line is its evidence. An `open` that fails
-because the app does not answer has still started the browser: close
+its action is `<loader> smoke <user>`, whose line is its evidence. A `goto` that fails
+because the app does not answer leaves the browser open: close
 it by name (`<pw> -s=<browser> close`) before returning `STACK DOWN`.
 Two users at once for a multi-party item are two browsers, each signed
 in this way, never a sign-out; which user belongs to another
 organization is in local-qa.md, The users. A state file is reused by that user's browser
 for the rest of the run. A reply of "browser is not open" (a crash, a
 long gap) is not a failure. Reopen it in this order:
-`<pw> -s=<browser> open --browser=chromium <baseURL>`;
+`<pw> -s=<browser> open --browser=chromium`;
 `state-load "<state file>"` (the file its sign-in line saved);
-`goto <baseURL><ready path>`; the item's start line again; then the
+`goto '<baseURL><ready path>'`; the item's start line again; then the
 item from its first action, since its trace died with the browser
 before its zip was written. A page that shows the user signed out (a
 session that expired) gets the whole sign-in line again, once. Add

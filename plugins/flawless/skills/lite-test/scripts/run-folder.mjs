@@ -370,7 +370,8 @@ fi
 [ -f "$R/$S" ] || { echo "signin: no saved state for $U in $B; sign in without --reuse" >&2; exit 2; }
 h=; [ "\${HEADED:-}" = 1 ] && h=--headed
 rm -f ".auth/$B.open"
-step env PW_TIMEOUT=60 ./pw -s="$B" open --browser=chromium $h ${q(base)}
+# With no address: a page of the app opened before the state is loaded would stay the visitor's.
+step env PW_TIMEOUT=60 ./pw -s="$B" open --browser=chromium $h
 step env PW_TIMEOUT=60 ./pw -s="$B" state-load "$S"
 printf '%s\\n' "$K" > ".auth/$B.open"
 ready
