@@ -41,6 +41,7 @@ const SELF_TESTS = [
   { file: 'shared/scripts/change-history.sh', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
   { file: 'shared/scripts/fetch-media.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/new-folder.sh', flag: '--self-test' },
   { file: 'shared/scripts/prune-traces.sh', flag: '--self-test' },
   { file: 'shared/scripts/qa-wait.sh', flag: '--self-test' },
   { file: 'shared/scripts/kept-helpers.mjs', flag: '--self-test' },

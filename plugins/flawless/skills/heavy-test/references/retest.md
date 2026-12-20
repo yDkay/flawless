@@ -79,8 +79,8 @@ Paths and names are SKILL.md's (Paths and names used everywhere). Here
 `<retest folder>` is `<ticket folder>/runs/retest-<head sha>/`, this
 round's run folder, or `retest-<head sha>-2/`, `-3` when an earlier
 round on the same head made that folder (an empty delta with dev
-notes), so no dispatch finds a return an earlier round wrote. Pick it
-once, where step 1 first makes its `agents/`, and record it
+notes), so no dispatch finds a return an earlier round wrote. Make it
+once, in step 1, with `scripts/new-folder.sh`, and record the path it prints
 (`state.sh <state file> field 'RUN FOLDER' <path>`); after a compaction
 take it from the state file, never from the sha. `<pw>` is its wrapper,
 `<retest folder>/pw`.
@@ -899,12 +899,12 @@ in one message, in the background: the Agent tool, general-purpose type,
 on the session's model (the first paragraph of this file). A Workflow
 only when the user opted into multi-agent orchestration in this session,
 its agents on the same model. At most 20 at once (SKILL.md). First
-pick the `<retest folder>` (the paths paragraph at the top of this
-file: the next free suffix when the plain folder exists), unless the
+make the `<retest folder>` with its `agents/`,
+`sh "<skill dir>/scripts/new-folder.sh" "<ticket folder>/runs/retest-<head sha>" -`
+(it prints the path: the next free suffix when the plain folder exists), unless the
 state file's `RUN FOLDER:` already names a folder for this `<head sha>`:
-a round resumed after a compaction keeps that one, and a restart picks
-again. Record it with `field 'RUN FOLDER'` and make its
-`agents/` (`mkdir -p`), with the tree's identity in it,
+a round resumed after a compaction keeps that one, and a restart makes
+another. Record it with `field 'RUN FOLDER'`, with the tree's identity in it,
 `<retest folder>/tree-id.txt` (step-0.md item 1). Each dispatch passes
 absolute paths and names its agents file,
 `<retest folder>/agents/retest-fixcheck-<n>.md` (`<n>` the defect's
@@ -1244,8 +1244,7 @@ foreground, with the Bash tool's timeout raised above the bound, the
 bound under 580 s (stack.md, Waits), never a background task: a re-test
 ends no turn on a repair's or a reload's wait. A repair whose
 `boundSeconds` is longer gets a second foreground wait for the rest,
-once. Make the `<retest folder>` now (`mkdir -p`; step 1 already made
-its `agents/`): the lines stack.md writes to `alerts.log` go to
+once. The lines stack.md writes to `alerts.log` go to
 `<retest folder>/alerts.log`.
 
 **Serve the head**, on localhost, in this order. The stack is the user's

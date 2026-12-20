@@ -373,6 +373,28 @@ const RULES = [
     file: LITE_RT, start: '- **The round folder**, now', end: '## R4. The replays',
     must: ["the tree's `tree-id.txt`", "**After the merge,** `renew` the tree's record"],
   },
+  // A run folder is made in one step by new-folder.sh, and one that is there is never taken over: two sessions on
+  // one commit, or a round after one whose session died, must never share a folder.
+  {
+    name: 'lite step 0: the run folder is this run\'s own',
+    file: LITE, start: '12. **The run folder.**', end: '13. **The what-matters page.**',
+    must: ['scripts/new-folder.sh" "<ticket dir>/runs/lite-<sha>" -r <start time>'], not: ['is reused', 'mkdir'],
+  },
+  {
+    name: 'lite re-test: the round folder is this round\'s own',
+    file: LITE_RT, start: '- **The round folder**, now', end: '## R1.',
+    must: ['scripts/new-folder.sh" "<ticket dir>/runs/lite-round-<head sha>" -r <start time>'], not: ['run-record.md', 'mkdir'],
+  },
+  {
+    name: 'heavy: the run folder is made in one step',
+    file: 'plugins/flawless/skills/heavy-test/references/lead-dispatch.md', start: 'The run folder: for step 1', end: 'The inputs:',
+    must: ['scripts/new-folder.sh" "<ticket folder>/runs/run-<sha>" -'], not: ['mkdir'],
+  },
+  {
+    name: 'heavy re-test: the round folder is made in one step',
+    file: 'plugins/flawless/skills/heavy-test/references/retest.md', start: '## 1. Code check and scope judgment', end: '## 2.',
+    must: ['scripts/new-folder.sh" "<ticket folder>/runs/retest-<head sha>" -'],
+  },
 ];
 
 const problems = [];

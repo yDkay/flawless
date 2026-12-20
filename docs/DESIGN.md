@@ -418,6 +418,10 @@ changing one.
   cache warm for the run's report.
 - **Every wait is bounded** (`scripts/qa-wait.sh`), and a background wait
   is labelled `qa-wait:` so the orchestrator knows it is a wait.
+- **A run folder belongs to one run** (`scripts/new-folder.sh`). It is
+  made in one step and never taken over: nothing on disk tells a run that
+  ended from one that waits for its user in another session, and two runs
+  in one folder mix their cases, times and tree record.
 - **Caps the harness and the machine impose.** At most 20 subagents in
   flight for the whole session (19 for a lead); at most the loader's
   browser cap of headless browsers open at once, because a dev stack and

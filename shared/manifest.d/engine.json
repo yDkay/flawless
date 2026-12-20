@@ -3,6 +3,9 @@
   "scripts/qa-wait.sh": [
     "heavy-test"
   ],
+  "scripts/new-folder.sh": [
+    "heavy-test"
+  ],
   "scripts/state.sh": [
     "heavy-test"
   ],
