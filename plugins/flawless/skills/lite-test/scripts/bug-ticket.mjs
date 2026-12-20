@@ -376,16 +376,16 @@ function normalLines(text) {
 
 function compareTexts(draft, pasted) {
   const a = normalLines(draft);
-  // Old Jira marks code with {{ }} and may escape the marks and what is inside, so there it is also read with the
-  // escapes undone. A text that came back with no code marks at all is also read against the draft without its own.
+  // Old Jira marks code with {{ }} and may escape the marks and what is inside: the text is read as it stands, and
+  // with those escapes undone. A text that came back with no code marks at all is also read against the draft without its own.
   const braces = (t) => t.replace(/\\/g, '').split('{{').length;
   const jira = braces(pasted) > braces(draft);
   const back = jira ? pasted.replace(/\\([{}])/g, '$1') : pasted;
   const b = normalLines(back);
-  const wiki = jira ? normalLines(back.replace(/\{\{(.+?)\}\}(?!\})/g, (m) => m.replace(/\\([\\[\]*_+^~?|!-])/g, '$1'))) : b;
+  const wiki = normalLines(back.replace(/\{\{(.+?)\}\}(?!\})/g, (m) => m.replace(/\\([\\[\]*_+^~?|!-])/g, '$1')));
   const bare = jira || pasted.includes('`') ? a : normalLines(draft.replace(/`/g, ''));
   const one = (l) => l.join(' ');
-  if (one(a) === one(b) || one(a) === one(wiki) || one(bare) === one(b)) return { same: true, draftOnly: [], pastedOnly: [] };
+  if ([b, wiki, normalLines(pasted)].some((l) => one(a) === one(l)) || one(bare) === one(b)) return { same: true, draftOnly: [], pastedOnly: [] };
   const setA = new Set(a);
   const setB = new Set(b);
   const draftOnly = a.filter((l) => !setB.has(l));
@@ -881,6 +881,8 @@ function selfTest() {
   for (const [code, to] of [['__typename', 'typename'], ['*.ts', '.ts'], ['^\\d+\\.$', '^\\d+.$']]) {
     check(`compare: old Jira code ${code} cut to ${to} is an edit`, compareTexts(`Read \`${code}\`.`, `Read {{${code}}}.`).same && !compareTexts(`Read \`${code}\`.`, `Read {{${to}}}.`).same);
   }
+  check('compare: old Jira code that holds a literal \\{ is unchanged', compareTexts('Match `^\\{\\d+\\}$`.', 'Match {{^\\{\\d+\\}$}}.').same);
+  check('compare: a template in a sentence, escaped by the tracker, is unchanged', compareTexts('Shows {{x_y}} as it is.', 'Shows {{x\\_y}} as it is.').same);
   same('bold written the other way against a name', literal.replace('**Cause:** `A_B`', '*Cause:* `A_B`'));
   check('compare: italics beside an address are markup', compareTexts('_for_<a@one.test>', '*for*<a@one.test>').same);
   check('compare: a space written as a code is unchanged', compareTexts('   - one step', '&#x20;  \\- one step').same);
