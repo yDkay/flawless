@@ -43,7 +43,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, retiredInScript, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -75,7 +75,9 @@ const EMPTY = 'flawless-empty-page';
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
-const VERDICT_LOGIC = 5;
+// 6: a script whose pasted helpers hold one Flawless took back (the 1.0.0 watchNotices) is a SCRIPT ERROR until it is
+//    built again.
+const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -753,6 +755,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     throw new ScriptError(`the script does not load: ${firstLine(e.message)}`);
   }
   validateSpec(spec, demo);
+  // A helper Flawless took back, pasted by an older build, would judge with its fault (refresh never touches a script).
+  const taken = retiredInScript(readFileSync(scriptPath, 'utf8'));
+  if (taken.length) throw new ScriptError(`its pasted ${taken[0].name} is a helper Flawless took back, ${taken[0].why}: build the script again with page-script.mjs module, then run it again`);
   const passMode = spec.kind === 'pass';
   const base = path.basename(scriptPath).replace(/\.[cm]?js$/, '');
   const ticket = spec.ticket || ticketFromPath(scriptPath);

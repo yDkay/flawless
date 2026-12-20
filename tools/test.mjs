@@ -59,6 +59,8 @@ const SELF_TESTS = [
   { file: 'tools/tests/retest-git.mjs', flag: '--self-test' },
   // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
   { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
+  // A helper Flawless took back, refused by the builder, the clip runner and refresh wherever a saved copy holds it.
+  { file: 'tools/tests/retired-helpers.mjs', flag: '--self-test' },
   // pw-wrapper.sh is copied into a run folder as `pw`, where every argument is the CLI's: tested from outside.
   { file: 'tools/tests/pw-wrapper.test.sh', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },

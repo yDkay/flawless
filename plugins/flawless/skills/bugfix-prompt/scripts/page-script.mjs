@@ -41,10 +41,11 @@
 // after every edit. Each helper comes from the run's lib/ when --run names a run folder that has it,
 // else from the project's kept library (--library, else the loader's `where` pageHelpers); a kept helper
 // the run's start check left off (lib/.kept) is refused, not pasted. It refuses a name the script
-// declares that a pasted helper calls or declares, and a helper that answers a request itself
-// (route.fulfill), then checks the module's syntax with `node --check`. One line, like make: exit 0
-// built, 1 a syntax error, a name clash, a helper that was off or that fakes an answer, or a broken
-// block (the file is written only for a syntax error, so its lines can be read).
+// declares that a pasted helper calls or declares, a helper that answers a request itself
+// (route.fulfill), and one Flawless took back (qa-config.mjs retiredHelper), then checks the module's
+// syntax with `node --check`. One line, like make: exit 0 built, 1 a syntax error, a name clash, a
+// helper that was off, that fakes an answer or that was taken back, or a broken block (the file is
+// written only for a syntax error, so its lines can be read).
 //
 // Exit 2 on a usage error. make and add write only in the run folder; module writes only the script.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -53,6 +54,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { retiredHelper } from './qa-config.mjs';
 
 class Usage extends Error {}
 class Refused extends Error {
@@ -390,7 +392,8 @@ export function moduleHelpers(opts = {}) {
   return all.map((h) => `${h.file}: ${h.header.replace(/^\/\/\s*/, '')}`
     + (replacedBy.has(h.name) ? ` (replaced by ${replacedBy.get(h.name)})` : '')
     + (h.outcome ? ` (off for that run, its start check said ${h.outcome}: never pasted)` : '')
-    + (FULFILL.test(inner(h)) ? ' (calls route.fulfill: never pasted)' : '')).join('\n');
+    + (FULFILL.test(inner(h)) ? ' (calls route.fulfill: never pasted)' : '')
+    + (retiredHelper(h.name, h.text) ? " (Flawless took it back: never pasted; setup's warm-up fits the new one)" : '')).join('\n');
 }
 
 // module: paste the helpers a clip or replay script calls into it. Returns { code, line }, code 0 when built.
@@ -424,6 +427,8 @@ export function buildModule(script, opts = {}) {
   if (off) return { code: 1, line: `OFF ${name}: ${off.name} was off for that run (its start check said ${off.outcome}), so it is never pasted: write that part in the script under another name, then build again` };
   const fakes = used.find((h) => FULFILL.test(inner(h)));
   if (fakes) return { code: 1, line: `FAKES AN ANSWER ${name}: ${fakes.file} calls route.fulfill, and a clip never fakes the app's answers: write that part in the script without it, then build again` };
+  const taken = used.find((h) => retiredHelper(h.name, h.text));
+  if (taken) return { code: 1, line: `RETIRED ${name}: ${taken.file} is a helper Flawless took back, ${retiredHelper(taken.name, taken.text)}, so it is never pasted: setup's warm-up fits the new one (kept-helpers.mjs warmup --again), then build again` };
   for (const h of used) {
     const mine = own.find((n) => pool.some((p) => p.name === n) && mentions(inner(h), n));
     if (mine) return { code: 1, line: `NAME CLASH ${name}: ${mine} is declared in ${name} and in ${pool.find((p) => p.name === mine).file}, which the pasted ${h.name} calls: rename yours` };

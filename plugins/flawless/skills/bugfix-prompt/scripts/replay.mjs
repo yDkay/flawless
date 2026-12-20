@@ -21,7 +21,8 @@
 //   node replay.mjs refresh <ticket folder>   install again when the folder's copy is incomplete (REPAIRED), or its
 //                                             runner has an older verdict logic than this copy's or it records no
 //                                             sha256 of one of its files (REFRESHED); never touches the defect
-//                                             scripts or groups.json
+//                                             scripts or groups.json, and names each one whose pasted helpers hold
+//                                             one Flawless took back (RETIRED: its replay is a SCRIPT ERROR)
 //   node replay.mjs --selftest kit            the copy step and refresh on broken copies, no browser
 //   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
 //                                             (only a copy that ships clip-demo/: bug-video's)
@@ -58,7 +59,7 @@ const TICKET_DIR = path.basename(HERE) === KIT_DIR && path.basename(path.dirname
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say); and the kit
 // check the loader shares with tidy. A ticket folder's copy whose loader does not load says so, and how to
 // mend it, instead of a stack trace.
-const NEEDS = ['homeInRepository', 'KIT_FILES', 'kitState', 'probeKit', 'QA_HOME', 'ticketFolder'];
+const NEEDS = ['homeInRepository', 'KIT_FILES', 'kitState', 'probeKit', 'QA_HOME', 'retiredInScript', 'ticketFolder'];
 let loader;
 try {
   loader = await import('./qa-config.mjs');
@@ -73,7 +74,7 @@ try {
   console.log(`DETAIL: ${TICKET_DIR ? `this ticket folder's replay command is incomplete (${why}); mend it with: node "${path.join(skill, 'replay.mjs')}" refresh "${TICKET_DIR}"` : `the config loader beside this copy does not load (${why})`}`);
   process.exit(3);
 }
-const { homeInRepository, KIT_FILES, kitState, probeKit, QA_HOME, ticketFolder } = loader;
+const { homeInRepository, KIT_FILES, kitState, probeKit, QA_HOME, retiredInScript, ticketFolder } = loader;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -520,13 +521,23 @@ function refreshLocked(target, repros) {
   if (k.state === 'linked') return usage(`not refreshed: ${k.why.join('; ')}. The replay command goes into the ticket folder's own repros/.`);
   if (k.state === 'complete' && k.verdictLogic >= mine) {
     console.log(`CURRENT: ${command} (verdict logic ${k.verdictLogic})`);
-    return 0;
+    return retiredScripts(repros);
   }
   const code = install(target, { locked: true });
   if (code !== 0) return code;
   if (k.state === 'partial') console.log(`REPAIRED: ${command} (${k.why.join('; ')}); the defect scripts and groups.json are unchanged`);
   else if (k.verdictLogic < mine) console.log(`REFRESHED: ${command} (verdict logic ${k.verdictLogic} to ${mine}); the defect scripts and groups.json are unchanged`);
   else console.log(`REFRESHED: ${command} (${k.why.join('; ')}; installed again with them); the defect scripts and groups.json are unchanged`);
+  return retiredScripts(repros);
+}
+
+// One RETIRED line per script beside the command whose pasted helpers hold one Flawless took back. Returns 0.
+function retiredScripts(repros) {
+  for (const f of readdirSync(repros).filter((x) => x.endsWith('.mjs')).sort()) {
+    const file = path.join(repros, f);
+    if (!lstatSync(file).isFile()) continue;
+    for (const x of retiredInScript(readFileSync(file, 'utf8'))) console.log(`RETIRED: ${f} holds ${x.name}, a helper Flawless took back (${x.why}): its replay is a SCRIPT ERROR until it is built again with page-script.mjs module`);
+  }
   return 0;
 }
 
