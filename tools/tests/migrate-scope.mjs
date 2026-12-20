@@ -109,7 +109,7 @@ check("lite's re-test migrates the head under test", /`<sha>` is the sha under t
 const loaderText = read('shared/scripts/qa-config.mjs');
 for (const f of ['heavy-test/references/step-0.md', 'lite-test/references/stack.md']) {
   const s = flat(read(path.join('plugins/flawless/skills', f))), i = s.indexOf('`UNKNOWN what the database holds`'), part = s.slice(i, i + 700);
-  check(`${f}: a migration whose file changed under apply is never the branch's`, i >= 0 && loaderText.includes('`UNKNOWN what the database holds of ') && loaderText.includes('while its file was written again') && /never the branch's\. A `note:` that a migration was applied while its file was written again means the same, beside `none pending`/.test(part) && /are ⬜ with the line/.test(part), 'the line or its note lost its reading');
+  check(`${f}: a migration whose file changed under apply is never the branch's`, i >= 0 && loaderText.includes('`UNKNOWN what the database holds of ') && loaderText.includes('while its file was written again') && /, or a `note:` \(exit 0 too\) that a migration was applied while its file was written again, is never the branch's\./.test(part) && /are ⬜ with the line/.test(part), 'the line or its note lost its reading');
 }
 
 // The definition at work, with a pattern as config.md describes it.

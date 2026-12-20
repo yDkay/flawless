@@ -112,7 +112,7 @@ database that stays up in a container, say) are not the command's to
 start, so one of them down stays the user's step. A partly up stack is
 never started over, since a piece still up holds its port, and nothing
 is stopped: it is a repair's or the user's step. The run's
-session runs `<cfg> start --log "<run folder>/app-start.log"` from the
+session runs `<cfg> start --log "<home>/app-start.log"` from the
 repo root, with the Bash tool's timeout at 600000: it runs the restart
 command in a process group of its own, which outlives the call, and
 waits until every health check passes. When it finds the app partly up
@@ -136,8 +136,10 @@ you know it. When what it printed (`NOT STARTED`, `EXITED`, or the
 `note:` after a `PARTLY UP`) has `stop it with: kill -TERM -<pid>`, an
 app this start or an earlier one launched still runs, and `app.start`
 would launch a second copy beside it: the user's step starts with that
-command (for `NOT STARTED`, or waits for the app to come up), then the
-fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair; a call that
+command. For `NOT STARTED` it is the whole step (or waiting for the app
+to come up): on "continue", or in the run after a stop at step 0, this
+session runs `start` again when nothing of the app runs. For the others,
+then the fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair; a call that
 started nothing is none. A `note:` before the `STARTED` line names an
 earlier start whose server is gone and whose other processes (a watcher)
 still run: the On your behalf line gives its stop command too.
@@ -454,15 +456,13 @@ line. A line with `after it said "FAILED ..."` is exit 1's finding when
 those words are about one of the branch's migration files. When the line starts `UNKNOWN the checkout`, it is no outage but
 `SKILL.md` step 4's `BRANCH CHANGED` row: do what that row says, and run
 `migrate` again only once the branch is back. At step 0, the same branch
-at a newer sha starts step 0 again from item 1 instead. When a line
-starts `UNKNOWN what the database holds`, apply read a file that changed
-under it, and the database has it recorded: never the branch's. A `note:`
-that a migration was applied while its file was written again means the
-same, beside `none pending` and exit 0 too. With `data.dbRead`, compare
-what the branch's file defines with the database: the same, it counts as
-applied, you delete its lines from the `migrations.log` the line names,
-and a failure quoted beside it is exit 1's finding. Otherwise its cases
-are ⬜ with the line, and To do gives the line's own step. Any other exit (64, or a
+at a newer sha starts step 0 again from item 1 instead. A line
+that starts `UNKNOWN what the database holds`, or a `note:` (exit 0 too)
+that a migration was applied while its file was written again, is never
+the branch's. With `data.dbRead`, compare the branch's file with the
+database: the same, it counts as applied; delete its lines from the
+`migrations.log` the line names and run `migrate` again. Otherwise its
+cases are ⬜ with the line, and To do gives the line's own step. Any other exit (64, or a
 signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
 it with: kill -TERM -<pid>` says part of an apply still runs: that is the
 user's step, never a command of yours and no defect of the branch. Give

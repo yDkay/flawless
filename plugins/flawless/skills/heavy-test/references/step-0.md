@@ -199,16 +199,14 @@ here at the start. An unanswered question never holds a step (below).
   (step 2 checks the checklist against it); later, the step's own rule
   for moved commits first. Another branch: ask for the run's branch back
   in the one question message, with `HOLD (branch changed)` only once no
-  lead runs, then run `migrate` again. When a line starts
-  `UNKNOWN what the database holds`, apply read a file that changed under
-  it, and the database has it recorded: never the branch's. A `note:` that
-  a migration was applied while its file was written again means the same,
-  beside `none pending` and exit 0 too. With `data.dbRead`, compare what
-  the branch's file defines with the database: the same, it counts as
-  applied, you delete its lines from the `migrations.log` the line names,
-  and a failure quoted beside it is exit 1's finding. Otherwise its items
-  are ⬜ with the line, and the final message's To do gives the line's own
-  step. Any other exit (64, or a signal's) is not
+  lead runs, then run `migrate` again. A line that starts
+  `UNKNOWN what the database holds`, or a `note:` (exit 0 too) that a
+  migration was applied while its file was written again, is never the
+  branch's. With `data.dbRead`, compare the branch's file with the
+  database: the same, it counts as applied; delete its lines from the
+  `migrations.log` the line names and run `migrate` again. Otherwise its
+  items are ⬜ with the line, and the final message's To do gives the
+  line's own step. Any other exit (64, or a signal's) is not
   the branch's either: the same as exit 2. With exit 1 or 2, a line that
   ends `stop it with: kill -TERM -<pid>` says part of an apply still
   runs: that is the user's step, never a command of yours and no defect
