@@ -1388,7 +1388,7 @@ users), opened and signed in fresh with the sign-in line in one Bash
 call, its state file `<retest folder>/state/retest-<name>.json`:
 
 ```bash
-B=qa-<TICKET>-retest-<name> && <loader> login <user> --state "<retest folder>/state/retest-<name>.json" && <pw> -s=$B open --browser=chromium <baseURL> && <pw> -s=$B state-load "<retest folder>/state/retest-<name>.json" && <pw> -s=$B goto <baseURL><ready path>
+B=qa-<TICKET>-retest-<name> && <loader> login <user> --state "<retest folder>/state/retest-<name>.json" && <pw> -s=$B open --browser=chromium && <pw> -s=$B state-load "<retest folder>/state/retest-<name>.json" && <pw> -s=$B goto '<baseURL><ready path>'
 ```
 
 The login's exit 0 means signed in and saved; the ready page shows

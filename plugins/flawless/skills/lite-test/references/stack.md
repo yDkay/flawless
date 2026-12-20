@@ -288,7 +288,8 @@ works: the loader runs it.
   command line (`config.md`). The browser sign-in line of `browser.md`
   loads that file into a CLI browser, opens the ready page, and waits
   for the ready signal.
-- The login evidence is the ready page itself: its URL is the ready path,
+- The login evidence is the ready page itself: its URL is the ready path
+  (a hash router's route included, `config.md`, `smoke`),
   not a redirect to a sign-in page, and the ready selector is there.
   Nothing else is. It misses a form the app shows at the ready path
   itself, when the selector is there too (`config.md`, `login`).

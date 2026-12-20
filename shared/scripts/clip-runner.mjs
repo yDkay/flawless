@@ -43,7 +43,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, isLocalHost, keepLocal, PASSWORD_FIELD, QA_HOME, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -56,6 +56,8 @@ const LAYOUTS = ['side', 'full'];
 // What a script's `hide` may leave out of the frame, when it would put something private on screen: the
 // page address past the host, the signed-in user's id, the texts of the console and network errors.
 const HIDEABLE = ['address', 'user', 'errors'];
+// The runner's own empty page, which loginAs() leaves the app for: a host of its own, and this path on each origin.
+const EMPTY = 'flawless-empty-page';
 // The version of the rules that turn a check's outcome into a verdict. Every RESULT ends with a RUNNER line
 // that names it, and replay.mjs reads it from this file, so a ticket folder's copy older than the skill's is
 // installed again (replay.mjs refresh). Raise it whenever a script could get another verdict than before.
@@ -68,7 +70,12 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    and a .resolves whose promise rejected are a SCRIPT ERROR; a check is judged on the pages its expects and its
 //    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip
 //    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
-const VERDICT_LOGIC = 4;
+// 5: loginAs() gives the next user a new document and an empty tab, whatever the start page's address, and closes the
+//    other tabs, whose use after it is a SCRIPT ERROR; the start page loads anew after setup too; a tab the app opened is
+//    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
+//    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
+//    moment later, and a frame of it that fails says nothing of the app.
+const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -907,7 +914,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     let recordStart = 0;
     let recordMs = 0;
     const at = () => Date.now() - recordStart;
-    const noting = () => recordStart > 0 && recordMs === 0;
+    // While loginAs() empties the browser: the pages it opens for that are not the clip's.
+    let switching = false;
+    const noting = () => recordStart > 0 && recordMs === 0 && !switching;
     let page = null;
     if (!replay) {
       // Clicks and typing are read from the page's own events, so a script needs no call for them. Only
@@ -1040,20 +1049,21 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const ready = readyOf(spec.user === false ? null : spec.user);
     let currentUser = spec.user === false ? null : spec.user;
     const configAllowed = (user, st) => { const list = readyOf(user).allowStatus; return Array.isArray(list) && list.includes(st); };
-    const pathOfURL = (u) => { try { const x = new URL(u); return `${x.pathname}${x.search}`; } catch { return String(u); } };
+    const pathOfURL = (u) => { try { const x = new URL(u); const { route } = routeOf(x.href); return `${x.pathname}${x.search}${route && `#${route}`}`; } catch { return String(u); } };
     // smoke's test for the config's loading text being gone.
     const gone = (t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t);
     // Every page of the context (the first, a popup, one the script opened): its last main-frame document
     // answer (the page, a goto, a link, a redirect, a page that moved on by itself, loginAs()'s page), or the
     // navigation that failed, which leaves the browser's own error page. A page with no HTTP answer (the
     // demo's file:// page) has no status to read.
-    // A popup's first navigation comes before its frame is known: its answer is kept by URL (unclaimed) and
-    // read for a page whose own answer was never seen.
+    // A popup's first answers (each redirect's, the document's, a failure) come before its page: they are kept with
+    // their requests (early), and each request names its page once the page is there. Never by address: an address
+    // drops the fragment, a page rewrites its own, and two tabs can have the same one.
     const docs = new WeakMap();
-    const unclaimed = new Map();
+    let early = [];
     const mainNav = (req) => {
       try { if (!req.isNavigationRequest()) return null; } catch { return null; }
-      try { const f = req.frame(); return f === f.page().mainFrame() ? f.page() : null; } catch { return 'unclaimed'; }
+      try { const f = req.frame(); return f === f.page().mainFrame() ? f.page() : null; } catch { return 'early'; }
     };
     // When each page last opened or navigated (a counter), for a check on a plain value when the runner cannot
     // watch what the script reads (watchReads): it is judged on the pages opened or navigated since the runner call
@@ -1062,37 +1072,62 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const navAt = new WeakMap();
     // The pages the check that runs now opened or navigated.
     let opened = null;
-    const keep = (p, d) => {
+    const keep = (req, d) => {
+      const p = mainNav(req);
       navCount += 1;
-      if (p === 'unclaimed') unclaimed.set(d.url, { ...d, n: navCount });
+      if (p === 'early') early.push({ req, d });
       else if (p) { docs.set(p, d); navAt.set(p, navCount); opened?.add(p); }
     };
-    context.on('page', (p) => { navCount += 1; navAt.set(p, navCount); opened?.add(p); });
-    context.on('response', (r) => keep(mainNav(r.request()), { status: r.status(), url: r.url() }));
-    // A frame's own document, when it answered an error: a page's status says nothing of what its frames show.
+    context.on('page', (p) => {
+      navCount += 1;
+      navAt.set(p, navCount);
+      opened?.add(p);
+      early = early.filter(({ req, d }) => { if (mainNav(req) !== p) return true; docs.set(p, d); return false; });
+    });
+    // The page leaves the app for an empty one, served here, on a host of its own. Not about:blank: there, an init script
+    // that uses the storage throws, and a script that listens for page errors would count it.
+    const blank = `http://${EMPTY}.localhost/`;
+    const empty = (route) => route.fulfill({ contentType: 'text/html', body: '' });
+    const onEmpty = (u) => u === blank || u.endsWith(`/${EMPTY}`);
+    // Why loginAs() did not get its start page, when it did not.
+    let noStart = '';
+    const leave = async (go) => { await page.route(blank, empty); try { await go(blank); } finally { await page.unroute(blank, empty); } };
+    // The origins on this machine whose documents a tab or a frame loaded: loginAs() empties each.
+    const origins = new Set();
+    context.on('response', (r) => {
+      if (r.request().isNavigationRequest() && isLocalHttp(r.url()) && r.url() !== blank) origins.add(new URL(r.url()).origin);
+      keep(r.request(), { status: r.status(), url: r.url() });
+    });
+    // A frame's own document, when it answered an error or did not load: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
+    // Its host when it is not the app's own, its path, and no query, which may hold a token.
+    const frameAt = (u) => { const x = new URL(u); return `${x.origin === new URL(baseURL).origin ? '' : x.host}${x.pathname}`; };
     context.on('response', (r) => {
       try {
         const f = r.request().isNavigationRequest() && r.frame();
         if (!f || !f.parentFrame()) return;
-        if (r.status() >= 400 && !configAllowed(currentUser, r.status()) && !(spec.allowStatus || []).includes(r.status())) frameDocs.set(f, `${pathOfURL(r.url())} answered ${r.status()}`); else frameDocs.delete(f);
+        if (r.status() >= 400 && !configAllowed(currentUser, r.status()) && !(spec.allowStatus || []).includes(r.status())) frameDocs.set(f, `${frameAt(r.url())} answered ${r.status()}`); else frameDocs.delete(f);
       } catch { /* a frame that is gone */ }
     });
     context.on('requestfailed', (req) => {
       const why = (() => { try { return req.failure()?.errorText || 'failed'; } catch { return 'failed'; } })();
-      if (!/ERR_ABORTED/.test(why)) keep(mainNav(req), { failed: why.replace(/^net::/, ''), url: req.url() });
+      if (/ERR_ABORTED/.test(why)) return;
+      keep(req, { failed: why.replace(/^net::/, ''), url: req.url() });
+      try { if (req.isNavigationRequest() && req.frame().parentFrame()) frameDocs.set(req.frame(), `${frameAt(req.url())} did not load (${why.replace(/^net::/, '')})`); } catch { /* a frame that is gone */ }
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
-    // A page's place without its query, as smoke compares the ready path with where the page landed.
+    // The document a page shows: its address without query and hash, since an answer's address has no hash. All routes of a
+    // hash router (/#/home, /#/settings) are one document, and an error it answers is every route's.
     const placeOf = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.replace(/\/+$/, '') || '/'}`; } catch { return String(u); } };
     const readyPlace = (user) => { const r = readyOf(user); return typeof r.path === 'string' ? placeOf(joinURL(baseURL, r.path)) : null; };
     // What is wrong with a page now, or null: the browser's own error page, or an error status. A status the
     // config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one the
     // script's allowStatus lists is the claim: neither is a problem, and neither excuses another page's.
     const problemOf = (p) => {
-      const d = docs.get(p) || unclaimed.get(p.url()) || {};
-      if (!navAt.has(p) && d.n) navAt.set(p, d.n);
+      const d = docs.get(p) || {};
+      // The start page of a loginAs() never opened (a download, no answer), and the script went on.
+      if (onEmpty(p.url())) return { kind: 'browser', empty: true };
       if (d.failed || p.url().startsWith('chrome-error:')) return { kind: 'browser', path: pathOfURL(d.url || p.url()), why: d.failed || 'no answer' };
       if (!(d.status >= 400) || configAllowed(currentUser, d.status) || (spec.allowStatus || []).includes(d.status)) return null;
       return { kind: d.status >= 500 ? '5xx' : '4xx', status: d.status, path: pathOfURL(d.url), place: placeOf(d.url), signIn: d.status === 401 && project.hasLogin && currentUser !== null };
@@ -1118,7 +1153,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // the plain reads outside a check (in setup, in a step, between the calls) on a page that was in error or asked for
     // a sign-in, whose values a later check may compare.
     const inFrame = (l) => /\b(frameLocator|contentFrame)\(/.test(String(l));
-    const see = (p, l) => ({ page: p, url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
+    // The tabs loginAs() closed. An expect() on one compares nothing, and fails like a real mismatch.
+    const closedTabs = new Set();
+    const tabClosed = 'loginAs() closes every tab opened before it: open the tab again after the switch';
+    const see = (p, l) => ({ page: p, gone: closedTabs.has(p), url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
     const loose = readList(see, (r) => r.raw && (r.x || r.asks) && watched);
     // The users the clip was signed in as, and of those the ones it met a sign-in page as, with where. Whether their
     // sign-in holds is asked once the script has ended (signInHolds), so an app that allows one session per user never
@@ -1126,7 +1164,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const signedInAs = new Set(project.hasLogin && currentUser !== null ? [keyOf(currentUser)] : []);
     const doubted = new Map();
     const doubt = async (...reads) => { for (const r of reads) if ((await r.asks) && !doubted.has(r.user)) doubted.set(r.user, pathOfURL(r.url)); };
-    const told = (x) => (x.kind === 'browser' ? `the app stopped answering at ${x.path} (${x.why}: the browser showed its own error page)` : `${x.path} answered ${x.status} (${whyOf(x.status)})`);
+    const told = (x) => (x.empty ? `loginAs() never got its start page${noStart && ` (${noStart})`}` : x.kind === 'browser' ? `the app stopped answering at ${x.path} (${x.why}: the browser showed its own error page)` : `${x.path} answered ${x.status} (${whyOf(x.status)})`);
     // Whether the app is up, asked at most once per kind in a run:
     // - on a page that is not the ready page: the user's ready page, in a browser context of its own loaded
     //   with the same sign-in (the clip's pages see none of its writes), checked as smoke checks it: it stays
@@ -1142,7 +1180,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const target = joinURL(baseURL, typeof r.path === 'string' ? r.path : '/');
       const where = `the ready page ${pathOfURL(target)}`;
       const timeout = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
-      log(`a page answered an error: opening ${where} in a browser of its own to see whether the app is up`);
+      log(`opening ${where} in a browser of its own to see whether the app is up`);
       let ctx = null;
       try {
         ctx = await browser.newContext({ ...project.contextOptions, viewport: size, ...(demo ? {} : { baseURL }), storageState: await context.storageState(project.saveIndexedDB ? { indexedDB: true } : {}) });
@@ -1152,25 +1190,35 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         let last = null;
         let failed = null;
         p.on('response', (x) => { try { if (x.request().isNavigationRequest() && x.frame() === p.mainFrame()) last = x; } catch { /* a frame that is gone */ } });
-        p.on('requestfailed', (x) => { try { if (x.isNavigationRequest() && !/ERR_ABORTED/.test(x.failure()?.errorText || '')) failed = x.failure()?.errorText; } catch { /* a frame that is gone */ } });
+        // The page itself, as above: a frame in it that fails (a widget's service that is not started) says nothing of the app.
+        p.on('requestfailed', (x) => { try { if (mainNav(x) === p && !/ERR_ABORTED/.test(x.failure()?.errorText || '')) failed = x.failure()?.errorText; } catch { /* a frame that is gone */ } });
         const t0 = Date.now();
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
-        const bad = () => {
+        const place = () => (demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL));
+        const quiet = (ms = 1500) => p.waitForLoadState('networkidle', { timeout: Math.min(left(), ms) }).catch(() => {});
+        const bad = async () => {
+          // An app may show its sign-in page, or a loading one, while it restores the session: where it is counts once the
+          // network is quiet. A cold dev server may take seconds; a lost session's page is quiet after half of one.
+          if (!failed && place() !== 'on') await quiet(10000);
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
-          if (!demo && project.hasLogin && placeOf(p.url()) !== placeOf(target)) {
-            return signInAddress(p.url(), baseURL)
-              ? `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`
-              : `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)`;
-          }
-          return null;
+          const there = place();
+          if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
+          return there === 'away' && !settled ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };
-        if (bad()) return bad();
+        // A page the app moves on a moment after it got ready: only a sign-in page or an error counts then.
+        let settled = false;
+        let why = await bad();
+        if (why) return why;
         if (r.waitFor && !(await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() }).then(() => true, () => false))) return `${where} never showed "${r.waitFor}"`;
         if (r.goneText && !(await p.waitForFunction(gone, r.goneText, { timeout: left() }).then(() => true, () => false))) return `${where} still showed "${r.goneText}"`;
-        return bad();
+        why = await bad();
+        if (why) return why;
+        settled = true;
+        await quiet();
+        return await bad();
       } catch (e) {
         return `${where} could not be opened (${firstLine(e.message)})`;
       } finally {
@@ -1272,7 +1320,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const pageRule = async (label, outcome, problems) => {
       const x = worst(problems);
       if (!x) return '';
-      if (x.kind === 'browser') throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged. Start the app again if it stopped, and replay`);
+      if (x.kind === 'browser') throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged. ${x.empty ? 'Give loginAs() a page that opens' : 'Start the app again if it stopped, and replay'}`);
       if (x.signIn) throw new NotRun(`check "${label}": ${told(x)}, so nothing was judged: a signed-in clip never judges a page that asks it to sign in. When that answer is the claim, list 401 in the script's allowStatus`);
       const { down, onReady } = await probe(x);
       const readyNote = onReady ? `${x.path} is the config's ready page, so the runner asked the health check whether the app is up` : '';
@@ -1321,7 +1369,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           // step's error the script's.
           if (!(e instanceof ScriptError || e instanceof NotRun)) {
             const x = worst(context.pages().map(problemOf));
-            if (x) {
+            if (x && !x.empty) {
               const down = x.kind === 'browser' ? null : (await probe(x)).down;
               if (down || x.signIn || x.kind !== '4xx') throw new NotRun(`step "${label}" stopped: ${told(x)}${down ? `, and ${down}: ${downWhy(down)}` : ''}, so nothing was judged`);
             } else if (/net::ERR_(?!ABORTED)/.test(String(e?.message))) {
@@ -1428,6 +1476,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const outcomeOf = async () => {
         let r = { outcome: 'passed' };
         try { await asserted(); } catch (e) { r = { outcome: e instanceof ScriptError || e instanceof NotRun || !isVerdict(e) ? 'broken' : 'failed', e }; }
+        if (reads.list.some((x) => x.gone)) return { outcome: 'broken', e: new ScriptError(`check "${label}" read a closed tab: ${tabClosed}`) };
         // A refused form stays refused when the check catches the refusal.
         return own.refused ? { outcome: 'broken', e: new ScriptError(`check "${label}": ${own.refused}`) } : r;
       };
@@ -1512,12 +1561,14 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (!replay) await pause(tickHold);
     };
 
-    // Switch the signed-in user mid-clip (a flow that hands over from one user to another). Replaces the
-    // whole browser state with the user's saved one (Playwright's setStorageState: the cookies, the local
-    // and session storage and the IndexedDB of every origin the clip visited are cleared, then the user's
-    // cookies, local storage and IndexedDB are written once, so a clip of a sign-out flow is not masked by
-    // a token that keeps coming back), and opens `start` (default: the script's start page). false signs
-    // out: the state is cleared and nothing is written.
+    // Switch the signed-in user mid-clip: the next user gets the browser as a clip that starts with them would, in the same
+    // `page`. The order matters:
+    // - the cookies first, so a last request the old page sends as it goes cannot bring its session back;
+    // - the old documents go (the other tabs close, the page leaves), since they write their stores back, and one that
+    //   holds its IndexedDB open makes the restore wait for ever;
+    // - the saved state replaces the rest, once, so a token that keeps coming back never masks a sign-out; it reaches
+    //   neither this tab's session storage nor the caches, so an empty page of each origin clears those;
+    // - `start` opens (default: the script's). false signs out: nothing is written.
     const loginAs = async (user, start) => {
       if (!project.hasLogin && user !== false) throw new ScriptError('this project has no sign-in, so loginAs() has nothing to switch to');
       const key = user === false ? null : keyOf(user);
@@ -1525,13 +1576,48 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         throw new ScriptError(`loginAs(${JSON.stringify(user)}): list every user the clip switches to in users: [...], so the sign-in happens before recording`);
       }
       if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
-      await context.setStorageState(key === null ? { cookies: [], origins: [] } : states.get(key));
+      const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
+      const cdp = await context.newCDPSession(page);
+      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo.
+      const to = async (url) => {
+        const { errorText } = await cdp.send('Page.navigate', { url });
+        if (errorText) throw new ScriptError(`loginAs(${JSON.stringify(user)}): the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
+        await page.waitForURL(url);
+      };
+      switching = true;
+      try {
+        await context.clearCookies();
+        await context.addCookies(state.cookies);
+        const others = context.pages().filter((p) => p !== page);
+        if (others.length) log(`closing ${others.length} other tab${others.length > 1 ? 's' : ''} of the earlier user`);
+        for (const p of others) { closedTabs.add(p); await p.close(); }
+        // A tab that still waits for its first answer is not in pages() yet.
+        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId) await cdp.send('Target.closeTarget', { targetId: t.targetId });
+        // As the page goes blank, since the frame draws the log a moment late.
+        if (recordStart) signedIn(user === false ? false : user || project.defaultUser || null);
+        await leave(to);
+        await cdp.send('Runtime.evaluate', { expression: "window.name = ''" });
+        await context.setStorageState(state);
+        await page.route('**', empty);
+        for (const origin of origins) {
+          // At an address no app has: from `/`, a start such as /#/list would load nothing.
+          await to(`${origin}/${EMPTY}`);
+          await page.evaluate(async () => { sessionStorage.clear(); for (const k of await caches.keys()) await caches.delete(k); });
+        }
+      } finally {
+        switching = false;
+        await page.unroute('**', empty);
+      }
       currentUser = user === false ? null : user;
       if (key !== null) signedInAs.add(key);
-      await page.goto(start || spec.start || '/');
+      try { await page.goto(start || spec.start || '/'); } catch (e) { noStart = firstLine(e.message); throw e; }
       await page.waitForLoadState('domcontentloaded');
+      // A new tab has nothing to go back to.
+      await cdp.send('Page.resetNavigationHistory').catch(() => { /* a page that moves on at that moment */ });
+      await cdp.detach();
       await doubt(see(page));
-      if (noting()) signedIn(user === false ? false : user || project.defaultUser || null);
       log(`now signed in as ${user === false ? 'nobody (signed out)' : user || 'the default user'}`);
     };
 
@@ -1569,6 +1655,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (spec.setup) { log('setup (not recorded)'); await during(loose, () => spec.setup({ page, context, request, baseURL, expect, stamp: args.stamp })); }
       if (wantTrace) await context.tracing.start({ screenshots: false, snapshots: true });
       try {
+        // setup may have left the page on the app: from there, a start such as /#/list would load nothing.
+        if (spec.setup && (spec.start || '').includes('#')) await leave((url) => page.goto(url));
         await page.goto(spec.start || '/');
       } catch (e) {
         if (/net::ERR_/.test(e.message)) throw new NotRun(`the app is not answering at ${baseURL} (${firstLine(e.message)}). Ask the user to start it.`);
@@ -1600,7 +1688,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       // is NOT RUN after the config's timeoutMs, as smoke waits; on another start page, which may never show
       // the signal or may keep a loading text by design, it is a NOTE after at most 20 s.
       if (spec.user !== false && spec.ready !== false && (ready.waitFor || ready.goneText)) {
-        const key = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.replace(/\/+$/, '') || '/'}${x.search}`; } catch { return String(u); } };
+        // The same screen: the route of a hash router counts, and so does a query, which may filter the signal away.
+        const key = (u) => { const a = routeOf(hrefOf(u)); return [a.origin, a.path, a.route, ...(hrefOf(u).match(/\?[^#]*/g) || [])].join(' '); };
         const readyPage = typeof ready.path === 'string' ? key(joinURL(baseURL, ready.path)) : null;
         const onReadyPage = readyPage !== null && (key(joinURL(baseURL, spec.start || '/')) === readyPage || key(page.url()) === readyPage);
         const configured = Number(ready.timeoutMs) > 0 ? Number(ready.timeoutMs) : 20000;
@@ -1612,6 +1701,12 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         if (!missed && ready.goneText) await page.waitForFunction(gone, ready.goneText, { timeout: left() }).catch(() => { missed = `"${ready.goneText}" was still on the page`; });
         // The page may have moved on by itself since: the answer of the page it is on now counts too.
         await startAnswer();
+        // Another route of the ready page's own document may never show the signal, and neither does a shell whose API is down:
+        // the ready page itself tells the two apart.
+        if (missed && !onReadyPage && !startOwnError && placeOf(page.url()) === readyPlace(currentUser)) {
+          const { down } = await probe({});
+          if (down) throw new NotRun(`the start page ${pathOfURL(page.url())} was not ready (${missed}), and ${down}: ${downWhy(down)}, so nothing was judged. Start the app again, or check it with the loader's smoke, and replay`);
+        }
         if (missed && onReadyPage && !startOwnError) {
           throw new NotRun(`the start page ${pathOfURL(page.url())} is the config's ready page and was not ready after ${Math.round(timeout / 1000)} s (${missed}), so nothing was judged: the app did not finish loading (check it with the loader's smoke). When the claim is this page never getting ready, set ready: false in the script`);
         }
@@ -1671,6 +1766,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       } else {
         status = 'SCRIPT_ERROR';
         detail = firstLine(e?.message ?? e) || 'the script threw an error with no message';
+        if (closedTabs.size && /page, context or browser has been closed/.test(detail)) detail += ` (${tabClosed})`;
         log(`script error: ${detail}`);
         ruleBroken = e instanceof ScriptError;
         await leaveEvidence(errorTag);

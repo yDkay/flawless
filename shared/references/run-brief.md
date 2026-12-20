@@ -85,8 +85,8 @@ helper you send names that file as the first one to read.
     the app does not answer, or every signed-in call fails with a
     server error while health stays `ok`. A failed sign-in while every
     check is `ok` and other calls work is never `STACK DOWN`
-    (local-qa.md's Known failures has its row). An `open` that fails
-    because the app does not answer has still started the browser:
+    (local-qa.md's Known failures has its row). A `goto` that fails
+    because the app does not answer leaves the browser open:
     close it by name (`<pw> -s=<browser> close`) before you return.
     Before you return `STACK DOWN`, append one line to the run's stack
     flag, so the owning session can repair the stack at once instead of

@@ -62,8 +62,8 @@ names them and does not repeat them.
   session's. Where a file says the stack needs a repair, you stop and
   return `NOT RUN: <case numbers>: <code>` for the case you were on and
   every one after it, with one of these codes:
-  - `STACK DOWN`: `<cfg> health` prints a `FAIL` line. An `open` that
-    fails because the stack is down has still started the browser:
+  - `STACK DOWN`: `<cfg> health` prints a `FAIL` line. A `goto` that
+    fails because the app does not answer leaves the browser open:
     close it by name before you return.
   - `BRANCH CHANGED`: the served-code check failed (Served code, below).
   - `CLI MISSING`: an `open` shows the CLI missing.
