@@ -15,7 +15,7 @@
 //   node qa-config.mjs migrate <base sha> [--head <sha>] [--dry-run]
 //                                                    apply the branch's own pending migrations (app.migrate); --head is the
 //                                                    commit the run recorded: with another one checked out, nothing is applied
-//   node qa-config.mjs start --log <file> [--asked]  with app.restart, or --asked (the user asked for this start), start the app when nothing of it answers,
+//   node qa-config.mjs start --log <file> [--asked]  with app.restart, or --asked (the user asked for this start), start the app when its health checks fail,
 //                                                    or, when it is partly up, apply the home config's app.repairs entry whose checks are the failing ones
 //   node qa-config.mjs approve                       approve this checkout's repo config (.claude/qa/, or QA_CONFIG's), as it is now
 //   node qa-config.mjs tidy [<ticket folder>...]     move what an older version left at a ticket folder's top
@@ -1172,7 +1172,7 @@ async function cmdHealth(cfg, root) {
 }
 
 // Starts the app, only with app.restart (the user's standing yes) or --asked (the user asked for this one
-// start, as /flawless:test's stack word does), and only when nothing of it answers: a piece still up
+// start, as /flawless:test's stack word does), and only when its health checks fail: a piece still up
 // holds its port, so a partly up stack stays the user's. With app.restart.starts, "it" is the checks that
 // list names, the pieces the command starts; every other check (a database in a container, say) must
 // already pass, since the command would not bring it up. app.restart.needs narrows "every other check"
