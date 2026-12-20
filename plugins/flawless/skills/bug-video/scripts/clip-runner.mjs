@@ -44,7 +44,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, offRoster, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -76,7 +76,8 @@ const EMPTY = 'flawless-empty-page';
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
-const VERDICT_LOGIC = 5;
+// 6: a script that names a user the config no longer lists is a SCRIPT ERROR.
+const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -868,6 +869,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     if (!project.hasLogin && (typeof spec.user === 'string' || (spec.users || []).length)) {
       throw new ScriptError('this project has no sign-in (login: null in the config), so the clip cannot name users');
     }
+    // A script saved before the config dropped a user (a replay kit, a clip made again) never signs in as that user, nor as any.
+    const dropped = project.hasLogin && [...new Set(wanted)].map((u) => offRoster({ default: project.defaultUser, list: project.users }, u)).find(Boolean);
+    if (dropped) throw new ScriptError(`${dropped}, and nothing was signed in: write the script again for a listed user, or ask the user to list that one again`);
     if (project.hasLogin) {
       for (const u of wanted) {
         const key = keyOf(u);

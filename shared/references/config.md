@@ -216,7 +216,9 @@ export default {
 
   users: {
     default: 'owner@example.test',       // the user a case signs in as unless the case names another
-    list: [                              // seeded test users on the local stack, never real accounts
+    list: [                              // seeded test users on the local stack, never real accounts. A list
+                                         //   that names any, with default, is every user a QA run may sign in
+                                         //   as: smoke, login and a clip script refuse another id
       { id: 'owner@example.test', role: 'owner', note: 'admin of org A' },
       { id: 'viewer@example.test', role: 'viewer', note: 'read-only member of org A' },
       { id: 'other@example.test', role: 'owner', note: 'org B, for cross-org checks' },
