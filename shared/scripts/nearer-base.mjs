@@ -9,8 +9,8 @@
 // <base ref> is what base-ref.sh printed, <base sha> what base-sha.mjs printed for it; --head is the commit under test
 // (default HEAD). With a merge in <base sha>..<head>, it fetches <remote> once (base-ref.sh --fetch, a minute at most; a
 // fetch that fails leaves the refs as they stand), then reads the subject of each merge for names that have a ref under
-// <remote>, leaving out the base, the branch under test (--head's when it is a remote branch, else the one checked out
-// and its upstream) and a name no command may hold. It names those whose commits up to <head>, from their own base
+// <remote>, leaving out the base, the branch under test (--head's when it is a remote branch, else the one checked out)
+// and a name no command may hold. It names those whose commits up to <head>, from their own base
 // (base-sha.mjs), are at most half of the base's: the nearest first, three at most. Prints nothing, or one line to show
 // the user as it reads:
 //
@@ -46,12 +46,12 @@ async function nearer(remote, ref, sha, head) {
   await fetchOnce(remote);
   const bare = (r) => r.replace(/^(?:refs\/)?(?:remotes|heads)\//, '').replace(`${remote}/`, (p, at) => (at === 0 ? '' : p));
   const refs = new Set(git('for-each-ref', '--format=%(refname)', `refs/remotes/${remote}/`).split('\n').map(bare).filter((b) => b !== 'HEAD' && !/^-|['"`$;&|()<>!]/.test(b)));
-  const base = bare(ref), now = git('branch', '--show-current');
-  const self = refs.has(bare(head)) ? [bare(head)] : [now, bare(run('git', 'rev-parse', '--abbrev-ref', `${now}@{upstream}`).stdout.trim())];
+  const base = bare(ref);
+  const self = refs.has(bare(head)) ? bare(head) : git('branch', '--show-current'); // never its upstream, which may be the parent
   const names = new Set();
   for (const subject of subjects) for (const word of subject.split(/\s+/).map((w) => w.replace(/^['"(]+|['"),.;:]+$/g, ''))) {
     // As written, after <remote>/, and after the owner in GitHub's "Merge pull request #7 from acme/payments".
-    for (const b of [word, bare(word), /^Merge pull request #/.test(subject) ? word.slice(word.indexOf('/') + 1) : '']) if (refs.has(b) && b !== base && !self.includes(b)) names.add(b);
+    for (const b of [word, bare(word), /^Merge pull request #/.test(subject) ? word.slice(word.indexOf('/') + 1) : '']) if (refs.has(b) && b !== base && b !== self) names.add(b);
   }
   const count = (from) => Number(git('rev-list', '--count', `${from}..${head}`));
   const size = (from) => run('bash', path.join(here, 'diff-size.sh'), `${from}...${head}`).stdout.split(' (')[0];
@@ -106,7 +106,9 @@ function selfTest() {
     h = history('pay', 'pay-form', 'pay', "Merge branch 'pay' of example.test:acme/shop"); got = call(h.dev, 'origin/main');
     check("a pull of the branch's own remote copy names nothing", got === '', got);
     g(h.dev, 'checkout', '-q', '-b', 'mine', '--track', 'origin/pay'); commit(h.dev, 'own'); got = call(h.dev, 'origin/main');
-    check('   nor does its upstream under another name', got === '', got);
+    check('   and one under another name is named: git cannot tell it from a parent', got === line(7, ['pay', 1]), got);
+    h = history('release/2.4', 'gift', 'gift'); g(h.dev, 'checkout', '-q', '-b', 'x', 'origin/release/2.4'); commit(h.dev, 'x1'); g(h.dev, 'checkout', '-q', 'release/2.4'); commit(h.dev, 'r9'); g(h.dev, 'push', '-q', 'origin', 'release/2.4'); g(h.dev, 'checkout', '-q', 'x'); g(h.dev, 'merge', '-q', '--no-edit', 'origin/release/2.4'); got = call(h.dev, 'origin/main');
+    check('a parent that is the upstream, as git checkout -b x origin/release/2.4 makes it, is named', got === line(7, ['release/2.4', 1]), got);
     // Cut from release/2.4 and merged with it again, then its own child merged back: both are named, the nearest first.
     h = history('release/2.4', 'pay', 'pay'); g(h.dev, 'checkout', '-q', '-b', 'pay-form'); commit(h.dev, 'p1'); g(h.dev, 'checkout', '-q', 'pay'); g(h.dev, 'merge', '-q', '--no-ff', '--no-edit', 'pay-form'); g(h.dev, 'push', '-q', 'origin', 'pay-form'); commit(h.dev, 'last'); got = call(h.dev, 'origin/main');
     check('a child merged back never hides the true parent', got === line(8, ['pay-form', 1], ['release/2.4', 3]), got);
