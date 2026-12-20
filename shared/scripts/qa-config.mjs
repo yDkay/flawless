@@ -3200,7 +3200,8 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
     const startLock = path.join(qaHome, 'start', '.start.lock');
     mkdirSync(startLock, { recursive: true });
     writeFileSync(path.join(startLock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'other', child: null }));
-    setTimeout(() => rmSync(startLock, { recursive: true, force: true }), 1000);
+    // Long enough for a slow machine to start node and see the lock held.
+    setTimeout(() => rmSync(startLock, { recursive: true, force: true }), 3000);
     const t0 = Date.now();
     const c = spawn(process.execPath, [self, 'start', '--log', startLog], { cwd: startCo, env: { ...base, QA_HOME: qaHome, QA_SELFTEST_START: 'race' } });
     let o = '';
@@ -3934,6 +3935,7 @@ done; exit 0
     gc('add', '-A'); gc('commit', '-q', '-m', 'more');
     moves('a file a switch took away during apply is no failure of the branch', { when: 'apply', then: 'git checkout -q other', has: ['APPLIED 002_feature.sql', 'UNKNOWN the checkout moved while migrate ran: ', 'what apply said of 003_more.sql proves nothing'], applied: '002_feature.sql' });
     {
+      const two = gc('rev-parse', 'HEAD');
       // red holds the same two names with another text: what a switch between two files makes apply read.
       gc('checkout', '-q', '-b', 'red', at); w('db/002_feature.sql', 'red\n'); w('db/003_more.sql', 'red\n'); gc('add', '-A'); gc('commit', '-q', '-m', 'red');
       gc('checkout', '-q', 'feature');
@@ -3958,7 +3960,8 @@ done; exit 0
       moves('a failure of a file that changed meanwhile is not the branch\'s', { when: 'apply', then: 'rm -f db/003_more.sql', has: ['UNKNOWN the migration files changed while migrate ran: 003_more.sql'], applied: '002_feature.sql' });
       gc('checkout', '-q', '--', 'db');
       w('db/003_more.sql', 'edited\n');
-      moves('a commit and a schema dump during apply change nothing', { when: 'apply', then: 'echo x > db/schema.txt; git commit -q --allow-empty -m meanwhile', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
+      moves('a commit and a schema dump during apply change nothing', { when: 'apply', then: 'echo x > db/schema.txt; git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false commit -q --no-verify --allow-empty -m meanwhile', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
+      migCheck('   and the commits were made, one after each file', gc('rev-list', '--count', `${two}..HEAD`) === '2', gc('log', '--oneline', '-4'));
       rmSync(path.join(co, 'db/schema.txt'), { force: true });
       moves('   and so does a file named by a part of a migration\'s name', { when: 'apply', then: 'mkdir -p marks; date > marks/002; date > marks/003', code: 0, has: ['APPLIED 003_more.sql'], applied: both });
       put(path.join(co, 'marks/003'), 'x\n');
@@ -3975,7 +3978,7 @@ done; exit 0
       put(appl, worked2);
       rmSync(path.join(co, 'marks'), { recursive: true, force: true });
       gc('checkout', '-q', '--', 'db');
-      gc('reset', '-q', '--hard', 'HEAD~2');
+      gc('reset', '-q', '--hard', two);
     }
     {
       // A stop that comes in while the loader runs git between the second read and the apply: no apply.
