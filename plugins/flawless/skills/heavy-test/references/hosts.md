@@ -86,8 +86,10 @@ In a full run with no PR read and no base named by the user, once the
 base sha (below) is known,
 `node "<skill dir>/scripts/nearer-base.mjs" <remote> <base ref> <base sha>`
 prints nothing, or one line that names the nearer branches merged into
-this one (exit 2: go on without it): step 0 and the final message say it
-as it reads. The base never moves for it.
+this one (exit 2: go on without it). Step 0 says it as it reads, and
+appends it to `blocked.md` once step 1's run folder is made, so step 4
+puts it in the report's Blocked and the message's To do. The base never
+moves for it.
 
 ### The base sha: attribution always reads the merge base
 

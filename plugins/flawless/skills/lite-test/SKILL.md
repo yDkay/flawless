@@ -20,7 +20,7 @@ description: >-
   or waits on the user.
   Never touches a deployed environment, never edits the repo (a `qa`
   re-test may fast-forward the checkout), never posts to the tracker.
-argument-hint: "[dev|qa] [<PR number> | <ticket id>] [base <branch>] [free text] | retest [dev|qa] [<anchor sha>] [free text]"
+argument-hint: "[dev|qa] [<PR number> | <ticket id>] [base <branch>] [free text] | retest [dev|qa] [<anchor sha>] [base <branch>] [free text]"
 ---
 
 This skill runs only in Claude Code on the user's machine, inside the
@@ -636,7 +636,7 @@ longest chain you expect, plus 10 to 15 minutes around it; a failure
 adds about 5. On a yes, step 3 runs with the scope the answer gives: the
 plan in full, plus added cases for the risky parts of the diff it does
 not cover; a focus narrows both. On `base <x>`, step 0 runs again from
-item 3.
+item 3, in the same run folder: item 12 only renews `tree-id.txt`.
 
 ## Step 3: the checklist, then the dispatch
 

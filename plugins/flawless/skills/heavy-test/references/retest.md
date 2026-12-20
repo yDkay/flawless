@@ -349,7 +349,7 @@ never asked mid-round.
 - **Item 2, the base sha.** The base ref is the one item 1's
   `base-ref.sh` printed (hosts.md, The base branch), by the first run's
   rule; when neither the user nor a PR names the base and the first run's
-  is on disk (the PR line of `step-1-digest.md`, `(<author> → <base>)`,
+  is another and on disk (the PR line of `step-1-digest.md`, `(<author> → <base>)`,
   in the run folder the full run's record names on its `Run folder:`
   line, or a bugfix prompt's header, `base <base> at merge base <sha>`), run
   `base-ref.sh --named` with that base, `<x>`, and the step-0 message

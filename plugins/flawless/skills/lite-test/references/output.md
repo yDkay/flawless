@@ -495,7 +495,7 @@ section 10, read in full now, filled from the report and nothing else:
   (item 12); with `baseBugs=task`, the task line (item 13); each user
   whose ready page answered a 401 or 403 that was that user's account
   (`stack.md`, A ready page that answers an error), the re-seed line
-  (item 14).
+  (item 14); the base check's line (item 15).
 - **The comments** (10.2), each in its folded block, byte for byte as
   checked: with `dev`, one block, `fold="Comment for <TICKET>"`; with
   `qa`, the pass block, `fold="Pass comment for <TICKET>"`, then, when a

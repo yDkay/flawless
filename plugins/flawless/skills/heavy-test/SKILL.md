@@ -19,7 +19,7 @@ description: >-
   waits on the user. Never touches a
   deployed host or the tracker, and never edits the repo; a `qa` re-test
   may fast-forward the checkout to the branch's remote head.
-argument-hint: "[dev|qa] [<PR number>] [sweep] [base <branch>] [free text] | retest [dev|qa] [<anchor sha>] [free text]"
+argument-hint: "[dev|qa] [<PR number>] [sweep] [base <branch>] [free text] | retest [dev|qa] [<anchor sha>] [base <branch>] [free text]"
 ---
 
 This skill runs only in Claude Code on the user's machine, inside the

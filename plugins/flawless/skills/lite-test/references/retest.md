@@ -16,7 +16,7 @@ changes:
   `sh "<skill>/scripts/base-ref.sh" --fetch <remote> 'refs/heads/<branch>'`,
   since a narrow clone's own fetch may not cover the branch: "the fetch"
   below is this second one (never a plain `git fetch`: a failed one
-  loses the record of the user's own). Nothing below fetches again, except after a fetch pause.
+  loses the record of the user's own). Nothing below fetches the branch again, except after a fetch pause.
 - Item 8's stack check, in both settings: `<cfg> health` only, printed
   with no stop, so the user can start the stack while R0 to R2 run; the
   smoke, the repairs, and any stop wait for R3, which runs health and
