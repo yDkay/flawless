@@ -3145,9 +3145,9 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     // A server on a port, and beside it a process that outlives it, as a watcher does.
     watched: { command: `echo run >> ${sh(startRuns)}; ${serve} & exec sleep 60`, timeoutMs: 9000 },
     // The same server with a worker beside it (a second child of the shell), as concurrently "web" "worker" runs them.
-    besides: { command: `echo run >> ${sh(startRuns)}; ${serve} & sleep 61 & exec sleep 60`, timeoutMs: 9000 },
-    // The watched app with b as a piece the command needs and does not start (a database).
-    watchedneeds: { command: `echo run >> ${sh(startRuns)}; ${serve} & exec sleep 60`, timeoutMs: 9000, starts: ['a'], needs: ['b'] },
+    besides: { command: `echo run >> ${sh(startRuns)}; ${serve} & sleep 61 & exec sleep 60`, timeoutMs: 5000 },
+    // The watched app with b as a piece the command needs and does not start (a database). Both wait one look (5 s).
+    watchedneeds: { command: `echo run >> ${sh(startRuns)}; ${serve} & exec sleep 60`, timeoutMs: 5000, starts: ['a'], needs: ['b'] },
     again: { command: `echo run >> ${sh(startRuns)}; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 4000 },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
@@ -3424,12 +3424,15 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const n = await start({ QA_SELFTEST_START: 'watchedneeds' });
       try { process.kill(Number(readFileSync(startServer, 'utf8')), 'SIGKILL'); } catch { /* judged below by n */ }
       rmSync(upA, { force: true });
+      const t1 = Date.now();
       const p = start({ QA_SELFTEST_START: 'watchedneeds' });
       await until(() => existsSync(startLock));
       await new Promise((r) => setTimeout(r, 1500));
       rmSync(upB, { force: true });
       const needs = await p;
-      check('   nor when a piece the command needs goes down during the wait', n.code === 0 && needs.code === 4 && needs.o.startsWith('NOT STARTED: b down, which the restart command needs') && startRunCount() === 1, `exits ${n.code}, ${needs.code}; command ran ${startRunCount()} times; ${needs.o}`);
+      // After the wait, not before it (b was still up then).
+      const took = Date.now() - t1;
+      check('   nor when a piece the command needs goes down during the wait', n.code === 0 && needs.code === 4 && needs.o.startsWith('NOT STARTED: b down, which the restart command needs') && took >= 4500 && startRunCount() === 1, `exits ${n.code}, ${needs.code} after ${took} ms; command ran ${startRunCount()} times; ${needs.o}`);
       for (const r of [n, needs]) if (startedPid(r.o)) stopGroup(`kill -TERM -${startedPid(r.o)}`);
     }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
