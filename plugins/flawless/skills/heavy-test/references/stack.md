@@ -252,7 +252,8 @@ there is one, as When it fails would.
    the user's step starts with that stop command, then the fix of what
    the log shows, and only then `app.start`.
 
-At most two starts a run. The app a run started keeps running after the
+At most two starts a run; a call that started nothing is none of
+them. The app a run started keeps running after the
 run, and the final message names its stop command.
 
 ## A database newer than the branch

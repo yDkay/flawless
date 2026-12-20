@@ -137,7 +137,8 @@ you know it. When what it printed (`NOT STARTED`, `EXITED`, or the
 app this start or an earlier one launched still runs, and `app.start`
 would launch a second copy beside it: the user's step starts with that
 command (for `NOT STARTED`, or waits for the app to come up), then the
-fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair.
+fix of what the log shows, and only then `app.start`. At most one start a run, as with a repair; a call that
+started nothing is none.
 
 ### Does the branch break the app
 

@@ -1173,13 +1173,12 @@ async function cmdHealth(cfg, root) {
 // that sees it up), and on a NOT STARTED line (exit 4) when its wait or the deadline ends with the app still
 // down, or the start it waited for ended and left a part of its app running. A repair holds the lock the same way, through its command and its wait (repairPartly).
 //
-// A launched app that has not passed its checks yet is also recorded in <home>/.start.left (its group, the
-// leader's start time, when, the deadline and the command), until the start sees it up or sees all of it end. A
-// start that ran out of time leaves it, and so do one stopped by a signal and one whose command exited non-zero
-// with a part of the app still in its group (EXITED, with that group's stop command). The next start that holds the lock reads
-// it first: while that group still runs (recordedGroup) it never launches a second copy. Every check down:
-// NOT STARTED with that group's stop command (exit 4). Every check up: UP already, with that stop command,
-// once (the record is claimed), since no run has named it yet.
+// A launched app is also recorded in <home>/.start.left (its group, the leader's start time, when, the deadline and
+// the command) for as long as its group runs, up or not: a start that saw it up, one that ran out of time, one stopped
+// by a signal and one whose command exited non-zero with a part of the app still in its group (EXITED) all leave it.
+// The next start that holds the lock reads it first: while that group still runs (recordedGroup) it never launches a
+// second copy. Every check down: NOT STARTED with that group's stop command (exit 4), after a minute's wait for one that
+// was up before. Every check up: UP already, with that stop command when no line has given it yet (named).
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
   if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
@@ -1232,7 +1231,7 @@ async function awaitOtherStart(cfg, root, lock, owner) {
     if (now.every((r) => r.ok)) {
       // No run has printed that app's stop command since it came up: the first waiter that claims its record
       // does, and owns it; later ones say nothing of it.
-      const note = runs && claimLeft(home, runs.pgid) ? `; the start that launched ${launched(runs)} was stopped before it saw it up, so stop it with: kill -TERM -${runs.pgid}` : '';
+      const note = runs && claimLeft(home, runs) ? `; the start that launched ${launched(runs)} was stopped before it saw it up, so stop it with: kill -TERM -${runs.pgid}` : '';
       console.log(first ? `UP already: nothing started${note}` : `UP after ${secs} s: started by another run; nothing started${note}`);
       return { code: 0 };
     }
@@ -1259,7 +1258,7 @@ async function startHeld(cfg, root, logFile, source, held) {
   const down = (list) => list.filter((r) => !r.ok).map((r) => r.name).join(', ');
   if (before.every((r) => r.ok)) {
     // Something answers: maybe that app, maybe a server the user started. Its stop command, once.
-    const note = left && claimLeft(held.home, left.pgid) ? `; a start that ended before it saw the app up launched ${launched(left)}, which still runs; stop it with: kill -TERM -${left.pgid}` : '';
+    const note = left && claimLeft(held.home, left) ? `; a start that ended before it saw the app up launched ${launched(left)}, which still runs; stop it with: kill -TERM -${left.pgid}` : '';
     console.log(`UP already: nothing started${note}`);
     return 0;
   }
@@ -1273,9 +1272,22 @@ async function startHeld(cfg, root, logFile, source, held) {
     return code;
   }
   if (others.some((r) => !r.ok)) { console.log(`NOT STARTED: ${down(others)} down, which the restart command needs and does not start (app.restart.${needs ? 'needs' : 'starts'}); nothing started`); return 4; }
-  if (left) { console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(before)} down); stop it with: kill -TERM -${left.pgid}; nothing started`); return 4; }
   const command = (isPlainObject(rs) && rs.command) || cfg.app.start;
   const timeoutMs = (isPlainObject(rs) && rs.timeoutMs) || 300000;
+  if (left) {
+    // One that was up before may only be reloading, or on a machine under load: it gets a minute to come back.
+    let now = before;
+    let runs = true;
+    for (const t0 = Date.now(); left.named && runs && Date.now() - t0 < Math.min(timeoutMs, 60000); runs = recordedGroup(left)) {
+      await new Promise((r) => setTimeout(r, 5000));
+      now = await healthResults(cfg, root);
+      if (now.every((r) => r.ok)) { console.log(`UP already: nothing started (it came back after ${Math.round((Date.now() - t0) / 1000)} s)`); return 0; }
+    }
+    // It ended meanwhile: everything is read again, since what answers now may be another server.
+    if (!runs) return startHeld(cfg, root, logFile, source, held);
+    console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down); stop it with: kill -TERM -${left.pgid}; nothing started`);
+    return 4;
+  }
   const log = path.resolve(logFile);
   mkdirSync(path.dirname(log), { recursive: true });
   const fd = openSync(log, 'a');
@@ -1322,7 +1334,15 @@ async function startHeld(cfg, root, logFile, source, held) {
     const left = exited === null || leftRunning();
     if (failed && !left) { dropLeft(held.home, child.pid); console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
     const now = await healthResults(cfg, root);
-    if (now.every((r) => r.ok)) { const stop = stopLine(); dropLeft(held.home, child.pid); console.log(`UP after ${secs} s; ${stop}`); return 0; }
+    if (now.every((r) => r.ok)) {
+      // The record stays while the group runs, so no later start launches a second copy beside an app that was up and
+      // fails its checks now. named: its stop command is on the line below, so no other line gives it again.
+      const stop = stopLine();
+      if (left && record) writeLeft(held.home, { ...record, named: true, members: (psGroup(child.pid) || {}).members || [] });
+      else dropLeft(held.home, child.pid);
+      console.log(`UP after ${secs} s; ${stop}`);
+      return 0;
+    }
     if (failed) { console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}; what it started still runs in process group ${child.pid} without passing its health checks (${down(now)} down); stop it with: kill -TERM -${child.pid}`); return 2; }
     if (Date.now() - since >= timeoutMs) { console.log(`NOT UP after ${secs} s (${down(now)} still down)${left ? ', left running' : ''}; ${stopLine()}`); return 2; }
   }
@@ -1696,7 +1716,7 @@ function launched(rec) {
   return `${rec.command ? `\`${oneLine(rec.command, 120)}\`` : 'the app'} at ${localTime(rec.at)} in process group ${rec.pgid}`;
 }
 
-// <home>/.start.left: the app a start launched and has not seen up or exit (cmdStart). Read by the holder of
+// <home>/.start.left: the app a start launched whose group still runs (cmdStart). Read by the holder of
 // the start lock; a record whose group no longer runs, or is not the one recorded (recordedGroup), is
 // removed (only looked at with keep, by a start that does not hold the lock). A record from another machine is
 // left as it is and never blocks a start.
@@ -1719,19 +1739,21 @@ function dropLeft(home, pgid) {
   try { if (JSON.parse(readFileSync(f, 'utf8')).pgid === pgid) rmSync(f, { force: true }); } catch { /* none */ }
 }
 
-// Takes the record of pgid away, true for one caller only (a rename), so its stop command is printed once.
-function claimLeft(home, pgid) {
+// Marks the record of pgid as named, true for one caller only (a rename), so its stop command is printed once.
+function claimLeft(home, { pgid }) {
   const f = path.join(home, '.start.left');
   const mine = `${f}.claimed.${process.pid}`;
-  try {
-    if (JSON.parse(readFileSync(f, 'utf8')).pgid !== pgid) return false;
-    renameSync(f, mine);
-  } catch { return false; }
-  let r = null;
-  try { r = JSON.parse(readFileSync(mine, 'utf8')); } catch { /* unreadable */ }
-  if (r && r.pgid !== pgid) { try { renameSync(mine, f); } catch { /* another start wrote one meanwhile */ } return false; }
+  const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const now = read(f);
+  if (!now || now.pgid !== pgid || now.named) return false;
+  try { renameSync(f, mine); } catch { return false; }
+  const r = read(mine);
+  const got = !!r && r.pgid === pgid && !r.named;
+  // Back in its place, unless another start wrote a record of its own meanwhile.
+  if (got) try { writeFileSync(mine, JSON.stringify({ ...r, named: true, members: (psGroup(pgid) || {}).members || [] })); } catch { /* as it was */ }
+  if (r && !existsSync(f)) try { renameSync(mine, f); } catch { /* none left: the next start judges by the checks alone */ }
   rmSync(mine, { force: true });
-  return true;
+  return got;
 }
 
 // An app.migrate.pending that reads only part of what a run serves: a git command (never merge-base, which only
@@ -2932,6 +2954,7 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     leaves: { command: `echo run >> ${sh(startRuns)}; sleep 60 >/dev/null 2>&1 & sleep 1; echo boom; exit 7`, timeoutMs: 20000 },
     leavesup: { command: `(sleep 2; touch ${sh(upA)} ${sh(upB)}; exec sleep 60) >/dev/null 2>&1 & exit 7`, timeoutMs: 20000 },
     hands: { command: `${sh(process.execPath)} -e ${sh(`const c = require("child_process").spawn("sleep", ["8"], { detached: true, stdio: "ignore" }); c.unref(); for (const f of ${JSON.stringify([upA, upB])}) require("fs").writeFileSync(f, "")`)}`, timeoutMs: 20000 },
+    again: { command: `echo run >> ${sh(startRuns)}; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 4000 },
     badstarts: { starts: ['b', 'nope'] },
     built: { command: `sleep 1; touch ${sh(upA)} ${sh(upB)}; exec sleep 60`, timeoutMs: 20000, starts: ['b'], needs: [] },
     badneeds: { starts: ['b'], needs: ['b'] },
@@ -3107,6 +3130,36 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       rmSync(startPort, { recursive: true, force: true });
       rmSync(startLock, { recursive: true, force: true });
     };
+    {
+      // An app that was up and fails every check while its group runs: no second copy, a moment to come back, its stop
+      // command when it does not, and a launch again once it is gone.
+      fresh();
+      const start = () => spawnStart({ QA_SELFTEST_START: 'again' });
+      const sick = () => { for (const f of [upA, upB]) rmSync(f, { force: true }); };
+      const a = await start().done;
+      const pid = startedPid(a.o);
+      sick();
+      const b = await start().done;
+      check('an app that was up and is down now while it runs is never launched twice', a.code === 0 && b.code === 4 && b.o.startsWith('NOT STARTED: a start launched `') && b.o.includes(`stop it with: kill -TERM -${pid}; nothing started`) && startRunCount() === 1, `exits ${a.code}, ${b.code}; command ran ${startRunCount()} times; ${b.o}`);
+      const c = start();
+      await new Promise((r) => setTimeout(r, 3000));
+      for (const f of [upA, upB]) writeFileSync(f, '');
+      const back = await c.done;
+      check('   and one that comes back by itself is up already', back.code === 0 && /^UP already: nothing started \(it came back after \d+ s\)$/.test(back.o) && startRunCount() === 1, `exit ${back.code}; ${back.o}`);
+      sick();
+      stopGroup(`kill -TERM -${pid}`);
+      await until(() => !pidAlive(Number(pid), true));
+      const d = await start().done;
+      check('   and is launched again once it was stopped', d.code === 0 && startRunCount() === 2 && startedPid(d.o) !== pid, `exit ${d.code}; command ran ${startRunCount()} times; ${d.o}`);
+      // It ends during that minute: read again, then launched.
+      sick();
+      const e = start();
+      await new Promise((r) => setTimeout(r, 1500));
+      stopGroup(d.o);
+      const f = await e.done;
+      check('   and is launched again when it ends during that wait', f.code === 0 && startRunCount() === 3 && startedPid(f.o) !== startedPid(d.o), `exit ${f.code}; command ran ${startRunCount()} times; ${f.o}`);
+      stopGroup(f.o);
+    }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
       fresh();
       const a = spawnStart({ QA_SELFTEST_START: 'race' });
@@ -3131,7 +3184,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       await until(() => existsSync(upA) && existsSync(upB));
       const b = await spawnStart({ QA_SELFTEST_START: 'on' }).done;
       const pid = startedPid(a.out());
-      check('a start that finds a stopped start\'s app already up names its stop command', b.code === 0 && b.o.startsWith('UP already: nothing started; the start that launched `') && b.o.includes(`in process group ${pid} was stopped`) && b.o.endsWith(`kill -TERM -${pid}`) && !existsSync(leftFile), `exit ${b.code}; ${b.o}`);
+      check('a start that finds a stopped start\'s app already up names its stop command', b.code === 0 && b.o.startsWith('UP already: nothing started; the start that launched `') && b.o.includes(`in process group ${pid} was stopped`) && b.o.endsWith(`kill -TERM -${pid}`), `exit ${b.code}; ${b.o}`);
       const c = await spawnStart({ QA_SELFTEST_START: 'on' }).done;
       check('the start after it does not name that app again', c.code === 0 && c.o === 'UP already: nothing started', `exit ${c.code}; ${c.o}`);
       stopGroup(`kill -TERM -${pid}`);
