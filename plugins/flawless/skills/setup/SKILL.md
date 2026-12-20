@@ -105,7 +105,7 @@ Then the questions, numbered, each with a proposed answer so the user can reply 
 
 The project name is the existing config's `project`, else a lowercase slug of the repo name (the last part of the remote, else the folder name). When `~/qa/<slug>/` already holds a config whose `match` fits another repo, pick another slug and say so.
 
-Read `references/config.md` in full, then write `qa.config.mjs` from its example, with the required keys, the keys whose values differ from the defaults, and a short comment on every value that is not obvious. Write `login`, `ready`, `probe` and the health checks from `references/sign-in-recipes.md`. Also:
+Read `references/config.md` in full, then write `qa.config.mjs` from its example, with the required keys, the keys whose values differ from the defaults, and a short comment on every value that is not obvious. Write `login`, `ready`, `probe` and the health checks from `references/sign-in-recipes.md`, one check for each long-running piece answer 1 starts (the web server and a worker each), so a piece left running alone is never taken for the app up. Also:
 
 - `app.start` is answer 1, word for word.
 - `match.remote` is the owner and repo part of the survey's `git.remotes` entry for `git.remoteForConfig` (`acme/shop`); with no remote, `match.path` is the repo root instead, and `git.remote` stays out.
