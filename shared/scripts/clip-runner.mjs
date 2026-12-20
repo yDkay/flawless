@@ -1571,24 +1571,25 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
 
     // What the earlier user's pages send as they go: an autosave from pagehide, visibilitychange or beforeunload, a
     // sendBeacon, a keepalive fetch. Neither Playwright's request events nor the Network domain show those requests; the Fetch
-    // domain of a session of the runner's own on the page (and on each frame drawn by a process of its own) does. Only
-    // requests to this machine count: only they carry the app's cookies. watch() starts on a page before it leaves; settle()
-    // waits until every request seen has its answer (its Set-Cookie is in the jar by then) and none came for EXIT_QUIET ms,
-    // at most EXIT_LIMIT ms; after refuse(), one that still comes is never sent. No Network domain on those sessions: with it,
-    // a page that shows an unanswered alert never leaves.
+    // domain of a session of the runner's own on the page (and on each frame drawn by a process of its own) does, and
+    // Playwright shows what a service worker sends for them. Only requests to this machine count: only they carry the app's
+    // cookies. watch() starts on a page before it leaves; settle() waits until every request seen has its answer (its
+    // Set-Cookie is in the jar by then) and none came for EXIT_QUIET ms, at most EXIT_LIMIT ms. No Network domain on those
+    // sessions: with it, a page that shows an unanswered alert never leaves.
     const EXIT_QUIET = 300;
     const EXIT_LIMIT = 10000;
     const watchExits = () => {
       const sessions = new Map();
       const waiting = new Map();
-      const refused = new Set();
       let last = Date.now();
-      let refusing = false;
-      // Its path only: a query may hold a token.
-      const pathAt = (u) => { try { return new URL(u).pathname; } catch { return '(an address)'; } };
       const done = (id) => { if (waiting.delete(id)) last = Date.now(); };
-      // A request of the page's own that its going cancels (or the cache answers) has no answer here: Playwright sees it end.
-      const ended = (req) => { const id = [...waiting].find(([, u]) => u === req.url())?.[0]; if (id) done(id); };
+      const seen = (id, url, method) => { waiting.set(id, { url, method }); last = Date.now(); };
+      // A request of the page's own that its going cancels (or the cache answers) has no answer here: Playwright sees it end,
+      // and names it only by its address and method.
+      const ended = (req) => done(waiting.has(req) ? req : [...waiting].find(([, w]) => w.url === req.url() && w.method === req.method())?.[0]);
+      // What a service worker sends for a page (its fetch handler passes the save on) no session of the page sees.
+      const sent = (req) => { if (req.serviceWorker() && isLocalHttp(req.url()) && !onEmpty(req.url())) seen(req, req.url(), req.method()); };
+      context.on('request', sent);
       context.on('requestfinished', ended);
       context.on('requestfailed', ended);
       const attach = async (target) => {
@@ -1598,14 +1599,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         try { s = await context.newCDPSession(target); } catch { return null; }
         sessions.set(target, s);
         s.on('Fetch.requestPaused', (x) => {
-          const id = x.requestId;
-          const go = () => s.send('Fetch.continueRequest', { requestId: id }).catch(() => done(id));
-          if (!isLocalHttp(x.request.url) || onEmpty(x.request.url)) return go();
-          if (x.responseStatusCode !== undefined || x.responseErrorReason !== undefined) { done(id); return go(); }
-          if (refusing) { refused.add(pathAt(x.request.url)); return s.send('Fetch.failRequest', { requestId: id, errorReason: 'Aborted' }).catch(() => {}); }
-          waiting.set(id, x.request.url);
-          last = Date.now();
-          return go();
+          if (x.responseStatusCode !== undefined || x.responseErrorReason !== undefined) done(x.requestId);
+          else if (isLocalHttp(x.request.url) && !onEmpty(x.request.url)) seen(x.requestId, x.request.url, x.request.method);
+          s.send('Fetch.continueRequest', { requestId: x.requestId }).catch(() => done(x.requestId));
         });
         await s.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }, { urlPattern: '*', requestStage: 'Response' }] }).catch(() => {});
         return s;
@@ -1616,11 +1612,11 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           last = Date.now();
           const end = last + EXIT_LIMIT;
           while (Date.now() < end && (waiting.size || Date.now() - last < EXIT_QUIET)) await new Promise((r) => setTimeout(r, 25));
-          return [...new Set([...waiting.values()].map(pathAt))];
+          // Its path only: a query may hold a token.
+          return [...new Set([...waiting.values()].map((w) => { try { return new URL(w.url).pathname; } catch { return '(an address)'; } }))];
         },
-        refuse: () => { refusing = true; },
-        refused,
         stop: async () => {
+          context.off('request', sent);
           context.off('requestfinished', ended);
           context.off('requestfailed', ended);
           for (const s of sessions.values()) { await s.send('Fetch.disable').catch(() => {}); await s.detach().catch(() => {}); }
@@ -1633,7 +1629,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // - the earlier user's tabs go first, while that user's cookies are still in the jar: each leaves for an empty page, so
     //   what it sends as it goes is sent as that user, as from that user's own browser, never as the next one;
     // - the switch waits for those requests' answers (watchExits), so one that renews the earlier session lands before the
-    //   jar is replaced, and one that comes later still is refused, never sent as the next user;
+    //   jar is replaced;
     // - the old documents are gone (the other tabs close), since they write their stores back, and one that holds its
     //   IndexedDB open makes the restore wait for ever;
     // - the saved state replaces the rest, once, so a token that keeps coming back never masks a sign-out; it reaches
@@ -1657,8 +1653,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (page.listenerCount('dialog') || context.listenerCount('dialog')) page.on('dialog', ask);
       const to = async (url) => {
         const { errorText } = await withTimeout(cdp.send('Page.navigate', { url }), 10000, 'leaving the page').catch(async (e) => {
-          await asked.at(-1)?.dismiss().catch(() => {});
-          return { errorText: asked.length ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : e.message };
+          const open = await asked.at(-1)?.dismiss().then(() => true, () => false);
+          return { errorText: open ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : e.message };
         });
         if (errorText) throw new ScriptError(`${named}: the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
         await page.waitForURL(url);
@@ -1700,7 +1696,6 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         // quiet moment, still as the earlier user.
         if (unwatched) open = await exits.settle();
         if (open.length) console.log(`NOTE: ${named}: what the earlier user's page sent as it left (${open.join(', ')}) had no answer in ${EXIT_LIMIT / 1000} s; a late answer may still renew that user's session`);
-        exits.refuse();
         await cdp.send('Runtime.evaluate', { expression: "window.name = ''" });
         await context.setStorageState(state);
         await page.route('**', empty);
@@ -1716,7 +1711,6 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         await context.unroute(blank, empty);
         await page.unroute('**', empty);
       }
-      if (exits.refused.size) console.log(`NOTE: ${named}: the earlier user's page sent ${[...exits.refused].join(', ')} after it had left; refused, so nothing went as the next user`);
       currentUser = user === false ? null : user;
       if (key !== null) signedInAs.add(key);
       try { await page.goto(start || spec.start || '/'); } catch (e) { noStart = firstLine(e.message); throw e; }

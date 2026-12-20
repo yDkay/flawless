@@ -999,18 +999,25 @@ async function selftest() {
       </script>`);
     }
     // An editor that saves its draft as it is left, as autosaving editors do (a beacon on pagehide, a keepalive fetch on
-    // visibilitychange), to a save whose late answer renews the session it was sent with; /who names the cookie's user;
-    // /asks asks before it is left once Change is clicked, and Alert shows an alert.
+    // visibilitychange), to a save whose late answer renews the session it was sent with (later still with ?sw, where a
+    // service worker passes every request on, as MSW and Workbox do); /who names the cookie's user; /asks asks before it is
+    // left once Change is clicked, and Alert shows an alert.
     if (where === '/draft-save') {
       let body = '';
       req.on('data', (c) => { body += c; });
-      req.on('end', () => { saved.push([inside ? who : 'nobody', body]); setTimeout(() => { res.writeHead(204, inside ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, 250); });
+      req.on('end', () => { saved.push([inside ? who : 'nobody', body]); setTimeout(() => { res.writeHead(204, inside ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, req.url.endsWith('?late') ? 1200 : 250); });
       return;
     }
-    if (where === '/draft') return html(res, 200, `<h1>Draft</h1><textarea aria-label="Draft"></textarea><script>
+    if (where === '/sw.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end("addEventListener('install', () => skipWaiting()); addEventListener('activate', (e) => e.waitUntil(clients.claim())); addEventListener('fetch', (e) => e.respondWith(fetch(e.request)));"); return; }
+    if (where === '/draft') return html(res, 200, `<h1>Draft</h1><p id="sw"></p><textarea aria-label="Draft"></textarea><script>
         const t = document.querySelector('textarea');
-        addEventListener('pagehide', () => { if (t.value) navigator.sendBeacon('/draft-save', 'beacon ' + t.value); });
-        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && t.value) fetch('/draft-save', { method: 'POST', body: 'keepalive ' + t.value, keepalive: true }); });
+        const to = location.search === '?sw' ? '/draft-save?late' : '/draft-save';
+        if (location.search === '?sw') navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+          const shown = () => { document.getElementById('sw').textContent = navigator.serviceWorker.controller ? 'controlled' : ''; };
+          if (navigator.serviceWorker.controller) shown(); else navigator.serviceWorker.addEventListener('controllerchange', shown);
+        });
+        addEventListener('pagehide', () => { if (t.value) navigator.sendBeacon(to, 'beacon ' + t.value); });
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && t.value) fetch(to, { method: 'POST', body: 'keepalive ' + t.value, keepalive: true }); });
       </script>`);
     if (where === '/who') return html(res, 200, `<h1>${inside ? who : 'nobody'}</h1>`);
     if (where === '/asks') return html(res, 200, '<h1>Asks</h1><button onclick="onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 1; }">Change</button><button onclick="setTimeout(() => alert(1), 100)">Alert</button>');
@@ -1265,6 +1272,10 @@ async function selftest() {
             await check('It is a page of ' + (user || 'nobody'), async () => { await expect(page.getByRole('heading')).toHaveText(user || 'nobody', { timeout: 500 }); });
             if (user) await step('Back to the editor', async () => { await page.goto('/draft'); await page.getByLabel('Draft').fill('note of ' + user); });
           }`, { has: ['RESULT: VERIFIED', '2 checks passed', 'closing 1 other tab'], not: ['NOTE:'] }, "users: ['saver2'], ready: false,"],
+        ['...and waits for what a service worker sends for it, so its late answer never signs the earlier user in again', 'saver3', 'pass', `await step('Write a draft under a service worker', async () => { await page.goto('/draft?sw'); await expect(page.locator('#sw')).toHaveText('controlled', { timeout: 5000 }); await page.getByLabel('Draft').fill('note of saver3'); });
+          await step('Switch', async () => { await loginAs('saver4', '/who'); });
+          await step('A moment later, reloaded', async () => { await page.waitForTimeout(1500); await page.reload(); });
+          await check('It is a page of saver4', async () => { await expect(page.getByRole('heading')).toHaveText('saver4', { timeout: 500 }); });`, { has: ['RESULT: VERIFIED'], not: ['NOTE:'] }, "users: ['saver4'], ready: false,"],
         // A page that asks before it is left, and a script that listens for dialogs and never answers: the switch ends, as
         // the script's to fix. An alert it leaves open does not stop the switch.
         ['a question before the page is left that the script never answers is a SCRIPT ERROR, not a wait for ever', 'asker1', 'pass', "page.on('dialog', () => {}); await step('Change it', async () => { await page.goto('/asks'); await page.getByRole('button', { name: 'Change' }).click(); }); await step('Switch', async () => { await loginAs('asker2', '/who'); });", { code: 2, has: ['RESULT: SCRIPT ERROR', "it asked before it was left, and the script's dialog handler did not answer in 10 s"], limit: 60000 }, "users: ['asker2'], ready: false,"],
@@ -1296,11 +1307,11 @@ async function selftest() {
         ['the start page loads anew when setup left the page on it', 'start1', 'pass', "await check('It is warm', async () => { await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }, "setup: async ({ page }) => { await page.goto('/warms?setup#/new'); }, start: '/warms?setup#/list', ready: false,"],
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', 'saver2', 'asker2', 'asker4', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', 'saver2', 'saver4', 'asker2', 'asker4', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
       const texts = new Set(saved.map(([, b]) => b.replace(/^\w+ /, '')));
-      if (!saved.every(([user, b]) => b.endsWith(` of ${user}`)) || texts.size !== 3) fail('what a page saves as it is left is its own user\'s', JSON.stringify(saved));
-      else ok('what a page saves as it is left is its own user\'s, from a second tab too, and as the clip signs out');
+      if (!saved.every(([user, b]) => b.endsWith(` of ${user}`)) || texts.size !== 4) fail('what a page saves as it is left is its own user\'s', JSON.stringify(saved));
+      else ok('what a page saves as it is left is its own user\'s, from a second tab and through a service worker too, and as the clip signs out');
       if (enters.gone1 || enters.gone2 || enters.gone3) fail('a user the config no longer lists', `sign-ins: ${JSON.stringify(enters)}`);
       else ok('a script that names a user the config no longer lists signed nobody in');
       if (enters.held2 !== 2 || enters.held3 !== 2 || enters.held4 !== 1) fail('one more sign-in per user, at the end', `held2 signed in ${enters.held2} times, held3 ${enters.held3}, held4 ${enters.held4}`);
