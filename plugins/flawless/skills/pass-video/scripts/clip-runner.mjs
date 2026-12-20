@@ -77,7 +77,8 @@ const EMPTY = 'flawless-empty-page';
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
 // 6: a script whose pasted helpers hold one Flawless took back (the 1.0.0 watchNotices) is a SCRIPT ERROR until it is
-//    built again; a replay that reproduces keeps the page its check judged.
+//    built again; a replay that reproduces keeps the page its check judged; a ready page at an address that only reads
+//    like a sign-in page is a lost sign-in when a signed-out visitor gets the same page, as smoke asks it.
 const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
@@ -1204,6 +1205,19 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
         const place = () => (demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL));
+        // An address that only reads like a sign-in page (a home route named session) is one when a signed-out visitor
+        // gets the same page, as smoke asks it; else it is judged as any other route. A look that fails leaves it one.
+        const signInSeen = new Map();
+        const placed = async () => {
+          const there = place();
+          if (there !== 'signin') return there;
+          const u = p.url();
+          if (!signInSeen.has(u)) {
+            const look = besideVisitor(browser, async () => p, { baseURL, ready: { ...r, path: typeof r.path === 'string' ? r.path : '/', timeoutMs: timeout }, contextOptions: project.contextOptions, helpers: spec.helpers === false ? [] : project.helpers.filter((h) => existsSync(h)) });
+            signInSeen.set(u, await withTimeout(look, 45000, 'the look at the ready page').then((said) => said === 'lost', () => true));
+          }
+          return signInSeen.get(u) ? 'signin' : landedOn(u, target, baseURL, false);
+        };
         const quiet = (ms = 1500) => p.waitForLoadState('networkidle', { timeout: Math.min(left(), ms) }).catch(() => {});
         const bad = async () => {
           // An app may show its sign-in page, or a loading one, while it restores the session: where it is counts once the
@@ -1212,7 +1226,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
-          const there = place();
+          const there = await placed();
           if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
           return there === 'away' && !settled ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };

@@ -75,6 +75,8 @@ const BROWSER_SELF_TESTS = [
   { file: 'tools/tests/smoke-status.mjs', flag: '--self-test', args: ['--self-test'] },
   // The notifications watcher setup ships: each text a notice shows is recorded, hidden text never.
   { file: 'tools/tests/watch-notices.mjs', flag: '--self-test', args: ['--self-test'] },
+  // The clip runner's look at the ready page: a home route named session is the app up, the visitor's sign-in page a lost sign-in.
+  { file: 'tools/tests/ready-probe.mjs', flag: '--self-test', args: ['--self-test'] },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
   // The off-machine guard, the loader's and the CLI's, against a loopback stand-in for another host.
   { file: 'shared/scripts/local-guard.cjs', flag: '--self-test', args: ['--self-test'] },
