@@ -110,8 +110,11 @@ check("lite's re-test migrates the head under test", /`<sha>` is the sha under t
 const loaderText = read('shared/scripts/qa-config.mjs');
 for (const f of ['heavy-test/references/step-0.md', 'lite-test/references/stack.md']) {
   const s = flat(read(path.join('plugins/flawless/skills', f))), i = s.indexOf('`UNKNOWN what the database holds`'), part = s.slice(i, i + 700);
-  check(`${f}: a migration whose file changed under apply is never the branch's`, i >= 0 && loaderText.includes('`UNKNOWN what the database holds of ') && loaderText.includes('while its file was written again') && /, or a `note:` \(exit 0 too\) that a migration was applied while its file was written again, is never the branch's\./.test(part) && /are ⬜ with the line/.test(part), 'the line or its note lost its reading');
+  check(`${f}: a migration whose file changed under apply is never the branch's`, i >= 0 && loaderText.includes('`UNKNOWN what the database holds of ') && loaderText.includes('while its file was written again') && loaderText.includes('from another text than its file holds now') && loaderText.includes("so the database may hold another text than the branch's") && /, or a `note:` \(exit 0 too\) that the database may hold another text than the branch's, is never the branch's\./.test(part) && /are ⬜ with the line/.test(part), 'the line or its note lost its reading');
 }
+// A migration file edited during a run: the database keeps the text it applied, so both runs migrate again first.
+check('lite-test/references/stack.md: an edit to a migration during the run migrates again first', /- An edit to a migration file the branch adds: the database keeps the text it applied, so `migrate` runs again first \(Migrations\), and its line decides the cases that need it; then the edit is taken in as below\./.test(flat(read('plugins/flawless/skills/lite-test/references/stack.md'))), 'Edits during the run no longer runs migrate for an edited migration');
+check('heavy-test/references/local-qa.md: kept edits to a migration migrate again first', /When a file still named is a migration the branch adds, `migrate` runs again first \(`references\/step-0\.md`\), and its line decides the items that need it\./.test(flat(read('plugins/flawless/skills/heavy-test/references/local-qa.md'))), 'a HOLD answered with edits kept no longer runs migrate for an edited migration');
 
 // The definition at work, with a pattern as config.md describes it.
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'migrate-scope-'));

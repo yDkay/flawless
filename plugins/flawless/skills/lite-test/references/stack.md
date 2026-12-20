@@ -263,6 +263,9 @@ what the app does.
   or a new file itself). Whoever runs the check leaves it out and goes on:
   `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
   (or a folder the app alone fills, ending in `/`).
+- An edit to a migration file the branch adds: the database keeps the
+  text it applied, so `migrate` runs again first (Migrations), and its
+  line decides the cases that need it; then the edit is taken in as below.
 - Any other edit, before a case has run: the session takes it in with no
   pause (`tree-id.mjs renew '<repo root>' '<run folder>/tree-id.txt'`),
   and the file joins the dirty files.
@@ -460,7 +463,7 @@ those words are about one of the branch's migration files. When the line starts 
 `migrate` again only once the branch is back. At step 0, the same branch
 at a newer sha starts step 0 again from item 1 instead. A line
 that starts `UNKNOWN what the database holds`, or a `note:` (exit 0 too)
-that a migration was applied while its file was written again, is never
+that the database may hold another text than the branch's, is never
 the branch's. With `data.dbRead`, compare the branch's file with the
 database: the same, it counts as applied; delete its lines from the
 `migrations.log` the line names and run `migrate` again. Otherwise its
