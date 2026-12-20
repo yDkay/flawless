@@ -46,7 +46,7 @@ In short:
 
 ## What it changes in git
 
-- A run reads git, runs `git fetch`, and changes nothing else, with one exception: a `qa` re-test fast-forwards the checked-out branch to its remote head (`git merge --ff-only`, never forced). Any other git step (a checkout, a stash, a pull, a reset) is handed to you as a command.
+- A run reads git, runs `git fetch`, and changes nothing else, with one exception: a `qa` re-test fast-forwards the checked-out branch to its remote head (`git merge --ff-only --no-autostash --no-overwrite-ignore <commit>`, never forced, and refused when it would write over a local file, one git ignores included). Any other git step (a checkout, a stash, a pull, a reset) is handed to you as a command.
 - A fix session that a bugfix prompt starts, on your click, edits your code, adds a regression test and runs it, then makes one local commit for its group, with only the files the fix changed. It never pushes, amends, rebases or switches branches, and never skips a hook.
 
 ## Your data

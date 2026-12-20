@@ -103,7 +103,7 @@ take it from the state file, never from the sha. `<pw>` is its wrapper,
   essential.
 - **Git is read-only, with one exception.** Never check out, stash,
   rebase, reset, pull, or merge, on this branch or any other. The one
-  write is `git merge --ff-only refs/remotes/<remote>/<branch>` with
+  write is `git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>` with
   `retestHead=remote-fast-forward`, made by this session at the end of
   step 1, never forced and never by a subagent. Fetches: `local-head`
   fetches the base once at step 0 (`base-ref.sh`, `references/step-0.md`
@@ -296,10 +296,11 @@ hand them the exact command to type: `/flawless:heavy-test` with no argument (wi
 `dev` or `qa` in front when this round's audience came from the command
 word), on this checkout, best in a fresh session. With
 `remote-fast-forward`, when the checkout is still behind
-`<remote>/<branch>`, tell them to run `git pull --ff-only` first, since
+`<remote>/<branch>`, tell them to run
+`git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>` first, since
 the full run tests the checkout as it is and never moves it; when a
-locally modified file blocks that pull, `git stash` or
-`git checkout -- <file>` first, their call. Then stop: never start the
+local file blocks it, the commands step 1 gives for a merge that refuses
+come first, their call. Then stop: never start the
 full run from inside this one. If they drop the run, `abandon` the same
 way and stop. Either stop sends a card run's Stopped report. A single item that needs the user is never a HOLD: it is ⬜
 with its reason.
@@ -1162,36 +1163,47 @@ the code check did not read. Then `git branch --show-current` must be
 the branch under re-test. If it is, and
 `git merge-base --is-ancestor HEAD refs/remotes/<remote>/<branch>` succeeds with
 `git rev-list --count HEAD..refs/remotes/<remote>/<branch>` above zero, run
-`git merge --ff-only refs/remotes/<remote>/<branch>` (never a pull: its second fetch
-could move the head past what the code check read).
+`git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>`
+(never a pull: its second fetch
+could move the head past what the code check read; never the ref, which
+a fetch in an editor can move after the compare; never without the
+flags: git would write over a local file it ignores and say nothing; a
+git before 2.27 refuses `--no-autostash`, so leave that one out there).
 
 - **Another branch** (the user switched while the wave was out): hold
   STEP 1 with `checkout on another branch`, with the exact
-  `git checkout <branch>` and `git pull --ff-only` commands.
+  `git checkout --no-overwrite-ignore <branch>` command.
 - **`--is-ancestor` fails:** step 0's third anchor check (the anchor in
   the head's history) tells the two cases apart. When the remote history
   was rewritten (the anchor is not in `<head sha>`'s history), hold
   STEP 1 with `branch rewritten on the remote`, with
-  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, to run
-  only after they confirm nothing local is worth keeping. When the
+  `git checkout --no-overwrite-ignore -B <branch> <head sha>`, to run
+  only after they confirm no local commit is worth keeping. When the
   remote history was not rewritten, the local branch carries unpushed
   commits: hold STEP 1 with `unpushed local commits`, listing
   `git log refs/remotes/<remote>/<branch>..HEAD --oneline` with the one safe pair,
-  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>` (the
-  commits stay on the side branch), and never the bare reset. If they
+  `git branch <branch>-local && git checkout --no-overwrite-ignore -B <branch> <head sha>` (the
+  commits stay on the side branch), and never that checkout alone. Never
+  a `git reset --hard`: it writes over local files, where the checkout
+  refuses. If they
   push the commits instead, the head has moved: restart at step 0.
 - **The merge refuses** because a locally modified file is one it would
   change (a lockfile or a log counts here): hold STEP 1 with
   `merge blocked by a local edit`, with git's message and the file
   names. Hand them the exact commands, their call and never yours:
   `git stash` (the edit is kept and comes back with `git stash pop`
-  after the merge) or `git checkout -- <file>` (the edit is dropped),
-  then `git merge --ff-only refs/remotes/<remote>/<branch>`. On resume, compare the
+  after the merge) or `git checkout -- <file>` (the edit is dropped).
+  On resume, compare the
   heads again and, when HEAD is still behind, run the merge yourself.
+- **The merge refuses** because of a file git does not track (its message
+  says `untracked`), often one git ignores: the same HOLD. It may be the only copy, and
+  neither command above moves it. Hand them, per path,
+  `mv -n '<path>' ~/'<a name made from the whole path>.before-<head sha>'`, and say
+  that the app then reads the branch's file. Never `git stash -a`, which
+  takes every ignored file, `.env` included.
 
-The commands handed over in these HOLDs keep their `git pull --ff-only`
-and, when this round's fetch failed, start with
-`git fetch --prune <remote>`, since the user's terminal can usually reach
+The commands handed over in these HOLDs, when this round's fetch failed,
+start with step 0's fetch command, since the user's terminal can usually reach
 the remote. Once `git rev-parse --short HEAD` is `<head sha>`, flip STEP
 1 to DONE (the gated flip of the code-check message).
 

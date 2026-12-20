@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // The git commands a re-test runs or hands to the user, taken from the two retest.md files as they are written and run
-// on scratch repos, with every placeholder filled: the fetches, the run's own and the one a pause hands over, bring the
-// branch under test into refs/remotes/<remote>/<branch> in a clone whose own refspec does not cover it.
+// on scratch repos, with every placeholder filled. The fast-forward and each command that moves HEAD keep a local file
+// git ignores and a local edit, and land on the reviewed commit alone; the way out of a refused merge keeps the file
+// too. The fetches, the run's own and the one a pause hands over, bring the branch under test into
+// refs/remotes/<remote>/<branch> in a clone whose own refspec does not cover it.
 //
 //   node tools/tests/retest-git.mjs --self-test      prints ok / FAIL per case, exit 1 on any FAIL
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +21,7 @@ let good = true, n = 0;
 const check = (name, ok, why = '') => { if (!ok) good = false; console.log(ok ? `ok ${name}` : `FAIL ${name}: ${why}`); };
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const put = (d, f, t) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), t); };
+const MINE = 'only on this machine\n';
 const FETCH = ['fetch', '-q', 'origin', '+refs/heads/feature:refs/remotes/origin/feature'];
 // feature at A in the clone, and at B on the remote, which no fetch brought yet. B changes app.js and adds `adds`.
 function repo({ clone = [], adds = 'local.json' } = {}) {
@@ -33,6 +36,29 @@ for (const k of ['lite', 'heavy']) {
   const skill = path.join(root, `plugins/flawless/skills/${k}-test`), text = readFileSync(path.join(skill, 'references/retest.md'), 'utf8').replace(/```[\s\S]*?```/g, '').replace(/\s+/g, ' ');
   const spans = [...new Set(text.split('`').filter((_, i) => i % 2))];
   const run = (r, c) => spawnSync('sh', ['-c', c.replace(/<skill(?: dir)?>/g, skill).replace(/<remote>/g, 'origin').replace(/<branch>/g, 'feature').replace(/<base>/g, 'main').replace(/<head sha>/g, r.head)], { cwd: r.cl, env, encoding: 'utf8' });
+  const moves = spans.filter((c) => /^git\b.*<(?:branch|head sha)>/.test(c) && /\b(?:merge --ff-only|checkout|switch|reset|pull)\b/.test(c)), ff = moves.find((c) => c.includes('merge --ff-only'));
+  check(`${k}: its fast-forward, its checkouts and no reset or pull`, ff && moves.some((c) => c.includes('checkout')) && !moves.some((c) => /\b(?:reset|pull)\b/.test(c)), moves.join(' | '));
+  for (const c of moves) {
+    // a plain checkout of the branch starts from main, with the branch at its remote head
+    const back = !/<head sha>/.test(c), start = (r) => { g(r.cl, ...FETCH); if (back) { g(r.cl, 'merge', '-q', '--ff-only', 'refs/remotes/origin/feature'); g(r.cl, 'checkout', '-q', 'main'); } return r; };
+    let r = start(repo()); put(r.cl, 'local.json', MINE); run(r, c);
+    check(`${k}: \`${c}\` keeps a file git ignores`, readFileSync(path.join(r.cl, 'local.json'), 'utf8') === MINE, 'it wrote over it');
+    r = start(repo()); g(r.cl, 'config', 'merge.autoStash', 'true'); put(r.cl, 'app.js', MINE); run(r, c);
+    check(`${k}: \`${c}\` keeps a local edit in place`, readFileSync(path.join(r.cl, 'app.js'), 'utf8') === MINE && !g(r.cl, 'stash', 'list'), 'the edit moved');
+    if (back) continue;
+    r = start(repo()); g(r.up, 'checkout', '-q', 'feature'); g(r.up, 'commit', '-q', '--allow-empty', '-m', 'C'); g(r.cl, ...FETCH); const o = run(r, c);
+    check(`${k}: \`${c}\` lands on the reviewed commit when the ref has moved on`, o.status === 0 && g(r.cl, 'log', '-1', '--format=%s') === 'B', `${o.stderr}${g(r.cl, 'log', '-1', '--format=%s')}`);
+  }
+  // The refused merge's way out, on the paths git names: the file is kept, outside the repo, and the merge then goes.
+  const mv = spans.find((c) => /^mv -n '<path>'/.test(c)) || 'false';
+  for (const [name, adds, mine] of [['a file', 'local.json', 'local.json'], ['a nested one', 'vendor/a/b.txt', 'vendor/a/b.txt'], ['a folder where a file arrives', 'vendor', 'vendor/x'], ['a file where a folder arrives', 'local.json/in', 'local.json']]) {
+    const r = repo({ adds }); g(r.cl, ...FETCH); put(r.cl, mine, MINE);
+    const said = run(r, ff).stderr, named = /untracked/.test(said) ? said.split('\n').filter((l) => l.startsWith('\t')).map((l) => l.trim()) : [], home = path.join(tmp, `home-${n}`);
+    mkdirSync(home);
+    for (const p of named) spawnSync('sh', ['-c', mv.replace('<path>', p).replace(/<a name[^>]*>/, p.replaceAll('/', '-')).replace(/<head sha>/g, r.head)], { cwd: r.cl, env: { ...env, HOME: home } });
+    const kept = readdirSync(home, { recursive: true, withFileTypes: true }).some((e) => e.isFile() && readFileSync(path.join(e.parentPath ?? e.path, e.name), 'utf8') === MINE), o = run(r, ff);
+    check(`${k}: a refused merge, ${name}: the file is moved out and the merge goes`, named.length && kept && o.status === 0, `git named ${named.join(', ') || 'nothing'}; kept ${kept}; ${o.stderr}`);
+  }
   const ours = spans.filter((c) => /base-ref\.sh" --fetch /.test(c)), theirs = spans.filter((c) => /^git fetch .*<remote> /.test(c));
   for (const [who, list] of [["the run's fetches", ours], ['the fetch a pause hands over', theirs]]) {
     const r = repo({ clone: ['--single-branch'] }); for (const c of list) run(r, c);

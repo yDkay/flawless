@@ -437,32 +437,42 @@ fast-forward never lands on a head the code check did not read; at most
 once, as for `local-head`. Then:
 
 - `git branch --show-current` must be the branch under re-test; another
-  branch: pause with `git checkout <branch>` and `git pull --ff-only`,
-  for the user to run.
+  branch: pause with `git checkout --no-overwrite-ignore <branch>`, for
+  the user to run.
 - When `git merge-base --is-ancestor HEAD <head sha>` succeeds and
   `git rev-list --count HEAD..<head sha>` is above zero, note the
   checkout's head (`git rev-parse --short HEAD`) as `<old head>`, written
   into later commands as the plain value it prints (a shell variable
   set here is empty in a later Bash call), then run
-  `git merge --ff-only <head sha>` (never a pull of your own: its
-  second fetch could move the head past what the code check read). Zero:
-  the checkout already is the head.
+  `git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>`
+  (never a pull of your own: its
+  second fetch could move the head past what the code check read; never
+  without the flags: git would write over a local file it ignores and
+  say nothing; a git before 2.27 refuses `--no-autostash`, so leave that
+  one out there). Zero: the checkout already is the head.
 - When `--is-ancestor` fails, R0's anchor check tells the two cases
   apart: the history was rewritten (the anchor is not in `<head sha>`'s
   history): pause with
-  `git fetch <remote> && git reset --hard refs/remotes/<remote>/<branch>`, for the
-  user to run only after they confirm nothing local is worth keeping;
+  `git checkout --no-overwrite-ignore -B <branch> <head sha>`, for the
+  user to run only after they confirm no local commit is worth keeping;
   otherwise the local branch carries unpushed commits: pause listing
   `git log <head sha>..HEAD --oneline` with
-  `git branch <branch>-local && git reset --hard refs/remotes/<remote>/<branch>`,
-  never the bare reset. Never force anything yourself.
+  `git branch <branch>-local && git checkout --no-overwrite-ignore -B <branch> <head sha>`,
+  never that checkout alone. Never a `git reset --hard`: it writes over
+  local files, where the checkout refuses. Never force anything yourself.
 - When the merge refuses because a locally modified file is one it would
   change: pause with git's message, the file names, and the user's two
   commands, their call: `git stash` (the edit comes back with
   `git stash pop` after the merge) or `git checkout -- <file>` (the edit
-  is dropped), then `git merge --ff-only <head sha>`; on resume, compare
+  is dropped). On resume, compare
   the heads again and, when `HEAD` is still behind, run the merge
   yourself.
+- When it refuses because of a file git does not track (its message
+  says `untracked`), often one git ignores: it may be the only copy, and neither command
+  above moves it. Pause with git's message and, per path,
+  `mv -n '<path>' ~/'<a name made from the whole path>.before-<head sha>'`, and say
+  that the app then reads the branch's file. Never `git stash -a`, which
+  takes every ignored file, `.env` included.
 - Every command a pause here hands over starts with R1's fetch command
   when step 0's fetch failed and the user
   has not fetched since. On the answer to any pause in R3, start R3
