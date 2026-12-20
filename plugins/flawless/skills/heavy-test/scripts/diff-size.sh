@@ -26,10 +26,11 @@
 # too. To redo one, git runs the merge drivers and filters of the user's config,
 # and those may write to the checkout. So git does it in a git folder of its own
 # in the temp folder, with no config: it only reads the user's objects and
-# attributes, and every file is merged as text. When git cannot redo the merges
-# (before 2.36, a merge of three branches or more, a partial clone that lacks
-# their files), --log and --patch show them as `git show --cc` does, the size
-# leaves them out, and a line on stderr names them: the delta is then never
+# attributes, and every file is merged as text, so what a merge driver settled
+# counts too. Replace refs and grafts are not followed. When git cannot redo the
+# merges (before 2.36, a merge of three branches or more, a partial clone that
+# lacks their files), --log and --patch show them as `git show --cc` does, the
+# size leaves them out, and a line on stderr names them: the delta is then never
 # empty.
 #
 # Run it from inside the repo. Reads only. Works with the awk and sed of
@@ -83,10 +84,12 @@ if [ "${1:-}" = --self-test ]; then
   want '   the same resolved merge, read three ways' 1 '' "$same" "$by_hand"
   shown() { (cd "$t/r" && bash "$me" "$1" --commits "$a" main 2>/dev/null) | grep -q "$2" && echo "ok      $1 shows it" || { echo "FAIL    $1 lacks $2"; bad=1; }; }
   shown --log 'fee.js$'; shown --patch '^+fee = cents / 100'
-  mkdir "$t/bin"; printf '#!/bin/sh\nfor a; do [ "$a" != --diff-merges=remerge ] || { echo "fatal: unknown value" >&2; exit 128; }; done\nexec "%s" "$@"\n' "$(command -v git)" > "$t/bin/git"; chmod +x "$t/bin/git"
+  mkdir "$t/bin"; real=$(command -v git); printf '#!/bin/sh\nfor a; do [ "$a" != --diff-merges=remerge ] || { echo "fatal: unknown value" >&2; exit 128; }; done\nexec "%s" "$@"\n' "$real" > "$t/bin/git"; chmod +x "$t/bin/git"
   PATH=$t/bin:$PATH
   want 'on a git before 2.36 the merges are named' 1 'cannot redo' "$same" "$by_hand; add own.js"
   shown --patch 'cents / 100'; shown --log 'own.js$'
+  printf '#!/bin/sh\nfor a; do [ "$a" != --diff-merges=remerge ] || { echo "error: no room" >&2; exit 0; }; done\nexec "%s" "$@"\n' "$real" > "$t/bin/git"
+  want 'so are they when git fails at it and exits 0' 1 'cannot redo' "$same" "$by_hand; add own.js"
   want '   and with none, nothing is said' 1 '' : 'add own.js'
   [ $bad = 0 ] && echo 'all passed'
   exit $bad
@@ -143,7 +146,8 @@ if [ "$commits" -eq 1 ]; then
     GIT_DIR=$tmp/r/.git GIT_WORK_TREE=$top git -c core.quotePath=false log --diff-merges=remerge "${how[@]}" "$from..$to" "^$not"
   )
   # git can fail at it and exit 0, and it skips a merge of three branches or more
-  if ! redo > "$tmp/out" 2> "$tmp/err" || [ -s "$tmp/err" ] || [ -n "$(git rev-list --min-parents=3 "$from..$to" "^$not")" ]; then
+  # (its words are kept in a variable: a full temp folder would lose them)
+  if ! err=$(redo 2>&1 > "$tmp/out") || [ -n "$err" ] || [ -n "$(git rev-list --min-parents=3 "$from..$to" "^$not")" ]; then
     git -c core.quotePath=false log --no-merges "${how[@]}" "$from..$to" "^$not" > "$tmp/out"
     merges=$(git rev-list --merges --abbrev-commit "$from..$to" "^$not" | tr '\n' ' ')
     if [ -n "$merges" ]; then
