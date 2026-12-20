@@ -1167,7 +1167,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const target = joinURL(baseURL, typeof r.path === 'string' ? r.path : '/');
       const where = `the ready page ${pathOfURL(target)}`;
       const timeout = Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 20000;
-      log(`a page answered an error: opening ${where} in a browser of its own to see whether the app is up`);
+      log(`opening ${where} in a browser of its own to see whether the app is up`);
       let ctx = null;
       try {
         ctx = await browser.newContext({ ...project.contextOptions, viewport: size, ...(demo ? {} : { baseURL }), storageState: await context.storageState(project.saveIndexedDB ? { indexedDB: true } : {}) });
@@ -1182,23 +1182,30 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         const t0 = Date.now();
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
-        const bad = () => {
+        const place = () => (demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL));
+        const quiet = () => p.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
+        const bad = async () => {
+          // An app may show its sign-in page, or a loading one, while it restores the session: where it is counts once the
+          // network is quiet, as in smoke.
+          if (!failed && place() !== 'on') await quiet();
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
-          const there = demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL);
+          const there = place();
           if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
           return there === 'away' && !settled ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };
         // A page the app moves on a moment after it got ready: only a sign-in page or an error counts then.
         let settled = false;
-        if (bad()) return bad();
+        let why = await bad();
+        if (why) return why;
         if (r.waitFor && !(await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() }).then(() => true, () => false))) return `${where} never showed "${r.waitFor}"`;
         if (r.goneText && !(await p.waitForFunction(gone, r.goneText, { timeout: left() }).then(() => true, () => false))) return `${where} still showed "${r.goneText}"`;
-        if (bad()) return bad();
+        why = await bad();
+        if (why) return why;
         settled = true;
-        await p.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
-        return bad();
+        await quiet();
+        return await bad();
       } catch (e) {
         return `${where} could not be opened (${firstLine(e.message)})`;
       } finally {
@@ -1688,6 +1695,12 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         if (!missed && ready.goneText) await page.waitForFunction(gone, ready.goneText, { timeout: left() }).catch(() => { missed = `"${ready.goneText}" was still on the page`; });
         // The page may have moved on by itself since: the answer of the page it is on now counts too.
         await startAnswer();
+        // Another route of the ready page's own document may never show the signal, and neither does a shell whose API is down:
+        // the ready page itself tells the two apart.
+        if (missed && !onReadyPage && !startOwnError && placeOf(page.url()) === readyPlace(currentUser)) {
+          const { down } = await probe({});
+          if (down) throw new NotRun(`the start page ${pathOfURL(page.url())} was not ready (${missed}), and ${down}: ${downWhy(down)}, so nothing was judged. Start the app again, or check it with the loader's smoke, and replay`);
+        }
         if (missed && onReadyPage && !startOwnError) {
           throw new NotRun(`the start page ${pathOfURL(page.url())} is the config's ready page and was not ready after ${Math.round(timeout / 1000)} s (${missed}), so nothing was judged: the app did not finish loading (check it with the loader's smoke). When the claim is this page never getting ready, set ready: false in the script`);
         }

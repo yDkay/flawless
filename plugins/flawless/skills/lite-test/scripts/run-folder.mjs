@@ -231,10 +231,11 @@ function readyScript(r) {
       failed(await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs }));
       if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
       if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
-      there = at();
-      // An app that checks the session in the browser moves on a moment after it loads, to its sign-in page or an error page.
-      if (there === 'on') await page.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
-      if (at() === 'signin') there = 'signin';
+      const first = at();
+      // An app that checks the session in the browser moves on a moment after it loads: to its sign-in page or an error page, or
+      // from its sign-in page, shown meanwhile, to the ready one.
+      await page.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
+      there = first === 'on' && at() !== 'signin' ? 'on' : at();
     } catch (e) { missed = e; }
     failed(last);
     if (missed) throw missed;

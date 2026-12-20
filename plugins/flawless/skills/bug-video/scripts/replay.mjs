@@ -948,8 +948,11 @@ async function selftest() {
     if (where === '/widget') { req.socket.destroy(); return; }
     if (where === '/widgets') return html(res, 200, `<h1>Dashboard</h1><iframe src="/widget"></iframe>${cookieOf(req, 'user') ? '<div id="signed-in"></div>' : ''}`);
     if (where === '/spa') return html(res, 200, `<h1>Loading</h1><script>if (${!cookieOf(req, 'user') || cookieOf(req, 'user') === 'lost'}) location.replace('#/login'); document.querySelector('h1').textContent = location.hash.slice(2); if (location.hash === '#/home') document.querySelector('h1').id = 'signed-in';</script>`);
-    // A ready page that shows its signal, then moves on: a lost session to the sign-in page, any other to an error page.
-    if (where === '/soon') return html(res, 200, `<h1>Dashboard</h1><script>setTimeout(() => location.replace('${cookieOf(req, 'user') === 'lost' ? '/sign_in' : '/error.html'}'), 200)</script>`);
+    // A ready page that shows its signal and a moment later moves on to the page its query names, and a hash router that
+    // shows its sign-in route while it asks who the user is.
+    if (where === '/soon') return html(res, 200, "<h1>Dashboard</h1><script>setTimeout(() => location.replace(location.search.slice(1)), 200)</script>");
+    if (where === '/whoami') { setTimeout(() => { res.writeHead(204); res.end(); }, 250); return; }
+    if (where === '/restores') return html(res, 200, "<h1>Sign in</h1><script>location.replace('#/login'); fetch('/whoami').then(() => { location.replace('#/home'); document.querySelector('h1').textContent = 'Home'; })</script>");
     if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
     const [, who, token] = /(?:^|; )sess=(\w+)\.(\d+)/.exec(req.headers.cookie || '') || [];
     const to = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
@@ -1137,33 +1140,41 @@ async function selftest() {
   browser: { playwright: ${JSON.stringify(pw)}${browser} },
 };
 `);
+      // Five replays at once, each its own runner: one that ends makes room for the next.
+      const together = async (cases) => {
+        const queue = [...cases];
+        await Promise.all([1, 2, 3, 4, 5].map(async () => { while (queue.length) { const [name, file, want] = queue.shift(); await expectRun(name, process.execPath, replayOf(file), want); } }));
+      };
       const removed = "await step('Open the removed task', async () => { await page.goto('/removed.html'); }); await check('The page says the task is gone', async () => { await expect(page.getByText('This task was removed')).toBeVisible({ timeout: 500 }); });";
       // A session kept in IndexedDB (browser.saveIndexedDB): the ready page's browser gets it too.
       signInConfig({ ready: "{ path: '/idb-home', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "await page.goto(baseURL + '/idb-login'); await page.locator('#stored').waitFor({ state: 'attached' });", browser: ', saveIndexedDB: true' });
-      await expectRun('a sign-in kept in IndexedDB reaches the ready page\'s browser', process.execPath, replayOf(clip('idb', 'pass', removed)), { has: ['RESULT: VERIFIED', 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404'] });
-      // A page that holds its IndexedDB open does not keep the switch waiting.
-      await expectRun('loginAs() ends on a page that holds its IndexedDB open', process.execPath, replayOf(clip('idb-switch', 'pass', "await step('Sign in again', async () => { await loginAs('alpha'); }); await check('Home shows', async () => { await expect(page.locator('#signed-in')).toBeAttached({ timeout: 2000 }); });", "users: ['alpha'], start: '/idb-home',")), { has: ['RESULT: VERIFIED'], limit: 60000 });
-      // A ready page that sends a signed-in user elsewhere is named as such, not as a lost sign-in.
-      signInConfig({ ready: "{ path: '/to-orders', waitFor: null, goneText: null, timeoutMs: 3000, allowStatus: [] }" });
-      await expectRun('a ready page that sends the user elsewhere says so', process.execPath, replayOf(clip('ready-moves', 'pass', removed)), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to /orders (set ready.path to the signed-in page)', 'could not tell whether the app is up'] });
-      // A frame of the ready page that fails says nothing of the app.
+      await together([
+        ['a sign-in kept in IndexedDB reaches the ready page\'s browser', clip('idb', 'pass', removed), { has: ['RESULT: VERIFIED', 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404'] }],
+        ['loginAs() ends on a page that holds its IndexedDB open', clip('idb-switch', 'pass', "await step('Sign in again', async () => { await loginAs('alpha'); }); await check('Home shows', async () => { await expect(page.locator('#signed-in')).toBeAttached({ timeout: 2000 }); });", "users: ['alpha'], start: '/idb-home',"), { has: ['RESULT: VERIFIED'], limit: 60000 }],
+      ]);
+      // The look at the ready page, each case with a user whose own ready page it is. A page that fails, /error.html, is judged
+      // when the ready page works.
       const crashed = "await check('The report shows', async () => { await expect(page.getByRole('heading', { name: 'Report' })).toBeVisible({ timeout: 300 }); });";
-      signInConfig({ ready: "{ path: '/widgets', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }" });
-      await expectRun('a widget of the ready page that never answers does not make the app look down', process.execPath, replayOf(clip('ready-widget', 'bug', crashed, "start: '/error.html', ready: false,")), { has: ['RESULT: REPRODUCED', '/error.html answered 500'] });
-      await expectRun('a check inside a frame that never answered says so', process.execPath, replayOf(clip('frame-gone', 'pass', "await check('No Pay', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Pay' })).toHaveCount(0, { timeout: 300 }); });", "start: '/widgets',")), { has: ['RESULT: VERIFIED', 'NOTE: check "No Pay" looked inside a frame, and a frame of that page /widget did not load'] });
-      // A hash router: another route is another page than the ready one, and a move to its sign-in route is a lost sign-in.
-      const hashReady = (p) => `{ path: '${p}', waitFor: '#signed-in', goneText: null, timeoutMs: 1500, allowStatus: [] }`;
-      signInConfig({ ready: hashReady('/spa#/home') });
-      await expectRun('another route of a hash router is judged, not waited on as the ready page', process.execPath, replayOf(clip('hash-route', 'bug', crashed, "start: '/spa#/settings',")), { has: ['RESULT: REPRODUCED', 'the ready signal did not show on the start page'] });
-      signInConfig({ ready: hashReady('/spa#/old') });
-      await expectRun('the hash router\'s ready route itself never getting ready is NOT RUN', process.execPath, replayOf(clip('hash-ready', 'bug', crashed, "start: '/spa#/old',")), { code: 3, has: ['RESULT: NOT RUN', 'the start page /spa#/old is the config\'s ready page'] });
-      signInConfig({ ready: "{ path: '/spa#/home', waitFor: 'h1', goneText: null, timeoutMs: 1500, allowStatus: [] }", users: ['lost'] });
-      await expectRun('a ready page that moves to the sign-in route of a hash router is a lost sign-in', process.execPath, replayOf(clip('hash-lost', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to the sign-in page /spa#/login'] });
-      const soon = "{ path: '/soon', waitFor: 'h1', goneText: null, timeoutMs: 1500, allowStatus: [] }";
-      signInConfig({ ready: soon, users: ['lost'] });
-      await expectRun('a ready page that moves to the sign-in page a moment after it got ready is a lost sign-in', process.execPath, replayOf(clip('soon-lost', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to the sign-in page /sign_in'] });
-      signInConfig({ ready: soon });
-      await expectRun('one that moves to an error page a moment later is down', process.execPath, replayOf(clip('soon-error', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'the ready page /soon answered 500 too'] });
+      const failing = "start: '/error.html', ready: false,";
+      const down = (...has) => ({ code: 3, has: ['RESULT: NOT RUN', ...has] });
+      const up = (...has) => ({ has: ['RESULT: REPRODUCED', ...has] });
+      const looks = [
+        ['a ready page that sends the user elsewhere says so', 'orders', '/to-orders', null, 'pass', removed, '', down('sent this user to /orders (set ready.path to the signed-in page)', 'could not tell whether the app is up')],
+        ['a widget of the ready page that never answers does not make the app look down', 'widget', '/widgets', '#signed-in', 'bug', crashed, failing, up('/error.html answered 500')],
+        ['a check inside a frame that never answered says so', 'frame', '/widgets', '#signed-in', 'pass', "await check('No Pay', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Pay' })).toHaveCount(0, { timeout: 300 }); });", "start: '/widgets',", { has: ['RESULT: VERIFIED', 'NOTE: check "No Pay" looked inside a frame, and a frame of that page /widget did not load'] }],
+        // A hash router: another route is another page than the ready one, and a move to its sign-in route is a lost sign-in.
+        ['another route of a hash router is judged, not waited on as the ready page', 'route', '/spa#/home', '#signed-in', 'bug', crashed, "start: '/spa#/settings',", up('the ready signal did not show on the start page')],
+        ['another route of a ready page that never gets ready itself is NOT RUN', 'shell', '/spa', '#signed-in', 'bug', crashed, "start: '/spa#/settings',", down('the start page /spa#/settings was not ready', 'the ready page /spa never showed "#signed-in"')],
+        ['the hash router\'s ready route itself never getting ready is NOT RUN', 'old', '/spa#/old', '#signed-in', 'bug', crashed, "start: '/spa#/old',", down('the start page /spa#/old is the config\'s ready page')],
+        ['a ready page that moves to the sign-in route of a hash router is a lost sign-in', 'lost', '/spa#/home', 'h1', 'bug', crashed, failing, down('sent this user to the sign-in page /spa#/login')],
+        ['one that shows its sign-in route while it restores the session is up', 'restores', '/restores#/home', 'h1', 'bug', crashed, failing, up()],
+        // A ready page that moves on a moment after it got ready.
+        ['a move to the sign-in page a moment later is a lost sign-in', 'leaves', '/soon?/sign_in', 'h1', 'bug', crashed, failing, down('sent this user to the sign-in page /sign_in')],
+        ['a move to an error page a moment later is down', 'breaks', '/soon?/error.html', 'h1', 'bug', crashed, failing, down('the ready page /soon?/error.html answered 500 too')],
+        ['a move to any other page a moment later is up', 'moves', '/soon?/app.html', 'h1', 'bug', crashed, failing, up()],
+      ];
+      signInConfig({ users: ['alpha', ...looks.map(([, id, at, waitFor]) => ({ id, ready: { path: at, waitFor, timeoutMs: 1500 } }))] });
+      await together(looks.map(([name, id, , , kind, body, extra, want]) => [name, clip(`look-${id}`, kind, body, `user: '${id}', ${extra}`), want]));
       // A health check that reads the ready page itself: a server that still answers it is up.
       signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
       dashDown = true;
@@ -1173,8 +1184,6 @@ async function selftest() {
       signInConfig();
       // A popup read through count(): judged on the popup's page.
       await expectRun('a check that counts on a page the script opened is judged on that page', process.execPath, replayOf(clip('count-popup', 'bug', "let other; await step('Open the report beside it', async () => { other = await context.newPage(); await other.goto('/error.html'); }); await check('The report has no New task form', async () => { expect(await other.getByRole('heading', { name: 'New task' }).count()).toBe(0); });")), { code: 3, has: ['RESULT: NOT RUN', '/error.html answered 500'] });
-      // Several replays at once, each its own runner.
-      const together = async (cases) => { for (let i = 0; i < cases.length; i += 5) await Promise.all(cases.slice(i, i + 5).map(([name, file, want]) => expectRun(name, process.execPath, replayOf(file), want))); };
       // A check is judged on what it read, as it was then: a tab closed since, a count() beside a healthy locator, a
       // value a step read, and an unlisted error beside a listed one all count; a tab it never looked at does not, nor
       // does a failed page it waited out.
