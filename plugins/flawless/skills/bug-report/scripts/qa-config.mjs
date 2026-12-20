@@ -1750,7 +1750,7 @@ function claimLeft(home, { pgid }) {
   const r = read(mine);
   const got = !!r && r.pgid === pgid && !r.named;
   // Back in its place, unless another start wrote a record of its own meanwhile.
-  if (got) try { writeFileSync(mine, JSON.stringify({ ...r, named: true, members: (psGroup(pgid) || {}).members || [] })); } catch { /* as it was */ }
+  if (got) try { writeFileSync(mine, JSON.stringify({ ...r, named: true, members: (psGroup(pgid) || r).members || [] })); } catch { /* as it was */ }
   if (r && !existsSync(f)) try { renameSync(mine, f); } catch { /* none left: the next start judges by the checks alone */ }
   rmSync(mine, { force: true });
   return got;
