@@ -1552,13 +1552,15 @@ a fixed one.
     does not show the defect, neither side wins blind: read the page the
     replay kept as its check judged it
     (`<ticket folder>/repros/out/defect-<n>.replay-reproduced.aria.txt`,
-    its `.png` beside it), and walk the Steps once more, one action at a
-    time, reading what the check asserts with a locator or the page text,
-    never through what a page helper collected. When either shows the
-    defect, it still happens, and the walk is named as disagreeing with
-    the replay. When neither does, the replay counts for nothing, as one
-    that did not judge, and the defect's runtime line and its group's
-    `Replay:` words say
+    its `.png` beside it), taken after the check's wait, so it counts
+    only for what it shows (a wrong value or state; a notice gone by then
+    shows nothing), and walk the Steps once more, one action at a time,
+    reading what the check asserts with a locator, the page text or the
+    request list, never through what a page helper collected. When either
+    shows the defect, it still happens, and the walk is named as
+    disagreeing with the replay. When neither does, the replay counts for
+    nothing, as one that did not judge, and the defect's runtime line
+    and its group's `Replay:` words say
     `the replay printed REPRODUCED and the screen shows <what it shows>`.
   - `NOT REPRODUCED`: evidence, never the verdict. The written Steps are
     walked as before and decide, with the fix check.
