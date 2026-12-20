@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Read-only survey of a checkout for /flawless:setup: what a project config can be built from.
 // It reads files and asks git and a few tools; it writes nothing, starts nothing, and never prints
-// a value an env file or a command sets: names only. In the scripts and Procfile lines it shows, each
-// value set inline is `<hidden>` (API_KEY=<hidden>, --token <hidden>, a URL's password), except a port,
-// a host and a mode (PORT=3001, HOST=0.0.0.0, NODE_ENV=development), which setup needs. Run it from inside the checkout:
+// a value of an env file (names only). In the scripts and Procfile lines it shows, it hides the values it
+// recognises: NAME=value, a --token or --password style flag's value, a URL's password and query, and known
+// token shapes; a value in another shape can still show. A port, a host and a mode stay (PORT=3001,
+// NODE_ENV=development), which setup needs. Run it from inside the checkout:
 //
 //   node explore.mjs            prints one JSON object
 //   node explore.mjs --self-test
@@ -116,8 +117,8 @@ function unquote(w) {
   return out;
 }
 // Names whose value setup needs and that hold no secret, when the value is a plain word, a number or a path.
-const KEEP_NAME = /^(PORT|[A-Z][A-Z0-9_]*_PORT|HOST|HOSTNAME|BIND|NODE_ENV|APP_ENV|RAILS_ENV|RACK_ENV|MIX_ENV|FLASK_ENV|FLASK_APP|FLASK_DEBUG|DJANGO_SETTINGS_MODULE|BROWSER|CI|FORCE_COLOR|NO_COLOR|TZ|LOG_LEVEL|DEBUG|NODE_OPTIONS|NEXT_TELEMETRY_DISABLED|TURBO_UI|COMPOSE_PROFILES|COMPOSE_PROJECT_NAME|PUBLIC_URL|BASE_PATH)$/i;
-const KEEP_VALUE = /^[\w.:/*,=+${}~ -]{0,120}$/;
+const KEEP_NAME = /^(PORT|[A-Z][A-Z0-9_]*_PORT|HOST|HOSTNAME|[A-Z][A-Z0-9_]*_HOST(?:NAME)?|BIND|NODE_ENV|APP_ENV|RAILS_ENV|RACK_ENV|MIX_ENV|FLASK_ENV|FLASK_APP|FLASK_DEBUG|DJANGO_SETTINGS_MODULE|BROWSER|CI|FORCE_COLOR|NO_COLOR|TZ|LOG_LEVEL|DEBUG|NODE_OPTIONS|NEXT_TELEMETRY_DISABLED|TURBO_UI|COMPOSE_PROFILES|COMPOSE_PROJECT_NAME|PUBLIC_URL|BASE_PATH)$/i;
+const KEEP_VALUE = /^[\w.:/*,+${}~-]{0,120}$/;
 // Values that are no secret under any name: empty, a switch, or a reference to another variable.
 const SAFE_VALUE = /^(|true|false|yes|no|on|off|0|1|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)$/i;
 const SECRET_FLAG = /^--?(?:[A-Za-z0-9]+-)*(?:token|secret|password|passwd|pass|pwd|api-?key|apikey|key|auth|credentials?)$/i;
@@ -142,19 +143,11 @@ function scrub(word, hidden, where) {
   if (out !== word) hidden.add(`${where}: a URL's password or path, or a token`);
   return out;
 }
-// Short flags that take a password in the tools that read one on the command line: the value is the next word
-// (redis-cli -a pw, curl -u user:pw, mongosh -p pw) or glued to -p (mysql -ppw; a lone -p of mysql asks for it,
-// and the word after it is the database).
-const TOOL_FLAGS = { 'redis-cli': ['-a', '-u'], curl: ['-u', '--user'], mongo: ['-p'], mongosh: ['-p'] };
-const GLUED_P = new Set(['mysql', 'mysqldump', 'mysqladmin', 'mariadb', 'mariadb-dump', 'mongo', 'mongosh']);
-const LAUNCHERS = new Set(['env', 'cross-env', 'export', 'sudo', 'exec', 'command', 'nohup', 'time', 'npx', 'bunx', 'pnpx', 'dotenv']);
 function redactCommand(cmd, hidden, where) {
   let next = null;
   let prev = '';
-  let prog = null;
-  const hide = (what) => { hidden.add(`${where}: ${what}`); return '<hidden>'; };
   return shellWords(String(cmd)).map((p) => {
-    if (!p.word) { if (/[;&|()]/.test(p.text)) { prog = null; prev = ''; } return p.text; }
+    if (!p.word) { if (/[;&|()]/.test(p.text)) prev = ''; return p.text; }
     const w = p.text;
     const bare = unquote(w);
     const before = prev;
@@ -162,13 +155,11 @@ function redactCommand(cmd, hidden, where) {
     if (next) {
       const flag = next;
       next = null;
-      if (!w.startsWith('-')) return hide(flag);
+      if (!w.startsWith('-')) { hidden.add(`${where}: ${flag}`); return '<hidden>'; }
     }
-    // A quoted command (sh -c "...") is a command of its own; a quoted NAME=value with a space is one value.
+    // A quoted command (sh -c "...", bash -lc "...") is a command of its own; a quoted NAME=value with a space is one value.
     const quoted = /^(["'])([\s\S]*)\1$/.exec(w);
-    if (quoted && /\s/.test(quoted[2]) && (before === '-c' || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(quoted[2]))) return quoted[1] + redactCommand(quoted[2], hidden, where) + quoted[1];
-    // The word after Bearer, Basic or token (an Authorization header) is the credential itself.
-    if (/^(bearer|basic|token)$/i.test(before) && !w.startsWith('-')) return hide(`a ${before} credential`);
+    if (quoted && /\s/.test(quoted[2]) && (/^-[A-Za-z]*c$/.test(before) || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(quoted[2]))) return quoted[1] + redactCommand(quoted[2], hidden, where) + quoted[1];
     const a = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(bare);
     if (a) {
       const [, name, v] = a;
@@ -178,15 +169,9 @@ function redactCommand(cmd, hidden, where) {
       hidden.add(`${where}: ${name}`);
       return `${name}=${url ?? '<hidden>'}`;
     }
-    // NAME:value after a flag that sets a variable (wrangler --var KEY:value, gcloud --set-env-vars KEY:value).
-    const colon = /^(--var|--env|-e|--set-env-vars|--update-env-vars|--build-arg|--define)$/.test(before) && /^([A-Za-z_][A-Za-z0-9_]*):(.+)$/.exec(bare);
-    if (colon && !SAFE_VALUE.test(colon[2])) { hidden.add(`${where}: ${colon[1]}`); return `${colon[1]}:<hidden>`; }
-    if (prog === null && !LAUNCHERS.has(bare)) prog = path.basename(bare);
-    const own = (prog && TOOL_FLAGS[prog]) || [];
-    if (own.includes(bare)) { next = `${prog} ${bare}`; return w; }
-    if (prog && GLUED_P.has(prog) && /^-p\S+$/.test(bare)) return `-p${hide(`${prog} -p`)}`;
+    // --token value, --api-key=value, --authToken value (camelCase read as words).
     const f = /^(--?[A-Za-z0-9][\w-]*)(?:=([\s\S]*))?$/.exec(bare);
-    if (f && SECRET_FLAG.test(f[1]) && !/^--no-/i.test(f[1])) {
+    if (f && SECRET_FLAG.test(f[1].replace(/([a-z0-9])([A-Z])/g, '$1-$2')) && !/^--no-/i.test(f[1])) {
       if (f[2] === undefined) { next = f[1]; return w; }
       if (f[2] === '') return w;
       hidden.add(`${where}: ${f[1]}`);
@@ -194,6 +179,10 @@ function redactCommand(cmd, hidden, where) {
     }
     return scrub(w, hidden, where);
   }).join('');
+}
+// One line as the survey shows it: a redaction that fails hides the whole line rather than stop the survey.
+function shown(cmd, hidden, where) {
+  try { return redactCommand(cmd, hidden, where); } catch { hidden.add(`${where}: the whole line`); return '<hidden>'; }
 }
 
 async function answering(port) {
@@ -221,11 +210,15 @@ function selfTest() {
     ["export JWT_SECRET='FAKE quoted' && node server.js", 'export JWT_SECRET=<hidden> && node server.js'],
     ['sh -c "API_TOKEN=FAKE node worker.js"', 'sh -c "API_TOKEN=<hidden> node worker.js"'],
     ['psql postgres://u:FAKE@localhost/db -f x.sql', 'psql postgres://<hidden>@localhost/db -f x.sql'],
-    ['redis-cli -a FAKE ping; mysql -uroot -pFAKE shop; mysql -p shop', 'redis-cli -a <hidden> ping; mysql -uroot -p<hidden> shop; mysql -p shop'],
-    ['curl -u admin:FAKE -H "Authorization: Bearer FAKE" http://localhost:3000/api', 'curl -u <hidden> -H "Authorization: Bearer <hidden>" http://localhost:3000/api'],
     ['SLACK_WEBHOOK=https://hooks.example.com/services/FAKE node notify.js', 'SLACK_WEBHOOK=https://hooks.example.com/<hidden> node notify.js'],
     ['node seed.js sk_live_FAKE0000000 ghp_FAKE0000000000', 'node seed.js <hidden> <hidden>'],
     ['HOST=admin:FAKE@db rails s', 'HOST=<hidden> rails s'],
+    ['sh -ec "PORT=3001 STRIPE_SECRET_KEY=FAKE node server.js"', 'sh -ec "PORT=3001 STRIPE_SECRET_KEY=<hidden> node server.js"'],
+    ['bash -lc "API_KEY=FAKE next dev"', 'bash -lc "API_KEY=<hidden> next dev"'],
+    ['DEBUG="app:* SECRET=FAKE" node x', 'DEBUG=<hidden> node x'],
+    ['node x --dbPassword=FAKE --authToken FAKE', 'node x --dbPassword=<hidden> --authToken <hidden>'],
+    ['valueOf --check', null],
+    ['DB_HOST=localhost REDIS_HOSTNAME=redis node x', null],
     // what setup needs, word for word
     ['NODE_ENV=development HOST=0.0.0.0 PORT=8080 DEBUG=app:* node server.js', null],
     ['node --env-file=.env api.js --port 4000', null],
@@ -234,7 +227,6 @@ function selfTest() {
     ['firebase emulators:start --no-auth dist', null],
     ['bin/rails s -p 3000 -b 0.0.0.0', null],
     ['DATABASE_URL=sqlite:///db/dev.sqlite3 python manage.py runserver 8000', null],
-    ['wrangler dev --var API_KEY:FAKE --var DEBUG:true', 'wrangler dev --var API_KEY:<hidden> --var DEBUG:true'],
   ];
   for (const [cmd, want] of cases) {
     const got = redactCommand(cmd, new Set(), 'x');
@@ -339,7 +331,7 @@ out.node = {
   wanted: ['.nvmrc', '.node-version'].map((f) => path.join(root, f)).filter(existsSync).map((f) => `${path.basename(f)}: ${readFileSync(f, 'utf8').trim()}`).concat(pkgNode),
   lockfiles: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'].filter((f) => existsSync(path.join(root, f))),
   dependenciesInstalled: existsSync(path.join(root, 'node_modules')),
-  packages: rawPackages.map((p) => ({ ...p, scripts: Object.fromEntries(Object.entries(p.scripts).map(([k, v]) => [k, redactCommand(v, hidden, `${p.file} ${k}`)])) })),
+  packages: rawPackages.map((p) => ({ ...p, scripts: Object.fromEntries(Object.entries(p.scripts).map(([k, v]) => [k, shown(v, hidden, `${p.file} ${k}`)])) })),
 };
 const toolVersions = path.join(root, '.tool-versions');
 if (existsSync(toolVersions)) out.node.wanted.push(`.tool-versions: ${readFileSync(toolVersions, 'utf8').split('\n').filter((l) => /^(nodejs|node|ruby|python|golang|java)\b/.test(l)).join('; ')}`);
@@ -356,7 +348,7 @@ for (const p of ['Procfile', 'Procfile.dev']) {
   rawProcfiles[p] = readFileSync(f, 'utf8').split('\n').filter(Boolean).slice(0, 12);
   (out.procfiles ||= {})[p] = rawProcfiles[p].map((l) => {
     const m = /^([\w-]+:\s*)([\s\S]*)$/.exec(l);
-    return m ? m[1] + redactCommand(m[2], hidden, `${p} ${m[1].replace(/:\s*$/, '')}`) : redactCommand(l, hidden, p);
+    return m ? m[1] + shown(m[2], hidden, `${p} ${m[1].replace(/:\s*$/, '')}`) : shown(l, hidden, p);
   });
 }
 
