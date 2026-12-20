@@ -73,9 +73,9 @@ In `check` mode, exit 3 with no skipped file that is this checkout's is the whol
 node "${CLAUDE_SKILL_DIR}/scripts/explore.mjs"
 ```
 
-It prints one JSON object, the survey, and changes nothing. Then read, in as few calls as you can:
+It prints one JSON object, the survey, and changes nothing. In the scripts and Procfile lines it prints, a value set inline is `<hidden>` (`API_KEY=<hidden>`), except a port, a host and a mode (`PORT=3001`); `hiddenValues` says where. Never read such a value from the file: propose a start command by its script's name (`npm run dev`), never a line holding `<hidden>`. Then read, in as few calls as you can:
 
-- what starts the app, beyond the scripts and Procfiles the survey prints: a Makefile target's recipe, and the README or local development docs (grep them for `localhost`, `dev`, `compose`);
+- what starts the app, beyond the scripts and Procfiles the survey prints: a Makefile target's recipe, and the README or local development docs (grep them for `localhost`, `dev`, `compose`), never copying a value they set inline (a password, a token) into the chat, the config or `notes.md`;
 - the sign-in helpers it lists, which show how the repo's own tests sign in locally;
 - the seed files that create users, for their emails and roles. When the survey's `filesFound` is above the 40 it lists, also look for the users seed by name (`find` for seed files whose name says user, admin or account);
 - the Playwright or Cypress config, for its base URL.
