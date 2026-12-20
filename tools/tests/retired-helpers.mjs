@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // A helper Flawless took back, the 1.0.0 watchNotices (tools/tests/fixtures/watchNotices-1.0.0.js), wherever a saved copy
-// of it could still judge, with no browser: the builder (page-script.mjs module) refuses it from a kept library and leaves
-// the script as it was, and `helpers` marks it; the clip runner gives a script an older build pasted it into a SCRIPT
-// ERROR that names it, before any browser starts; replay.mjs refresh names that script. The watchNotices setup ships now
-// is not taken back, and a script built from it is not named.
+// of it could still judge, with no browser: the builder (page-script.mjs module) refuses it from a kept library or a
+// run's lib/ and leaves the script as it was, and `helpers` marks it; the clip runner gives a script an older build
+// pasted it into a SCRIPT ERROR that names it, before any browser starts; replay.mjs refresh names that script. The
+// watchNotices setup ships now is not taken back, and a script built from it is not named.
 //
 //   node tools/tests/retired-helpers.mjs --self-test
 //
@@ -56,11 +56,18 @@ export default {
   },
 };
 `;
+  const pasted = (text) => text.split('\n').filter((l) => !l.startsWith('// check:')).join('\n').trim();
   const d1 = path.join(repros, 'defect-1.mjs');
   writeFileSync(d1, body(1));
   const b1 = run('page-script.mjs', ['module', d1, '--library', oldLib]);
   report('module refuses the 1.0.0 watchNotices from a kept library', b1.code === 1 && /^RETIRED defect-1\.mjs: helpers\/page\/watchNotices\.js is a helper Flawless took back, the 1\.0\.0 version, .*kept-helpers\.mjs warmup --again/m.test(b1.out), `exit ${b1.code}: ${b1.out}`);
   report('and leaves the script as it was', readFileSync(d1, 'utf8') === body(1), 'the script changed');
+  // A run folder from before the fix: its lib/ holds the 1.0.0 helper, which --run pastes first.
+  const runDir = path.join(tmp, 'run');
+  mkdirSync(path.join(runDir, 'lib'), { recursive: true });
+  writeFileSync(path.join(runDir, 'lib', 'watchNotices.js'), pasted(OLD));
+  const b0 = run('page-script.mjs', ['module', d1, '--run', runDir, '--library', newLib]);
+  report("and from a run's lib/, saying what to do instead", b0.code === 1 && /^RETIRED defect-1\.mjs: lib\/watchNotices\.js is a helper Flawless took back, .*: write that part in the script under another name, or build without --run once the kept library holds the new one, then build again$/m.test(b0.out) && readFileSync(d1, 'utf8') === body(1), `exit ${b0.code}: ${b0.out}`);
   const h1 = run('page-script.mjs', ['helpers', '--library', oldLib]);
   report('helpers marks it', h1.code === 0 && /^helpers\/page\/watchNotices\.js: .*\(Flawless took it back: never pasted; setup's warm-up fits the new one\)$/m.test(h1.out) && !/noticesSeen\.js: .*took it back/.test(h1.out), h1.out);
   report('the watchNotices setup ships now is not taken back, the 1.0.0 one is', [retiredHelper('watchNotices', readFileSync(path.join(starters, 'watchNotices.js'), 'utf8')), Boolean(retiredHelper('watchNotices', OLD))].join() === ',true', 'wrong answer');
@@ -68,7 +75,6 @@ export default {
   report("a script built from this version's starter is built, and holds no helper taken back", b2.code === 0 && retiredInScript(readFileSync(d1, 'utf8')).length === 0, `exit ${b2.code}: ${b2.out}`);
 
   // defect-2 as an older page-script.mjs built it: the 1.0.0 helper pasted, as the block holds it.
-  const pasted = (text) => text.split('\n').filter((l) => !l.startsWith('// check:')).join('\n').trim();
   const d2 = path.join(repros, 'defect-2.mjs');
   const [head, ...rest] = body(2).split('\n');
   writeFileSync(d2, [head, '// ---- helpers pasted by page-script.mjs from the kept library: never edit them here, build the script again ----', pasted(OLD), pasted(readFileSync(path.join(starters, 'noticesSeen.js'), 'utf8')), '// ---- end of pasted helpers ----', ...rest].join('\n'));
