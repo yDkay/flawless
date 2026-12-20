@@ -1063,6 +1063,10 @@ async function selftest() {
 
     await expectRun('replay 1 reproduces', command, ['1'], { has: ['RESULT: REPRODUCED', 'TIME:', 'DEFECT 1: REPRODUCED'] });
     await expectRun('replay group 1 runs both defects', command, ['group', '1'], { has: ['(groups.json, bugfix-prompt-selftest)', 'DEFECT 1: REPRODUCED', 'DEFECT 2: NOT REPRODUCED', 'GROUP 1: 1 REPRODUCED, 1 NOT REPRODUCED'] });
+    // A replay that reproduces keeps the page its check judged, so a re-test can see what the check read; one that does not, none.
+    const keptPage = (n) => ['png', 'aria.txt'].map((x) => path.join(repros, 'out', `defect-${n}.replay-reproduced.${x}`));
+    if (keptPage(1).every(existsSync) && /^URL: /.test(readFileSync(keptPage(1)[1], 'utf8')) && !keptPage(2).some(existsSync)) ok('a replay that reproduces keeps the page its check judged (.replay-reproduced.png and .aria.txt), one that does not keeps none');
+    else fail('a replay that reproduces keeps the page its check judged', `defect 1: ${keptPage(1).map(existsSync).join()}, defect 2: ${keptPage(2).map(existsSync).join()}`);
     await expectRun('replay group 2 lists its defect without running it', command, ['group', '2'], { has: ['DEFECT 3: NO REPLAY', 'GROUP 2: 1 NO REPLAY'] });
     await expectRun('replay group 3: a locator that matches two elements is a script error', command, ['group', '3'], { code: 2, has: ['strict mode violation', 'DEFECT 4: SCRIPT ERROR', 'GROUP 3: 1 SCRIPT ERROR'] });
     await expectRun('replay with no argument lists the scripts and groups', command, [], { has: ['defect scripts in', ': 1, 2, 4', 'group 1: defects 1, 2'] });

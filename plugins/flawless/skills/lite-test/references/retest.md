@@ -600,9 +600,10 @@ line and the final message's To do saying the branch moved to `<sha>` and recomm
 
 Per open defect, from the code line, its replay, and the runtime line
 together. A defect still happens when a walk shows it (the item's ❌) or
-its replay printed REPRODUCED (`comment-formats.md` 6.7); a REPRODUCED
-that no walk confirms goes on its line as the replay and the walks
-disagreeing. A NOT REPRODUCED never makes a defect fixed on its own, and
+its replay printed REPRODUCED and the screen backs it: a REPRODUCED that
+no walk confirms is looked at on the screen as `comment-formats.md` 6.7
+says, and still happens only when that look shows the defect, its line
+naming the replay and the walks disagreeing. A NOT REPRODUCED never makes a defect fixed on its own, and
 a replay that did not judge counts for nothing either way.
 
 - **FIXED**: ADDRESSED (or PATCHED) and the defect no longer happens (the

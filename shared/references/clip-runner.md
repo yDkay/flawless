@@ -83,6 +83,7 @@ tickets/<TICKET>/
       defect-1.error.png, .error.aria.txt     where a SCRIPT ERROR stopped
       pass-1.failed.png, .failed.aria.txt     where a FAILED check stood
       defect-1.replay-error.png, .aria.txt    where a replay's SCRIPT ERROR stopped (.replay-failed for FAILED)
+      defect-1.replay-reproduced.png, .aria.txt  the page a replay's check judged when it printed REPRODUCED
 ```
 
 The clip names the script's `ticket` (else the ticket folder's name) and the script's file name, with the branch and the commit it was recorded on.
@@ -257,7 +258,7 @@ TIME: <seconds> s (a replay, no video)
 RUNNER: verdict logic <n>
 ```
 
-There is no `VIDEO`, `LAYOUT`, `GIF` or `TRACE` line. The exit codes are a clip's (What it prints): 0 for `REPRODUCED`, `NOT REPRODUCED` or `VERIFIED`, 1 `FAILED`, 2 `SCRIPT ERROR`, 3 `NOT RUN`. A replay never writes, renames or removes a clip's files. Where it stopped goes to `out/<name>.replay-error.png` and `.replay-error.aria.txt` (a `SCRIPT ERROR`) or `out/<name>.replay-failed.*` (a `FAILED` pass check).
+There is no `VIDEO`, `LAYOUT`, `GIF` or `TRACE` line. The exit codes are a clip's (What it prints): 0 for `REPRODUCED`, `NOT REPRODUCED` or `VERIFIED`, 1 `FAILED`, 2 `SCRIPT ERROR`, 3 `NOT RUN`. A replay never writes, renames or removes a clip's files. Where it stopped goes to `out/<name>.replay-error.png` and `.replay-error.aria.txt` (a `SCRIPT ERROR`) or `out/<name>.replay-failed.*` (a `FAILED` pass check), and the page a `REPRODUCED` check judged to `out/<name>.replay-reproduced.*`.
 
 `--headed`, `--slow=<ms>` (slowMo, 0 by default in a replay), `--size=WxH`, `--out=<dir>` and `--playwright=<dir>` work as in a clip. The video flags (`--layout`, `--no-trace`, `--gif`, `--keep-previous`) do nothing. A replay needs the same Playwright as a clip, and no ffmpeg.
 

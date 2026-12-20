@@ -76,7 +76,7 @@ const EMPTY = 'flawless-empty-page';
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
 // 6: a script whose pasted helpers hold one Flawless took back (the 1.0.0 watchNotices) is a SCRIPT ERROR until it is
-//    built again.
+//    built again; a replay that reproduces keeps the page its check judged.
 const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
@@ -805,6 +805,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
   const evidence = (tag) => [path.join(outDir, `${base}.${tag}.png`), path.join(outDir, `${base}.${tag}.aria.txt`)];
   const errorTag = replay ? 'replay-error' : 'error';
   const failedTag = replay ? 'replay-failed' : 'failed';
+  // A replay that reproduces keeps the page its check judged, so a re-test can see what the check read.
+  const reproducedTag = 'replay-reproduced';
   // This run's clip, trace, gif, recording and log are made under hidden names first, and take the clip's
   // names only once the mp4 is made: a run that stops before then (the recorder or the trace does not
   // start, the script breaks before recording, the frame or ffmpeg fails, or the run is cut short) leaves
@@ -817,7 +819,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     events: path.join(outDir, `.${base}.partial.events.json`),
   };
   // Where an earlier run stopped is stale now.
-  for (const f of [...(replay ? [] : Object.values(partial)), ...evidence(errorTag), ...evidence(failedTag)]) removeIfExists(f);
+  for (const f of [...(replay ? evidence(reproducedTag) : Object.values(partial)), ...evidence(errorTag), ...evidence(failedTag)]) removeIfExists(f);
   // Puts this run's finished files in place of the earlier ones. --keep-previous: the earlier clip, its
   // trace, its recording and log, and a clip re-made from it are renamed with the time the clip was made,
   // never deleted, so a re-run on the fix keeps the first take next to the new one, and --remake still
@@ -1543,6 +1545,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         } else {
           status = 'REPRODUCED';
           detail = `${label}: ${firstLine(e.message)}${keyLines(e)}${extra}`;
+          if (replay) await leaveEvidence(reproducedTag);
         }
         await judge(status === 'NOT_REPRODUCED');
         return;
@@ -1833,6 +1836,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       console.log(`NOTE: a promise the script left running failed after a check reached its verdict, and is not the result: ${msgOf(lateErrors[0].e)}`);
     }
     if (!detail) detail = `${LABEL[status]} with no detail`;
+    if (replay && status !== 'REPRODUCED') for (const f of evidence(reproducedTag)) removeIfExists(f);
 
     let video = null;
     let newTrace = false;
