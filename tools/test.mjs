@@ -41,7 +41,9 @@ const SELF_TESTS = [
   { file: 'shared/scripts/change-history.sh', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
   { file: 'shared/scripts/fetch-media.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/new-folder.sh', flag: '--self-test' },
   { file: 'shared/scripts/prune-traces.sh', flag: '--self-test' },
+  { file: 'shared/scripts/qa-wait.sh', flag: '--self-test' },
   { file: 'shared/scripts/kept-helpers.mjs', flag: '--self-test' },
   { file: 'shared/scripts/page-script.mjs', flag: '--self-test' },
   { file: 'shared/scripts/qa-config.mjs', flag: '--selftest' },
@@ -53,6 +55,8 @@ const SELF_TESTS = [
   { file: 'shared/scripts/what-matters.mjs', flag: '--self-test' },
   // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
   { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
+  // pw-wrapper.sh is copied into a run folder as `pw`, where every argument is the CLI's: tested from outside.
+  { file: 'tools/tests/pw-wrapper.test.sh', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
 ];
 

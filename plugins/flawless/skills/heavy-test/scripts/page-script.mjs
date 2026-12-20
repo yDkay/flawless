@@ -578,7 +578,8 @@ async function selfTest() {
       try { withLock(run, () => {}, 600); } catch (e) { said = e.message; }
       const spent = process.cpuUsage(cpu);
       expect(`${name} in the lock's place: given up at the deadline, named, not busy, left there`, [said.startsWith(`the lock ${lock} cannot be removed (${why})`) || said, Date.now() - t0 < 5000, (spent.user + spent.system) / 1000 < 400, !!fs.lstatSync(lock, { throwIfNoEntry: false })], [true, true, true, true]);
-      fs.rmSync(lock, { recursive: true, force: true });
+      // Not rmSync alone: Node 23.0 to 24.13.0 and 25.0 to 25.3 leave a link to nowhere in place (nodejs/node#61020).
+      try { fs.unlinkSync(lock); } catch { fs.rmSync(lock, { recursive: true, force: true }); }
     }
     fs.mkdirSync(lock);
     {

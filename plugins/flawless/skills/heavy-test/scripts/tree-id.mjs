@@ -25,8 +25,12 @@
 // newline or a carriage return, or starts with a double quote, is written as a JSON string, so each line
 // holds one path, and compare names it the same way): the hash git would give
 // the file as it is now (`git hash-object --no-filters`, which writes nothing; for a link, the hash of the
-// path it holds, as git stores a link), `folder` for a folder, or `deleted`. On a clean tree it is the HEAD
-// line alone.
+// path it holds, as git stores a link), `deleted`, or, for a submodule, the commit checked out in it. The files a
+// listed submodule tracks and that are edited in it get a line each, by the same rules, a submodule of it too
+// (`<hash> lib/widget.js`); what git does not track in a submodule, its build output, never counts. `folder` is any
+// other folder, and a submodule in an identity an older version wrote: its edits are then not seen, as before. A
+// repository inside this one that is no submodule is never looked into. On a clean tree the output is the HEAD line
+// alone.
 //
 // compare takes the snapshot again and diffs the two. It prints one line per difference and exits 1:
 // `HEAD moved: <old> to <new>`; `changed: <path>` (a recorded path holds other bytes, or is gone, or a
@@ -92,19 +96,27 @@ const tops = new Map();
 const topOf = (repo) => tops.get(repo) ?? tops.set(repo, git(repo, ['rev-parse', '--show-toplevel']).trim()).get(repo);
 const headOf = (top) => git(top, ['rev-parse', 'HEAD']).trim();
 
+// The submodule checked out at a path: its own git, with a commit. null for any other folder, one not initialised
+// (git would answer for the repo around it) included.
+const subHead = (dir) => { if (!existsSync(path.join(dir, '.git'))) return null; try { return headOf(dir); } catch { return null; } };
+
 // Every path `git status` lists, with its two-letter code. With --no-renames a rename or a copy lists as a
 // deletion and an addition, staged or not, so staging, unstaging or re-pairing one changes no path of the
-// snapshot; an R or C in either column (none should come) still skips its old path.
-function statusPaths(top) {
+// snapshot; an R or C in either column (none should come) still skips its old path. A submodule it lists is
+// followed by the tracked files edited in it, read the same way. A clean one is not listed, and costs nothing.
+function statusPaths(top, untracked = 'all') {
   // Build output inside a submodule is not this repo's code; an edit to a file it tracks still lists it.
-  const parts = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=untracked']).split('\0');
+  const parts = git(top, ['status', '--porcelain=v1', '-z', `--untracked-files=${untracked}`, '--no-renames', '--ignore-submodules=untracked']).split('\0');
   const out = [];
   for (let i = 0; i < parts.length; i++) {
     const e = parts[i];
     if (!e) continue;
     const code = e.slice(0, 2);
-    out.push({ code, path: e.slice(3) });
+    const p = e.slice(3);
+    out.push({ code, path: p });
     if (/[RC]/.test(code)) i++;
+    const dir = path.join(top, p);
+    if (code !== '??' && kindOf(dir) === 'folder' && subHead(dir)) for (const x of statusPaths(dir, 'no')) out.push({ code: x.code, path: `${p}/${x.path}` });
   }
   return out;
 }
@@ -112,7 +124,7 @@ function statusPaths(top) {
 const kindOf = (f) => { try { const s = lstatSync(f); return s.isSymbolicLink() ? 'link' : s.isFile() ? 'file' : s.isDirectory() ? 'folder' : 'other'; } catch { return null; } };
 
 // The hash of each path as it is now: a file's by git, a link's of the path it holds (never followed, so
-// a link to a folder or a broken one hashes too), `folder`, `other`, or `deleted`.
+// a link to a folder or a broken one hashes too), a submodule's commit, `folder`, `other`, or `deleted`.
 function hashes(top, paths) {
   const map = new Map();
   const files = [];
@@ -121,7 +133,7 @@ function hashes(top, paths) {
     const kind = kindOf(abs);
     if (kind === 'file') files.push(p);
     else if (kind === 'link') map.set(p, git(top, ['hash-object', '--stdin'], readlinkSync(abs)).trim());
-    else map.set(p, kind || 'deleted');
+    else map.set(p, (kind === 'folder' && subHead(abs)) || kind || 'deleted');
   }
   // --stdin-paths reads one path per line, drops a carriage return at its end, and reads a line that starts
   // with a double quote as a C-quoted one: such a name, or one with a newline, is hashed on its own.
@@ -204,6 +216,9 @@ export function compare(repo, identityText) {
   const current = hashes(top, [...new Set([...recorded.keys(), ...added])]);
   const found = [];
   const out = [...recorded.keys()].filter((p) => recorded.get(p) === 'skip' && p.endsWith('/')); // the folders
+  // A submodule an older identity holds as `folder`: nothing in it was recorded, so nothing in it can differ.
+  const plain = [...recorded].filter(([p, h]) => /^(?:skip:)?folder$/.test(h) && kindOf(path.join(top, p)) === 'folder' && subHead(path.join(top, p))).map(([p]) => p);
+  out.push(...plain, ...plain.map((p) => `${p}/`));
   for (const [p, h] of recorded) if (current.get(p) !== h.replace(/^skip:/, '') && !covered(p, out)) found.push([p, `changed: ${encodePath(p)}`]);
   const same = modeOnly(top, added.filter((p) => status.get(p) !== '??'), current);
   for (const p of added) {
@@ -220,15 +235,21 @@ export function compare(repo, identityText) {
 // Is a path one of those given, or in a folder that is (written with a `/` at its end)?
 const covered = (p, out) => out.some((s) => p === s || (s.endsWith('/') && p.startsWith(s)));
 
-// Every path HEAD tracks, with its blob. No path goes on the command line, which a large change would overflow.
-const headTree = (top) => new Map(git(top, ['ls-tree', '-r', '-z', 'HEAD']).split('\0').filter(Boolean)
-  .map((l) => { const i = l.indexOf('\t'); return [l.slice(i + 1), l.slice(0, i).split(' ')[2]]; }));
+// Every path HEAD tracks, with its blob, or the commit of a submodule; and, with subs, every path each submodule
+// checked out here tracks at its own commit. No path goes on the command line, which a large change would overflow.
+const headTree = (top, subs = () => true) => new Map(git(top, ['ls-tree', '-r', '-z', 'HEAD']).split('\0').filter(Boolean).flatMap((l) => {
+  const i = l.indexOf('\t');
+  const p = l.slice(i + 1);
+  const [, type, id] = l.slice(0, i).split(' ');
+  const inside = type === 'commit' && subs(p) && subHead(path.join(top, p)) ? [...headTree(path.join(top, p), (q) => subs(`${p}/${q}`))].map(([q, h]) => [`${p}/${q}`, h]) : [];
+  return [[p, id], ...inside];
+}));
 
 // Of tracked paths that were clean when the identity was recorded, those whose bytes are still HEAD's: only the
 // file mode changed.
 function modeOnly(top, paths, current) {
   if (!paths.length) return new Set();
-  const inHead = headTree(top);
+  const inHead = headTree(top, (s) => paths.some((p) => p.startsWith(`${s}/`)));
   return new Set(paths.filter((p) => inHead.get(p) === current.get(p)));
 }
 
@@ -548,6 +569,42 @@ function selfTest() {
     const wide = record(dir);
     for (let i = 0; i < many; i++) writeFileSync(path.join(dir, deep, `${i}.js`), '2\n');
     expect('an edit of 1 MB of paths is compared, not an error', compare(dir, wide).length, many);
+    // A submodule, with one of its own: an edit in it counts each time, its build output and new files never do.
+    const inSub = (d, ...a) => execFileSync('git', ['-C', path.join(dir, d), '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${path.join(dir, 'no-hooks')}`, '-c', 'protocol.file.allow=always', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const madeIn = (d, f) => { inSub('.', 'init', '-q', '-b', 'main', d); for (const [n, t] of Object.entries(f)) w(`${d}/${n}`, t); inSub(d, 'add', '.'); inSub(d, 'commit', '-q', '-m', 'one'); };
+    w('.git/info/exclude', 'sources/\n');
+    madeIn('sources/deep', { 'd.js': '1\n' }); madeIn('sources/lib', { 'widget.js': '1\n', 'other.js': '1\n', 'yarn.lock': '1\n', '.gitignore': 'out/\n' });
+    inSub('sources/lib', 'submodule', '--quiet', 'add', path.join(dir, 'sources/deep'), 'deep'); inSub('sources/lib', 'commit', '-q', '-m', 'deep');
+    g('reset', '-q', '--hard');
+    g('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', path.join(dir, 'sources/lib'), 'lib');
+    g('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive'); g('commit', '-q', '-m', 'lib', '--', 'lib', '.gitmodules');
+    const subClean = record(dir);
+    w('lib/widget.js', '2\n');
+    expect('an edit in a submodule that was clean counts, by its file', compare(dir, subClean), ['edited since: lib/widget.js']);
+    expect('   a folder of it is refused to skip', (() => { try { skip(dir, subClean, ['lib/']); return null; } catch (e) { return e.message.split(':')[0]; } })(), holds('lib/', 'lib/.gitignore'));
+    expect('   its file is left out until it changes', [compare(dir, skip(dir, subClean, ['lib/widget.js']))], [[]]);
+    const subDirty = record(dir);
+    w('lib/out/b.js', 'x\n'); w('lib/new.js', 'x\n'); w('lib/yarn.lock', '2\n');
+    expect('a submodule edited at the record matches, whatever is built or added in it', compare(dir, subDirty), []);
+    w('lib/widget.js', '3\n'); w('lib/other.js', '2\n');
+    expect('   and a further edit in it counts, in another file too', compare(dir, subDirty), ['edited since: lib/other.js', 'changed: lib/widget.js']);
+    const older = `${subDirty.split('\n')[0]}\nfolder lib\n`;
+    expect('   an identity of an older version, which holds it as a folder, still matches', compare(dir, older), []);
+    expect('   while a folder of its own named at the record hides no edit in it', (() => { const named = record(dir, ['src']); w('src/app.js', 'export const a = 7;\n'); const got = compare(dir, named); g('checkout', '-q', '--', 'src/app.js'); return got; })(), ['edited since: src/app.js']);
+    inSub('lib', 'checkout', '-q', '--', '.');
+    expect('   and so does the edit undone', compare(dir, subDirty), ['changed: lib/widget.js']);
+    inSub('lib', 'commit', '-q', '--allow-empty', '-m', 'two');
+    expect('a commit in a submodule counts', compare(dir, subClean), ['edited since: lib']);
+    const subMoved = record(dir);
+    expect('   and matches once recorded', compare(dir, subMoved), []);
+    w('lib/widget.js', '2\n');
+    expect('   an edit in it then counts', compare(dir, subMoved), ['edited since: lib/widget.js']);
+    inSub('lib', 'checkout', '-q', '--', '.'); w('lib/deep/d.js', '2\n');
+    expect('   and one in a submodule of it', compare(dir, subMoved), ['edited since: lib/deep/d.js']);
+    inSub('lib/deep', 'checkout', '-q', '--', '.'); chmodSync(path.join(dir, 'lib/widget.js'), 0o755);
+    expect('   a file mode alone in it does not', compare(dir, subMoved), []);
+    g('submodule', '--quiet', 'deinit', '-f', 'lib');
+    expect('a submodule not checked out is no change of its own', record(dir), `HEAD ${g('rev-parse', 'HEAD').trim()}\n`);
     let threw = false;
     try { compare(dir, 'not an identity\n'); } catch (e) { threw = e instanceof Usage; }
     expect('an identity file without its HEAD line is a usage error', threw, true);

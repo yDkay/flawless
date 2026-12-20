@@ -193,14 +193,14 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   `git merge-base --is-ancestor <anchor> <head sha>` fails, the history
   was rewritten (a rebase or a force push): a rework signal for R2, and
   the case R3 uses to tell its two refusals apart.
-- **The round folder**, now: `<ticket dir>/runs/lite-round-<head sha>/`
-  (when it exists and holds a `run-record.md`, the first of `-r2`, `-r3`,
-  `-r4` and so on that holds none),
-  written as an absolute path from here on, with its `agents/` folder,
-  `started` holding step 0's `<start time>`, `pauses` holding only
-  the pauses that came before it, and the tree's `tree-id.txt`, as
-  `SKILL.md` step 0 makes a run
-  folder, so `Took:` counts step 0 and R0 too;
+- **The round folder**, now, as `SKILL.md` step 0 item 12 makes a run
+  folder:
+  `sh "<skill>/scripts/new-folder.sh" "<ticket dir>/runs/lite-round-<head sha>" -r <start time>`,
+  with step 0's `<start time>`, so `Took:` counts step 0 and R0 too, and
+  the times of the pauses that came before it. The path it prints is the
+  round folder, never one an earlier round made, so no check finds a
+  return of that round. Record the tree's `tree-id.txt` in it, as item
+  12 does;
   the round's files take the same name, or the next unused `-r<j>` in
   the ticket folder when R6 (The files) finds one of that name there. A
   restart at R0 later in this
@@ -468,7 +468,8 @@ once, as for `local-head`. Then:
   `<remote>/<branch>` or `HEAD`.
 
 **After the merge,** `renew` the tree's record when `compare` names only
-`HEAD moved`. `HEAD` is `<head sha>`, so
+`HEAD moved` and files a pause above had the user move, stash or drop.
+`HEAD` is `<head sha>`, so
 R0's base sha, read
 from `<head sha>`, already counts a base the developer merged in: pass
 it to the dispatches below.
@@ -614,7 +615,7 @@ a replay that did not judge counts for nothing either way.
 `SKILL.md` step 5 when its attribution is `delta` (label
 `new since the fix`) or `before the anchor`, labelled by where the
 failing code first appears: read the cause at the first run's sha, the
-`lite-<sha>` of the record's `Run folder:` line
+`lite-<sha>` of the record's `Run folder:` line, any `-r<j>` dropped
 (`git show <first-run sha>:<file>`); the same failing code there is
 `missed in the first pass` (`missed in my first pass` in the `qa`
 voice), and code that came later, in `<first-run sha>..<anchor>`, is

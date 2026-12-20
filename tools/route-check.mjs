@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Keep one route for each run situation that two instruction texts once sent two ways, or to an end the run
 // does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status;
-// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean).
+// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean;
+// audit 4: F13's folder of each run and round, lite and heavy, made by new-folder.sh and never taken over).
 //
 //   node tools/route-check.mjs           check, print problems, exit 1 on any
 //
@@ -308,7 +309,7 @@ const RULES = [
   {
     name: 'heavy re-test: the tree is compared with the head, and recorded again after the fast-forward',
     file: RETEST, start: '**The head is still the one checked.**', end: '**What step 0 noted missing.**',
-    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved`, `renew` the file", 'an edit they kept is the restart too', 'gets the check above. It passes: send it again'],
+    must: ['`tree-id.mjs compare` must name no edit', "after step 1's fast-forward, when it names only `HEAD moved` and files a HOLD of step 1 had the user move, stash or drop, `renew` the file", 'an edit they kept is the restart too', 'gets the check above. It passes: send it again'],
   },
   // A file left out differs from the sha for the rest of the run: a code read that returned it would go round.
   ...[
@@ -371,7 +372,29 @@ const RULES = [
   {
     name: 'lite re-test: the tree is recorded in the round folder, and again after the merge',
     file: LITE_RT, start: '- **The round folder**, now', end: '## R4. The replays',
-    must: ["the tree's `tree-id.txt`", "**After the merge,** `renew` the tree's record"],
+    must: ["the tree's `tree-id.txt`", "**After the merge,** `renew` the tree's record when `compare` names only `HEAD moved` and files a pause above had the user move, stash or drop"],
+  },
+  // A run folder is made in one step by new-folder.sh, and one that is there is never taken over: two sessions on
+  // one commit, or a round after one whose session died, must never share a folder.
+  {
+    name: 'lite step 0: the run folder is this run\'s own',
+    file: LITE, start: '12. **The run folder.**', end: '13. **The what-matters page.**',
+    must: ['scripts/new-folder.sh" "<ticket dir>/runs/lite-<sha>" -r <start time>'], not: ['is reused', 'mkdir'],
+  },
+  {
+    name: 'lite re-test: the round folder is this round\'s own',
+    file: LITE_RT, start: '- **The round folder**, now', end: '## R1.',
+    must: ['scripts/new-folder.sh" "<ticket dir>/runs/lite-round-<head sha>" -r <start time>'], not: ['run-record.md', 'mkdir'],
+  },
+  {
+    name: 'heavy: the run folder is made in one step',
+    file: 'plugins/flawless/skills/heavy-test/references/lead-dispatch.md', start: 'The run folder: for step 1', end: 'The inputs:',
+    must: ['scripts/new-folder.sh" "<ticket folder>/runs/run-<sha>" -'], not: ['mkdir'],
+  },
+  {
+    name: 'heavy re-test: the round folder is made in one step',
+    file: 'plugins/flawless/skills/heavy-test/references/retest.md', start: '## 1. Code check and scope judgment', end: '## 2.',
+    must: ['scripts/new-folder.sh" "<ticket folder>/runs/retest-<head sha>" -'],
   },
 ];
 
