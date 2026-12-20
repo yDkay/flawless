@@ -254,8 +254,8 @@ what the app does.
 - A file a tool or the app wrote (build output, a generated file or
   schema dump, data the app saves), or that the app does not serve (docs,
   tests, CI files), is no miss: read the change (`git diff HEAD -- <file>`,
-  with `git -C <submodule>` for a file in a submodule, or a new file
-  itself). Whoever runs the check leaves it out and goes on:
+  for a file in a submodule `git -C <submodule> diff HEAD -- <its path in there>`,
+  or a new file itself). Whoever runs the check leaves it out and goes on:
   `node '<skill>/scripts/tree-id.mjs' skip '<repo root>' '<run folder>/tree-id.txt' '<path>' ...`
   (or a folder the app alone fills, ending in `/`).
 - Any other edit, before a case has run: the session takes it in with no
