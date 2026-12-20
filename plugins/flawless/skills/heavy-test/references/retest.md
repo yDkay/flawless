@@ -777,7 +777,7 @@ With `remote-fast-forward`, both empty cases hold only when the fetch
 worked. When it failed, an empty delta most likely means the push never
 reached this clone. Hold STEP 0 with `fetch failed, delta empty`, ask
 the user to run
-`git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+`git fetch --refmap= <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch --refmap= <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
 in their own terminal
 (where the SSH agent usually holds the identity this session lacks), and
 record `git rev-parse refs/remotes/<remote>/<branch>` as it stands in that message.

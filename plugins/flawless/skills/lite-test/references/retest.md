@@ -278,7 +278,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   or `blocked` is re-tested): in `remote-fast-forward`, when step 0's
   fetch failed and this retest has not paused for a fetch yet, pause,
   asking the user to run
-  `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+  `git fetch --refmap= <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch --refmap= <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
   in their own terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
   (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha

@@ -43,9 +43,10 @@
 # names it.
 #
 # --fetch is every other fetch a skill makes: the branches of <remote> the
-# clone's own refspecs cover, pruned, or the one <ref>. The prune goes by the
-# refspecs that fill refs/remotes/ alone: one for tags would make it delete the
-# tags only this clone has. A clone made with --single-branch or --depth covers
+# clone's own refspecs cover, pruned, or the one <ref>. The fetch and the prune
+# go by the refspecs that fill refs/remotes/ alone: one for tags would make it
+# delete the tags only this clone has. With none, there is no remote ref to
+# refresh, and nothing is fetched. A clone made with --single-branch or --depth covers
 # one branch, and its fetch works and leaves every other ref as it was, so the
 # branch under test is fetched as refs/heads/<branch>: into
 # refs/remotes/<remote>/<branch>, whatever the refspecs cover. When <remote> has
@@ -56,28 +57,39 @@
 # FETCH_HEAD, the record of the user's own fetch; this one leaves it. One <ref>
 # that came in replaces it, since that ref may hold newer base work.
 #
-# Run it from inside the repo. It fetches and reads; it changes no branch,
-# no working tree, and no config. FETCH_HEAD names the branch after a fetch that
+# Run it from inside the repo. It fetches and reads; it changes no branch, no
+# tag, no working tree, and no config: a fetch writes remote refs alone, even
+# when a refspec of the remote's (a mirror's +refs/*:refs/*) would file a ref in
+# refs/heads/ or refs/tags/. FETCH_HEAD names the branch after a fetch that
 # worked, and stays as it was after one that failed (a git before 2.29 empties it).
 set -u
 
 usage() { grep '^#   base-ref.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
-# git fetch, quiet, with FETCH_HEAD left alone; what git said is in $said.
+# The refspecs of <remote> that fill refs/remotes/, and its negative ones, one a line.
+tracking() { git config --get-all "remote.$1.fetch" | grep -E '^\^|:refs/remotes/'; }
+
+# git fetch, quiet, with FETCH_HEAD left alone; what git said is in $said. The
+# first argument is the remote, the rest git fetch's own. git also files each
+# fetched ref where any refspec of the remote sends it, so --refmap names only
+# those that fill refs/remotes/ (none: the command line's alone).
 git_fetch() {
+  maps=$(tracking "$1" | sed 's/^/--refmap=/'); shift
+  [ -n "$maps" ] || maps=--refmap=
   for keep in --no-write-fetch-head ''; do
-    said=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git fetch -q $keep "$@" 2>&1 >/dev/null)
+    said=$(set -f; IFS='
+'; LC_ALL=C GIT_TERMINAL_PROMPT=0 git fetch -q $keep $maps "$@" 2>&1 >/dev/null)
     code=$?
     [ $code = 129 ] || break # 129: a git before 2.29, which lacks the option
   done
   return $code
 }
 
-# One branch, with no tags and no submodules: a tag that moved or a submodule
+# One branch, with no tags and no submodules (as every fetch here): a tag that moved or a submodule
 # whose remote is gone would fail a fetch that did bring the branch. A fetch
 # that works is recorded, so a later offline run knows what came last.
 fetch_branch() {
-  git_fetch --no-tags --no-recurse-submodules "$1" "+refs/heads/$2:refs/remotes/$1/$2" || return $?
+  git_fetch "$1" --no-tags --no-recurse-submodules "$1" "+refs/heads/$2:refs/remotes/$1/$2" || return $?
   fetched_line "$1" "$2" 2>/dev/null > "$(git rev-parse --git-path FETCH_HEAD)"
   return 0
 }
@@ -111,16 +123,15 @@ fetch_all() {
         return 0
       fi ;;
     ?*)
-      git_fetch "$1" "$2" && { : > "$(git rev-parse --git-path FETCH_HEAD)"; return 0; }
+      git_fetch "$1" --no-tags --no-recurse-submodules "$1" "$2" && { : > "$(git rev-parse --git-path FETCH_HEAD)"; return 0; }
       code=$? ;;
     *)
-      # One refspec a line, split on newlines alone. With none of its own, nothing is pruned.
-      specs=$(git config --get-all "remote.$1.fetch" | grep -E '^\^|:refs/remotes/')
-      if [ -n "$specs" ]; then
-        set -f; IFS='
+      # One refspec a line, split on newlines alone.
+      specs=$(tracking "$1")
+      echo "$specs" | grep -q '^[^^]' || return 0
+      set -f; IFS='
 '
-        git_fetch --prune "$1" $specs
-      else git_fetch --no-prune "$1"; fi && return 0
+      git_fetch "$1" --prune --no-tags --no-recurse-submodules "$1" $specs && return 0
       code=$? ;;
   esac
   echo "$said" >&2
@@ -170,7 +181,7 @@ resolve() {
         fetched=1
         note="$remote has no $base branch: using $remote/$branch, its default branch."
       else
-        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale. To settle it, run \`git fetch $remote +refs/heads/$base:refs/remotes/$remote/$base\` in your own terminal, then start again."
+        note="Could not fetch $remote, and there is no $remote/$base here: using $remote/$branch, its default branch, as it stands; it may be stale. To settle it, run \`git fetch --refmap= $remote +refs/heads/$base:refs/remotes/$remote/$base\` in your own terminal, then start again."
       fi
       if git rev-parse --verify -q "refs/remotes/$remote/$branch" >/dev/null; then
         echo "$note" >&2
@@ -302,6 +313,8 @@ self_test() {
   g clone -q "$t/up" "$t/tags" && (cd "$t/up" && g tag nightly) && (cd "$t/tags" && g fetch --tags && g config remote.origin.tagOpt --tags)
   (cd "$t/up" && g commit -q --allow-empty -m more && g tag -f nightly)
   want 'a tag that moved on the remote, with every tag fetched by config: exit 0' "$t/tags" origin/main 0 '' origin main
+  want '   --fetch too' "$t/tags" '' 0 '' --fetch origin
+  want '   and one ref' "$t/tags" '' 0 '' --fetch origin pull/7/head
   # A branch the remote deleted, whose ref is still here: no fetch can bring more of it.
   (cd "$t/up" && g branch epic) && (cd "$t/tags" && g fetch --no-tags origin) && (cd "$t/up" && g branch -D epic)
   want 'a branch the remote deleted: its ref as it last stood, exit 0' "$t/tags" origin/epic 0 'The branch epic is gone from origin' origin epic
@@ -333,6 +346,36 @@ self_test() {
   want 'no remote, and a tag named main: the branch' "$t/local" heads/main 0 'also named main' origin main
   want 'no remote and no local base: nothing to compare' "$t/local" '' 2 'nothing to compare against' origin develop
   want 'no argument is a usage error' "$t/local" '' 2 'base-ref.sh <remote> <base>'
+  # Refspecs that file remote refs in refs/heads/ and refs/tags/ (set by hand, or a mirror's): no fetch here moves a
+  # local branch or tag, and each still works and fills its remote refs.
+  g clone -q "$t/up" "$t/mirror"
+  (cd "$t/mirror" && g checkout -q -b release origin/release && g checkout -q main && g commit -q --allow-empty -m 'not pushed' \
+    && g tag snap && g checkout -q release && g config --add remote.origin.fetch '+refs/heads/*:refs/heads/*' \
+    && g config --add remote.origin.fetch '+refs/heads/main:refs/tags/snap' && g config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*')
+  mine() { (cd "$t/$1" && git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags); }
+  was=$(mine mirror)
+  (cd "$t/up" && g commit -q --allow-empty -m 'main moves' && g checkout -q release && g commit -q --allow-empty -m 'release moves' && g checkout -q main)
+  want 'refspecs into refs/heads/ and refs/tags/: the base, exit 0' "$t/mirror" origin/main 0 '' origin main
+  want '   --fetch the checked-out branch, which one of them covers' "$t/mirror" '' 0 '' --fetch origin refs/heads/release
+  want '   --fetch' "$t/mirror" '' 0 '' --fetch origin
+  want '   --fetch one ref' "$t/mirror" '' 0 '' --fetch origin pull/7/head
+  is '   and no local branch or tag moved' "$(mine mirror)" "$was"
+  is '   and origin/main and origin/release are the pushes' "$(cd "$t/mirror" && git rev-parse origin/main origin/release)" "$(cd "$t/up" && git rev-parse main release)"
+  is '   and a refspec into refs/remotes/ still fills its ref' "$(cd "$t/mirror" && git rev-parse -q --verify refs/remotes/origin/pr/7)" "$(cd "$t/up" && git rev-parse refs/pull/7/head)"
+  # One that does not force, on a branch with a commit of its own: git refuses it, and would fail a fetch that worked.
+  g clone -q "$t/up" "$t/noforce"
+  (cd "$t/noforce" && g checkout -q -b side && g checkout -q main && g commit -q --allow-empty -m 'not pushed' && g checkout -q side \
+    && g config --add remote.origin.fetch 'refs/heads/main:refs/heads/main') && (cd "$t/up" && g commit -q --allow-empty -m 'main moves on')
+  was=$(mine noforce)
+  want 'a refspec into refs/heads/ that does not force: the fetch works, exit 0' "$t/noforce" origin/main 0 '' origin main
+  is '   and main stays' "$(mine noforce)" "$was"
+  # Only a refspec for tags: no remote ref to refresh, so --fetch fetches nothing, and a tag that moved stays.
+  g clone -q "$t/up" "$t/tagsonly"
+  (cd "$t/tagsonly" && g config --unset-all remote.origin.fetch && g config remote.origin.fetch '+refs/tags/*:refs/tags/*')
+  was=$(mine tagsonly)
+  (cd "$t/up" && g commit -q --allow-empty -m 'nightly moves' && g tag -f nightly)
+  want '--fetch with a refspec for tags alone' "$t/tagsonly" '' 0 '' --fetch origin
+  is '   leaves the tag' "$(mine tagsonly)" "$was"
   rm -rf "$t"
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
