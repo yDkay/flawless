@@ -218,8 +218,6 @@ The first-pass runs form a ladder, smallest first. the `test` skill's own list (
 
 `match` ends with a `LADDER:` line when the script that sizes a change sits beside it. Only `test` and `lite-test` use it: a heavy run and a re-test ignore it.
 
-A file the change moves counts in the area it leaves and in the one it lands in, whatever git's rename setting is.
-
 - `LADDER: up (<areas>)`: the change touches a `deep` area. It moves the pick to the top of the ladder only when an area is **hit**: a hunk under its folders changes what runs, by the same test as a Stakes folder, in a file that can cause what the note's `What matters` lines guard.
 - `LADDER: down (<areas>)`: every counted source file of the change, test files aside, sits in a `light` area. It moves the pick one step down only when the pick was above the bottom for its size alone: no Stakes folder is hit, and no changed function is widely used.
 - `LADDER: none`: the page moves nothing.

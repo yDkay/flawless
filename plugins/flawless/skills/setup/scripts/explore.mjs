@@ -121,7 +121,7 @@ const KEEP_NAME = /^(PORT|[A-Z][A-Z0-9_]*_PORT|HOST|HOSTNAME|[A-Z][A-Z0-9_]*_HOS
 const KEEP_VALUE = /^[\w.:/*,+${}~-]{0,120}$/;
 // Values that are no secret under any name: empty, a switch, or a reference to another variable.
 const SAFE_VALUE = /^(|true|false|yes|no|on|off|0|1|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)$/i;
-const SECRET_FLAG = /^--?(?:[A-Za-z0-9]+-)*(?:token|secret|password|passwd|pass|pwd|api-?key|apikey|key|auth|credentials?)$/i;
+const SECRET_FLAG = /^--?(?:[A-Za-z0-9]+-)*(?:[A-Za-z0-9]*(?:token|secret|password|passwd)|pass|pwd|api-?key|apikey|key|auth|credentials?)$/i;
 const TOKEN = /\b(?:(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{10,}|xox[abposr]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|npm_[A-Za-z0-9]{20,}|sntry[su]_[A-Za-z0-9_=+/-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,})/g;
 const URL_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^/?#\s]*)([^?#\s]*)(\?[^#\s]*)?(#\S*)?$/i;
 const URL_IN = /[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi;
@@ -143,6 +143,18 @@ function scrub(word, hidden, where) {
   if (out !== word) hidden.add(`${where}: a URL's password or path, or a token`);
   return out;
 }
+// NAME=value as shown: the value hidden unless it is a switch, a reference, a kept name's plain value, or a URL
+// with nothing to hide. Null when the word sets nothing.
+function assignment(bare, hidden, where) {
+  const a = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(bare);
+  if (!a) return null;
+  const [, name, v] = a;
+  if (SAFE_VALUE.test(v) || (KEEP_NAME.test(name) && KEEP_VALUE.test(v))) return bare;
+  const url = bareURL(v);
+  if (url === v) return bare;
+  hidden.add(`${where}: ${name}`);
+  return `${name}=${url ?? '<hidden>'}`;
+}
 function redactCommand(cmd, hidden, where) {
   let next = null;
   let prev = '';
@@ -160,15 +172,8 @@ function redactCommand(cmd, hidden, where) {
     // A quoted command (sh -c "...", bash -lc "...") is a command of its own; a quoted NAME=value with a space is one value.
     const quoted = /^(["'])([\s\S]*)\1$/.exec(w);
     if (quoted && /\s/.test(quoted[2]) && (/^-[A-Za-z]*c$/.test(before) || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(quoted[2]))) return quoted[1] + redactCommand(quoted[2], hidden, where) + quoted[1];
-    const a = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(bare);
-    if (a) {
-      const [, name, v] = a;
-      if (SAFE_VALUE.test(v) || (KEEP_NAME.test(name) && KEEP_VALUE.test(v))) return w;
-      const url = bareURL(v);
-      if (url === v) return w;
-      hidden.add(`${where}: ${name}`);
-      return `${name}=${url ?? '<hidden>'}`;
-    }
+    const set = assignment(bare, hidden, where);
+    if (set !== null) return set === bare ? w : set;
     // --token value, --api-key=value, --authToken value (camelCase read as words).
     const f = /^(--?[A-Za-z0-9][\w-]*)(?:=([\s\S]*))?$/.exec(bare);
     if (f && SECRET_FLAG.test(f[1].replace(/([a-z0-9])([A-Z])/g, '$1-$2')) && !/^--no-/i.test(f[1])) {
@@ -177,6 +182,9 @@ function redactCommand(cmd, hidden, where) {
       hidden.add(`${where}: ${f[1]}`);
       return `${f[1]}=<hidden>`;
     }
+    // --env=NAME=value, --build-arg=NAME=value
+    const fset = f && f[2] ? assignment(f[2], hidden, where) : null;
+    if (fset !== null && fset !== f[2]) return `${f[1]}=${fset}`;
     return scrub(w, hidden, where);
   }).join('');
 }
@@ -218,6 +226,9 @@ function selfTest() {
     ['DEBUG="app:* SECRET=FAKE" node x', 'DEBUG=<hidden> node x'],
     ['node x --dbPassword=FAKE --authToken FAKE', 'node x --dbPassword=<hidden> --authToken <hidden>'],
     ['valueOf --check', null],
+    ['docker run --env=POSTGRES_PASSWORD=FAKE --build-arg=NPM_TOKEN=FAKE img', 'docker run --env=POSTGRES_PASSWORD=<hidden> --build-arg=NPM_TOKEN=<hidden> img'],
+    ['ngrok http 3000 --authtoken FAKE --clientsecret FAKE', 'ngrok http 3000 --authtoken <hidden> --clientsecret <hidden>'],
+    ['jest --passWithNoTests && mongod --auth --port 27017', null],
     ['DB_HOST=localhost REDIS_HOSTNAME=redis node x', null],
     // what setup needs, word for word
     ['NODE_ENV=development HOST=0.0.0.0 PORT=8080 DEBUG=app:* node server.js', null],
