@@ -314,6 +314,8 @@ export function checkScript(decls, members, app) {
     "  if (page.on) page.on('response', onAnswer);",
     '  let missed = null;',
     '  try {',
+    // From another address of the same page, a goto that ends in #/route loads nothing, so a blank page comes first.
+    "    if (__khR.url.includes('#')) await page.goto('about:blank');",
     "    failed(await page.goto(__khR.url, { waitUntil: __khR.waitFor || __khR.goneText ? 'commit' : 'domcontentloaded', timeout: __khR.timeoutMs }));",
     "    if (__khR.waitFor) await page.locator(__khR.waitFor).first().waitFor({ state: 'attached', timeout: left() });",
     "    if (__khR.goneText) await page.waitForFunction((t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), __khR.goneText, { timeout: left() });",
@@ -1156,6 +1158,8 @@ async function warmupVisit(page, C, routeOk, look) {
     let last = null;
     const onAnswer = (a) => { try { if (a.request().isNavigationRequest() && a.frame() === page.mainFrame()) last = a; } catch (e) { /* a frame that is gone */ } };
     if (page.on) page.on('response', onAnswer);
+    // From another address of the same page, a goto that ends in #/route loads nothing, so a blank page comes first.
+    if (String(C.ready.path).includes('#')) await page.goto('about:blank');
     const r = await page.goto(C.base + C.ready.path, { waitUntil: C.ready.waitFor || C.ready.goneText ? 'commit' : 'domcontentloaded', timeout: C.ready.timeoutMs });
     if (C.ready.waitFor) await page.locator(C.ready.waitFor).first().waitFor({ state: 'attached', timeout: left() });
     if (C.ready.goneText) await page.waitForFunction((x) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(x), C.ready.goneText, { timeout: left() });
@@ -1997,6 +2001,15 @@ fn(page).then((v) => { console.log('### Result'); console.log(JSON.stringify(v))
       };
       const visit = visitScript({ mark: MARK, base: 'http://localhost:3000', ready: { path: '/', waitFor: 'main', goneText: null, timeoutMs: 5000 }, given: [], scan: [], follow: true, max: 1, budget: 60000, markers: [], attrs: [] });
       expect('map: a ready page that moves on by itself to a 503 is recorded as one', parseResult(String(await vm.runInNewContext(`(${visit})`, {})(moved))).visits[0].status, 503);
+      // A ready address with a route after its # loads in full wherever the browser is: a blank page comes first.
+      const readyAt = (p) => ({ path: p, waitFor: 'main', goneText: null, timeoutMs: 5000 });
+      for (const [what, script] of [
+        ['check', (p) => checkScript([], [], { baseURL: 'http://localhost:3000', ready: readyAt(p) })],
+        ['map', (p) => visitScript({ mark: MARK, base: 'http://localhost:3000', ready: readyAt(p), given: [], scan: [], follow: true, max: 1, budget: 60000, markers: [], attrs: [] })],
+      ]) {
+        const went = async (p) => { const to = []; await vm.runInNewContext(`(${script(p)})`, {})({ ...moved, on: undefined, off: undefined, goto: async (u) => { to.push(u); return { status: () => 200 }; } }); return to; };
+        expect(`${what}: a hash route loads from a blank page, a path as it is`, [(await went('/#/home')).slice(0, 2), (await went('/'))[0]], [['about:blank', 'http://localhost:3000/#/home'], 'http://localhost:3000/']);
+      }
       const allowRun = path.join(tmp, 'run-404-allowed');
       fs.mkdirSync(allowRun);
       fakePw({ team: 4 }, 404, allowRun);

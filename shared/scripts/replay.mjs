@@ -942,9 +942,11 @@ async function selftest() {
     if (req.url.split('?')[0] === '/error.html') { res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><main><h1>Internal Server Error</h1></main></body></html>'); return; }
     // A page whose frame fails, and one that fails until it is warm.
     if (req.url === '/framed') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html><html><body><h1>Reports</h1><iframe src="/error.html"></iframe></body></html>'); return; }
-    // A ready page with a widget that never answers, and such a widget on a page under test.
+    // A ready page with a widget that never answers, such a widget on a page under test, and a hash router that boots signed in
+    // or sends the user to its sign-in route; only its home holds the ready signal.
     if (where === '/widget') { req.socket.destroy(); return; }
     if (where === '/widgets') return html(res, 200, `<h1>Dashboard</h1><iframe src="/widget"></iframe>${cookieOf(req, 'user') ? '<div id="signed-in"></div>' : ''}`);
+    if (where === '/spa') return html(res, 200, `<h1>Loading</h1><script>if (${!cookieOf(req, 'user') || cookieOf(req, 'user') === 'lost'}) location.replace('#/login'); document.querySelector('h1').textContent = location.hash.slice(2); if (location.hash === '#/home') document.querySelector('h1').id = 'signed-in';</script>`);
     if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
     const [, who, token] = /(?:^|; )sess=(\w+)\.(\d+)/.exec(req.headers.cookie || '') || [];
     const to = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
@@ -1146,6 +1148,14 @@ async function selftest() {
       signInConfig({ ready: "{ path: '/widgets', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }" });
       await expectRun('a widget of the ready page that never answers does not make the app look down', process.execPath, replayOf(clip('ready-widget', 'bug', crashed, "start: '/error.html', ready: false,")), { has: ['RESULT: REPRODUCED', '/error.html answered 500'] });
       await expectRun('a check inside a frame that never answered says so', process.execPath, replayOf(clip('frame-gone', 'pass', "await check('No Pay', async () => { await expect(page.frameLocator('iframe').getByRole('button', { name: 'Pay' })).toHaveCount(0, { timeout: 300 }); });", "start: '/widgets',")), { has: ['RESULT: VERIFIED', 'NOTE: check "No Pay" looked inside a frame, and a frame of that page /widget did not load'] });
+      // A hash router: another route is another page than the ready one, and a move to its sign-in route is a lost sign-in.
+      const hashReady = (p) => `{ path: '${p}', waitFor: '#signed-in', goneText: null, timeoutMs: 1500, allowStatus: [] }`;
+      signInConfig({ ready: hashReady('/spa#/home') });
+      await expectRun('another route of a hash router is judged, not waited on as the ready page', process.execPath, replayOf(clip('hash-route', 'bug', crashed, "start: '/spa#/settings',")), { has: ['RESULT: REPRODUCED', 'the ready signal did not show on the start page'] });
+      signInConfig({ ready: hashReady('/spa#/old') });
+      await expectRun('the hash router\'s ready route itself never getting ready is NOT RUN', process.execPath, replayOf(clip('hash-ready', 'bug', crashed, "start: '/spa#/old',")), { code: 3, has: ['RESULT: NOT RUN', 'the start page /spa#/old is the config\'s ready page'] });
+      signInConfig({ ready: "{ path: '/spa#/home', waitFor: 'h1', goneText: null, timeoutMs: 1500, allowStatus: [] }", users: ['lost'] });
+      await expectRun('a ready page that moves to the sign-in route of a hash router is a lost sign-in', process.execPath, replayOf(clip('hash-lost', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to the sign-in page /spa#/login'] });
       // A health check that reads the ready page itself: a server that still answers it is up.
       signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
       dashDown = true;

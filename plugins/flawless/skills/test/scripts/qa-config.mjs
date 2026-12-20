@@ -1006,14 +1006,43 @@ async function signIn(cfg, root, user) {
 // with none). smoke asks it of the ready page it has open, and the clip runner of a fresh sign-in.
 const SIGN_IN = /(^|[/_#!-])(log[-_]?(in|on)|sign[-_]?(in|on)|auth|sso|session)([/_?#.-]|$)/i;
 const PASSWORD_FIELD = 'input[type="password"]:visible';
-// An address without its query; a hash router's route (#/login) is part of it.
-const routeOf = (u) => { const x = new URL(u); return { origin: x.origin, route: `${x.pathname.replace(/\/+$/, '') || '/'}${/^#!?\//.test(x.hash) ? x.hash.split('?')[0] : ''}` }; };
-const signInAddress = (u, baseURL) => SIGN_IN.test(pathUnder(u, baseURL) + (/#.*/.exec(routeOf(u).route)?.[0] || ''));
-const sameRoute = (a, b) => { const x = routeOf(a); const y = routeOf(b); return x.origin === y.origin && x.route === y.route; };
+// Where a page is: the origin, the path, and in a hash router the route after #/ or #!/ ('' when the address names none: no
+// hash, #/ alone, or a plain anchor, #part). No query and no trailing slash.
+// These three functions take addresses as the browser spells them (hrefOf), and use no URL and nothing else of this module:
+// lite-test's ready script, which runs where URL does not exist, carries their text and SIGN_IN's (READY_RULE).
+function routeOf(href) {
+  const [, origin, path, hash = ''] = /^([a-z][a-z0-9+.-]*:(?:\/\/[^/?#]*)?)([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/i.exec(href) || ['', '', String(href)];
+  const trim = (p) => p.replace(/\/+$/, '');
+  return { origin, path: trim(path) || '/', route: /^!?\//.test(hash) ? trim(hash.replace(/^!/, '').split('?')[0]) : '' };
+}
+// The address as a message shows it: the path under the app's base URL and the route (/#/login), else the whole address.
+function shownAt(href, base) {
+  const a = routeOf(href);
+  const b = routeOf(base);
+  const bp = b.path === '/' ? '' : b.path;
+  if (a.origin !== b.origin || (bp && a.path !== bp && !a.path.startsWith(`${bp}/`))) return href;
+  return `${a.path.slice(bp.length) || '/'}${a.route && `#${a.route}`}`;
+}
+// Where a page that was sent to asked (the ready path) is: 'on' it, at a sign-in address ('signin'), or 'away'. A ready path
+// that names no route leaves the start screen to the app's router (/ to /#/home), so every route of that page is 'on' it but
+// a sign-in one. A project that does not sign in (signsIn false) has no sign-in address.
+function landing(href, asked, base, signsIn) {
+  const a = routeOf(href);
+  const b = routeOf(asked);
+  const here = a.origin === b.origin && a.path === b.path;
+  if (here && a.route === b.route) return 'on';
+  if (signsIn && SIGN_IN.test(shownAt(href, base))) return 'signin';
+  return here && !b.route ? 'on' : 'away';
+}
+const READY_RULE = `const SIGN_IN = ${SIGN_IN};\n${[routeOf, shownAt, landing].join('\n')}`;
+const hrefOf = (u) => { try { return new URL(u).href; } catch { return String(u); } };
+const landedOn = (u, asked, baseURL, signsIn = true) => landing(hrefOf(u), hrefOf(asked), hrefOf(baseURL), signsIn);
+const signInAddress = (u, baseURL) => SIGN_IN.test(shownAt(hrefOf(u), hrefOf(baseURL)));
+const sameRoute = (a, b) => { const x = routeOf(hrefOf(a)); const y = routeOf(hrefOf(b)); return x.origin === y.origin && x.path === y.path && x.route === y.route; };
 async function asksToSignIn(page, baseURL, asked) {
   // An app that checks the session in the browser moves on a moment after it loads.
   await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
-  if (!sameRoute(page.url(), asked) && signInAddress(page.url(), baseURL)) return true;
+  if (landedOn(page.url(), asked, baseURL) === 'signin') return true;
   return (await page.locator(PASSWORD_FIELD).count()) > 0;
 }
 const CONTROLS = ['input', 'select', 'textarea', 'button', 'a[href]', '[role="button"]', '[role="link"]'].map((c) => `${c}:visible`).join(', ');
@@ -1074,7 +1103,7 @@ async function lostSession(browser, page, cfg, ready) {
   const within = (look, ms) => withTimeout(look, ms, 'the look at the ready page').catch(() => null);
   if (!(await within(asksToSignIn(page, app.baseURL, app.baseURL + ready.path), 5000))) return null;
   if ((await within(besideVisitor(browser, async () => page, app), 40000)) !== 'lost') return null;
-  return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${pathUnder(page.url(), app.baseURL)}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
+  return `the sign-in did not hold: ${ready.path} gives this user the same sign-in page as a signed-out visitor (${shownAt(page.url(), hrefOf(app.baseURL))}). If the user is signed in there, set ready.path to a page only a signed-in user gets, or ready.waitFor to something only a signed-in user sees`;
 }
 
 // ---------- commands ----------
@@ -1396,6 +1425,9 @@ async function cmdSmoke(cfg, root, userArg) {
     const url = cfg.app.baseURL + ready.path;
     let response = null;
     try {
+      // The sign-in may have left this page on the app: a goto to another route of a hash router then loads nothing, and a
+      // session kept only in the page's memory would look held.
+      if (ready.path.includes('#')) await rawPage.goto('about:blank');
       response = await rawPage.goto(url, { waitUntil: ready.waitFor || ready.goneText ? 'commit' : 'domcontentloaded', timeout: ready.timeoutMs });
     } catch (e) {
       const msg = firstLine(e);
@@ -1429,10 +1461,9 @@ async function cmdSmoke(cfg, root, userArg) {
     const lost = await lostSession(browser, rawPage, cfg, ready);
     if (lost) { console.error(`smoke failed: ${who}: ${lost}`); return 2; }
     // lite-test's sign-in takes only the ready path itself as the login evidence, so a page the app
-    // sent on to another path is named here, where setup sees it, not first in a run.
-    const landed = pathUnder(rawPage.url(), cfg.app.baseURL);
-    const wanted = pathUnder(cfg.app.baseURL + ready.path, cfg.app.baseURL);
-    const moved = landed === wanted ? '' : `; note: the page ended on ${landed}, not ${wanted}, and lite-test's sign-in needs the ready path itself (set ready.path to the signed-in page)`;
+    // sent on to another path, or to another route of a hash router, is named here, where setup sees it, not first in a run.
+    const [landed, wanted] = [rawPage.url(), url].map((u) => shownAt(hrefOf(u), hrefOf(cfg.app.baseURL)));
+    const moved = landedOn(rawPage.url(), url, cfg.app.baseURL, typeof cfg.login === 'function') === 'on' ? '' : `; note: the page ended on ${landed}, not ${wanted}, and lite-test's sign-in needs the ready path itself (set ready.path to the signed-in page)`;
     let probe = 'no probe';
     if (typeof cfg.app.probe === 'function') {
       let r;
@@ -2838,6 +2869,18 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
     // The clip runner reads ready.allowStatus too, so the loader never calls the key unknown (ignored).
     said('check: ready.allowStatus is a known key of app.ready', KNOWN['app.ready'].includes('allowStatus'), true);
     said('check: ready.allowStatus refuses a lone number', ready({ allowStatus: 404 }), 'app.ready.allowStatus: a list of the 4xx statuses other than 401 and 403 that the working ready page answers (a 404 fallback), or []; a clip whose claim is an error page lists that status in the allowStatus of its clip script');
+    // Where a page that was sent to the ready path is, by the loader and by the text lite-test's ready script carries.
+    const carried = new Function('URL', `${READY_RULE}\nreturn landing;`)(undefined);
+    for (const [at, ready, want, signsIn = true, base = 'http://Localhost:80'] of [
+      ['/home', '/home', 'on'], ['/home/?tab=1', '/home', 'on'], ['/home', '/', 'away'], ['/login', '/home', 'signin'], ['/login', '/home', 'away', false], ['/login', '/login', 'on'],
+      ['/#/login', '/#/home', 'signin'], ['/#/home', '/#/old', 'away'], ['/#/home/?tab=1', '/#/home', 'on'], ['/#!/login', '/#!/home', 'signin'], ['/#/settings/auth', '/#/settings/auth', 'on'],
+      ['/#/home', '/', 'on'], ['/#/home', '/#/', 'on'], ['/#/login', '/', 'signin'], ['/#/login', '/#/', 'signin'], ['/#/login', '/', 'on', false],
+      ['/home#part', '/home', 'on'], ['/home', '/home#part', 'on'], ['/home#login', '/home', 'on'],
+      ['/app/#/home', '/', 'on', true, 'http://[::1]:3000/app'], ['/app/login', '/home', 'signin', true, 'http://[::1]:3000/app'], ['/application', '/', 'away', true, 'http://[::1]:3000/app'],
+    ]) {
+      const href = new URL(at, base).href;
+      said(`ready: at ${at}, sent to ${ready}${base.endsWith('/app') ? ' under /app' : ''}${signsIn ? '' : ', no sign-in'}: ${want}`, [landedOn(href, base + ready, base, signsIn), carried(href, hrefOf(base + ready), hrefOf(base), signsIn)].join(), [want, want].join());
+    }
   }
   run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
   run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });
@@ -3928,7 +3971,7 @@ async function main(argv) {
   return 64;
 }
 
-export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX, PASSWORD_FIELD, signInAddress, besideVisitor, withTimeout };
+export { locate, resolve, validate, findPlaywright, browserCap, isLocalHost, normalizeRemote, remoteMatches, codeHostFromRemote, keepLocal, guardPage, guardRequest, homeInRepository, NON_LOCAL, QA_HOME, DEFAULTS, SANDBOX, PASSWORD_FIELD, signInAddress, routeOf, shownAt, landedOn, hrefOf, READY_RULE, besideVisitor, withTimeout };
 
 const isMain = process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
 if (isMain) {

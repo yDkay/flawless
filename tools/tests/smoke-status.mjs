@@ -37,7 +37,6 @@ function app() {
     const u = new URL(req.url, 'http://x');
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(body); };
     let m;
-    if (u.pathname === '/') return send(200, page('Home', true));
     if ((m = /^\/ready\/(\d{3})$/.exec(u.pathname))) return send(+m[1], page(`Status ${m[1]}`, true));
     if ((m = /^\/bare\/(\d{3})$/.exec(u.pathname))) return send(+m[1], page(`Bare ${m[1]}`, false));
     if (u.pathname === '/to-signin') return send(302, '', { location: '/signin' });
@@ -51,6 +50,21 @@ function app() {
     const form = (fields, extra = '') => `<main><h1>Welcome</h1>${fields}<button>Sign in</button></main>${extra}`;
     const password = '<input name="email"><input type="password" name="password">';
     const to = (where) => send(302, '', { location: where });
+    // A hash router: it reads the session once, as it boots, sends a visitor to #/login and / to #/home, and adds a query to
+    // #/tabs. The same app with #!/ at /bang.
+    if (u.pathname === '/' || u.pathname === '/bang') {
+      return send(200, `<!doctype html><body>Loading<script>
+const P = '${u.pathname === '/' ? '#' : '#!'}';
+let signed = ${signed};
+const draw = () => {
+  const at = location.hash.slice(P.length);
+  if (!signed && !at.startsWith('/login')) return location.replace(P + '/login');
+  if (at === '' || at === '/' || at === '/old') return location.replace(P + '/home');
+  if (at === '/tabs') return location.replace(P + '/tabs?tab=1');
+  document.body.innerHTML = at.startsWith('/login') ? ${JSON.stringify(form(password))} : '<main><h1>' + at + '</h1></main><a href="/out">Sign out</a>';
+};
+addEventListener('hashchange', draw); draw();</script></body>`);
+    }
     if (u.pathname === '/dash') return signed ? dash() : to(cookie('sid') ? '/login?expired=1' : '/login');
     if (u.pathname === '/login') return send(200, form(password, u.searchParams.get('expired') ? '<p>Your session expired</p><button>Dismiss</button>' : ''));
     if (u.pathname === '/by-link') return signed ? dash() : to('/login-link');
@@ -177,13 +191,16 @@ try {
   const home2 = path.join(tmp, 'qa2');
   mkdirSync(path.join(home2, 'signs-in'), { recursive: true });
   symlinkSync(realpathSync(runtime), path.join(home2, '.runtime'));
-  const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public' };
+  const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public',
+    'hash-held': '/#/dashboard', 'lost-hash': '/#/dashboard', 'lost-memory': '/#/dashboard', 'bang-held': '/bang#!/dashboard', 'lost-bang': '/bang#!/dashboard', 'root-held': '/', 'lost-root': '/', 'hash-old': '/#/old', 'hash-tabs': '/#/tabs', 'hash-slash': '/#/home/', anchor: '/dash#part',
+  };
   writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
   project: 'signs-in',
   match: { path: ${JSON.stringify(checkout)} },
   app: { baseURL: ${JSON.stringify(baseURL)}, start: 'none', ready: { path: '/dash', waitFor: 'main', goneText: null, timeoutMs: 15000 } },
   users: { default: 'holds', list: ${JSON.stringify(Object.entries(routes).map(([id, p]) => ({ id, role: 'member', ready: { path: p } })))} },
-  async login({ context, user, baseURL }) {
+  async login({ context, page, user, baseURL }) {
+    if (user === 'lost-memory') { await page.goto(baseURL); await page.evaluate(() => { signed = true; location.hash = '#/home'; }); return user; }
     await context.addCookies([{ name: 'sid', value: user.startsWith('lost') ? 'stale' : 'ok', url: baseURL }]);
     return user;
   },
@@ -206,6 +223,10 @@ try {
     ['a lost session sent to a sign-in page with no field at all gives 2', 'lost-text', 2, lost('/by-text', '/login-text')],
     ['a lost session that gets the form in place gives 2', 'lost-place', 2, lost('/in-place', '/in-place')],
     ['a ready page that shows everyone the same sign-in form gives 2', 'public', 2, lost('/public', '/public')],
+    ['a lost session sent to the sign-in route of a hash router gives 2, and names it', 'lost-hash', 2, lost('/#/dashboard', '/#/login')],
+    ['a session a hash router keeps only in memory gives 2', 'lost-memory', 2, lost('/#/dashboard', '/#/login')],
+    ['a ready path / that a hash router moves to /#/home passes with no note', 'root-held', 0, /^ok: (?!.*note:)/m],
+    ['a ready route a hash router moves to another route passes with its note', 'hash-old', 0, /note: the page ended on \/#\/home, not \/#\/old/],
   ];
   const vars = { ...env, QA_HOME: home2 };
   const before = server.readies;
@@ -261,6 +282,42 @@ try {
         }
         await p.close();
         report(`lite: ${name}`, re.test(got), got);
+      }
+      // The project that signs in, in a browser that already has the app open, signed out: the hardest start (--ready finds the
+      // app open; a fresh signin.sh browser is blank).
+      const folder2 = path.join(home2, 'signs-in', 'tickets', 'T-1', 'runs', 'lite-status');
+      mkdirSync(path.dirname(folder2), { recursive: true });
+      const rf2 = await run(process.execPath, [RUN_FOLDER, folder2], checkout, vars);
+      report('lite: run-folder.mjs prepares the run folder of a project that signs in', rf2.code === 0, `exit ${rf2.code}: ${rf2.out}`);
+      const on = /"onReadyPath":true/;
+      const off = /"onReadyPath":false/;
+      for (const [name, user, re, h1] of rf2.code !== 0 ? [] : [
+        ['a user at a hash route is on the ready page, signed in', 'hash-held', on, '/dashboard'],
+        ['a lost session sent to #/login is not', 'lost-hash', off],
+        ['a user at a #!/ route is on the ready page', 'bang-held', on, '/dashboard'],
+        ['a lost session sent to #!/login is not', 'lost-bang', off],
+        ['a ready path / that the app moves to /#/home is on the ready page', 'root-held', on, '/home'],
+        ['a ready path / whose lost session ends on /#/login is not', 'lost-root', off],
+        ['a route the app moves to another route is not', 'hash-old', off],
+        ['a route the app adds a query to is', 'hash-tabs', on, '/tabs?tab=1'],
+        ['a trailing slash on a route is no difference', 'hash-slash', on],
+        ['a plain anchor is no route', 'anchor', on, 'Dashboard'],
+      ]) {
+        const context = await browser.newContext();
+        const p = await context.newPage();
+        let got;
+        try {
+          await p.goto(baseURL);
+          await p.getByText('Sign in').first().waitFor();
+          await context.addCookies([{ name: 'sid', value: user.startsWith('lost') ? 'stale' : 'ok', url: baseURL }]);
+          const fn = (0, eval)(`(${readFileSync(path.join(folder2, `ready-u${Object.keys(routes).indexOf(user)}.js`), 'utf8')})`);
+          got = String(await fn(p));
+          if (h1 && (await p.locator('h1').textContent()) !== h1) got = `the page shows ${await p.locator('h1').textContent()}: ${got}`;
+        } catch (e) {
+          got = `throws: ${String(e.message).split('\n')[0]}`;
+        }
+        await context.close();
+        report(`lite: ${name}`, re.test(got) && !got.startsWith('the page shows'), got);
       }
     } finally {
       await browser.close();

@@ -41,7 +41,7 @@
 //               default is another user's); with no users.default the login function picks the
 //               user, so --reuse is refused (exit 2) and every sign-in is fresh.
 //   ready.js, ready-u<i>.js       run-code scripts: open the ready page (app.ready, or the
-//               users.list entry's own ready) and wait for the ready signal
+//               users.list entry's own ready), wait for the ready signal
 //   dbq         only when the config sets data.dbRead: dbq <file of SQL> [<bind params>] runs
 //               one read-only query through that prefix, from the repo root, the SQL read from
 //               the file and any bind parameters passed through, so no subagent decodes and
@@ -60,6 +60,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hrefOf, READY_RULE } from './qa-config.mjs';
 
 // Each seeded user's handle, from the config's users.list in order (then users.default, when the list
 // does not hold it): the id up to any @, lower case, every run of characters other than letters and
@@ -194,14 +195,9 @@ ${dbRead.trim()} "$sql" "$@"
 // when there is a signal to wait for, the selector attached, the text gone from the body, and a
 // ready page that answers 400 or more, at once or after the page moved on by itself, is a failure (so
 // signin.sh exits 2), unless ready.allowStatus names that status.
-// The base and the ready path are parsed here, where URL exists (the CLI's run-code has none):
-// the origin as the browser spells it (a lowercase host, no default port) and the paths without
-// a trailing slash, so the page's URL is matched as the loader's smoke check matches it.
-const baseUrl = (() => {
-  try { return new URL(base); } catch { console.error(`run-folder: app.baseURL is not a URL: ${base}`); process.exit(1); }
-})();
-const origin = baseUrl.origin;
-const basePath = baseUrl.pathname.replace(/\/+$/, '');
+// Where the page landed is judged by the loader's own rule (READY_RULE, the text of its functions: the CLI's run-code has no
+// import and no URL), so the base and the ready path are spelled here as the browser spells them.
+if (!URL.canParse(base)) { console.error(`run-folder: app.baseURL is not a URL: ${base}`); process.exit(1); }
 function readyScript(r) {
   const spec = {
     path: r.path || '/',
@@ -210,8 +206,8 @@ function readyScript(r) {
     timeoutMs: Number(r.timeoutMs) > 0 ? Number(r.timeoutMs) : 120000,
     allowStatus: Array.isArray(r.allowStatus) ? r.allowStatus : [],
   };
-  const wanted = new URL(base + spec.path).pathname.slice(basePath.length).replace(/\/+$/, '') || '/';
   return `async page => {
+  ${READY_RULE.replace(/\n/g, '\n  ')}
   const base = ${JSON.stringify(base)};
   const r = ${JSON.stringify(spec)};
   const t0 = Date.now();
@@ -222,25 +218,24 @@ function readyScript(r) {
   let last = null;
   const onAnswer = (a) => { try { if (a.request().isNavigationRequest() && a.frame() === page.mainFrame()) last = a; } catch { /* a frame that is gone */ } };
   const failed = (a) => { if (a && a.status() >= 400 && !r.allowStatus.includes(a.status())) throw new Error('the ready page answered ' + a.status() + ' at ' + a.url()); };
+  const at = () => landing(page.url(), ${JSON.stringify(hrefOf(base + spec.path))}, ${JSON.stringify(hrefOf(base))}, ${config.login !== null});
+  let there = 'away';
   page.on('response', onAnswer);
   try {
     let missed = null;
-    try {
+    try {${spec.path.includes('#') ? `
+      // From another address of the same page, a goto that ends in #/route or #part loads nothing: a browser that has the
+      // app open (--ready) would keep the page it has.
+      await page.goto('about:blank');` : ''}
       failed(await page.goto(base + r.path, { waitUntil: r.waitFor || r.goneText ? 'commit' : 'domcontentloaded', timeout: r.timeoutMs }));
       if (r.waitFor) await page.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() });
       if (r.goneText) await page.waitForFunction(t => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t), r.goneText, { timeout: left() });
+      there = at();
     } catch (e) { missed = e; }
     failed(last);
     if (missed) throw missed;
   } finally { page.off('response', onAnswer); }
-  const url = page.url();
-  // The page's path under the base, without query, hash or trailing slash, or null off the base.
-  const origin = ${JSON.stringify(origin)};
-  const bp = ${JSON.stringify(basePath)};
-  const m = /^([a-z][a-z0-9+.-]*:\\/\\/[^/?#]*)([^?#]*)/i.exec(url);
-  const p = m ? m[2] || '/' : '';
-  const at = !m || m[1].toLowerCase() !== origin || (bp && p !== bp && !p.startsWith(bp + '/')) ? null : p.slice(bp.length).replace(/\\/+$/, '') || '/';
-  return JSON.stringify({ url, onReadyPath: at !== null && at === ${JSON.stringify(wanted)} });
+  return JSON.stringify({ url: page.url(), onReadyPath: there === 'on' });
 }
 `;
 }

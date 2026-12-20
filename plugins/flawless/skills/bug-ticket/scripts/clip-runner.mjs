@@ -44,7 +44,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, isLocalHost, keepLocal, PASSWORD_FIELD, QA_HOME, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -71,8 +71,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
 // 5: loginAs() gives the next user a new document and an empty tab, whatever the start page's address, and closes the
 //    other tabs, whose use after it is a SCRIPT ERROR; the start page loads anew after setup too; a tab the app opened is
-//    judged on its own answer, whatever its address reads by then; a frame of the ready page that fails says nothing of
-//    the app.
+//    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
+//    ready page, and its sign-in route a lost sign-in; a frame of the ready page that fails says nothing of the app.
 const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
@@ -1047,7 +1047,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     const ready = readyOf(spec.user === false ? null : spec.user);
     let currentUser = spec.user === false ? null : spec.user;
     const configAllowed = (user, st) => { const list = readyOf(user).allowStatus; return Array.isArray(list) && list.includes(st); };
-    const pathOfURL = (u) => { try { const x = new URL(u); return `${x.pathname}${x.search}`; } catch { return String(u); } };
+    const pathOfURL = (u) => { try { const x = new URL(u); const { route } = routeOf(x.href); return `${x.pathname}${x.search}${route && `#${route}`}`; } catch { return String(u); } };
     // smoke's test for the config's loading text being gone.
     const gone = (t) => document.readyState !== 'loading' && !!document.body && !document.body.innerText.includes(t);
     // Every page of the context (the first, a popup, one the script opened): its last main-frame document
@@ -1105,7 +1105,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     });
     const whyOf = (st) => (st === 401 || st === 403 ? 'the sign-in did not hold, or this user may not open it'
       : st === 404 || st === 410 ? 'no page there' : st >= 500 ? 'the app failed' : 'the app refused the request');
-    // A page's place without its query, as smoke compares the ready path with where the page landed.
+    // The document a page shows: its address without query and hash, since an answer's address has no hash. All routes of a
+    // hash router (/#/home, /#/settings) are one document, and an error it answers is every route's.
     const placeOf = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.replace(/\/+$/, '') || '/'}`; } catch { return String(u); } };
     const readyPlace = (user) => { const r = readyOf(user); return typeof r.path === 'string' ? placeOf(joinURL(baseURL, r.path)) : null; };
     // What is wrong with a page now, or null: the browser's own error page, or an error status. A status the
@@ -1184,12 +1185,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
-          if (!demo && project.hasLogin && placeOf(p.url()) !== placeOf(target)) {
-            return signInAddress(p.url(), baseURL)
-              ? `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`
-              : `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)`;
-          }
-          return null;
+          const there = demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL);
+          if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
+          return there === 'away' ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };
         if (bad()) return bad();
         if (r.waitFor && !(await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() }).then(() => true, () => false))) return `${where} never showed "${r.waitFor}"`;
@@ -1671,7 +1669,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       // is NOT RUN after the config's timeoutMs, as smoke waits; on another start page, which may never show
       // the signal or may keep a loading text by design, it is a NOTE after at most 20 s.
       if (spec.user !== false && spec.ready !== false && (ready.waitFor || ready.goneText)) {
-        const key = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.replace(/\/+$/, '') || '/'}${x.search}`; } catch { return String(u); } };
+        // The same screen: the route of a hash router counts, and so does a query, which may filter the signal away.
+        const key = (u) => { const a = routeOf(hrefOf(u)); return [a.origin, a.path, a.route, ...(hrefOf(u).match(/\?[^#]*/g) || [])].join(' '); };
         const readyPage = typeof ready.path === 'string' ? key(joinURL(baseURL, ready.path)) : null;
         const onReadyPage = readyPage !== null && (key(joinURL(baseURL, spec.start || '/')) === readyPage || key(page.url()) === readyPage);
         const configured = Number(ready.timeoutMs) > 0 ? Number(ready.timeoutMs) : 20000;

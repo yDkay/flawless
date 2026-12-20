@@ -96,7 +96,7 @@ state in `.auth/`, its file name keyed to the user), opens the browser (`--brows
 CLI needs, or it looks for Google Chrome), loads the state, opens the
 user's ready page, and waits for the ready signal. Its last line is
 `{"url":"...","onReadyPath":true}`: the ready page, not a redirect to a
-sign-in page, is the login evidence, nothing else is. Exit 2 is a failed
+sign-in page (a hash router's `/#/login` too), is the login evidence, nothing else is. Exit 2 is a failed
 sign-in or a ready page that never loaded, or a refusal that names the
 browser: a user not in `users.list`, a browser name that is not
 `lite-<TICKET>-<label>-<handle>` for this user (take the handle from
