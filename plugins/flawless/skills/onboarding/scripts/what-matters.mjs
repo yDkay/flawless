@@ -11,8 +11,9 @@
 //       `WARN:` lines, and, when diff-size.sh sits beside this script, a `LADDER:` line (up, down
 //       or none). `--today <YYYY-MM-DD>` sets the day the rules' age is counted from (for tests).
 //   what-matters.mjs lint --home <project home> [--draft] [--ref <sha>]
-//       Checks the shape of the page and the notes: the sections, a source on every line, a
-//       person's word behind every line that can make a run look less, the folders. --draft
+//       Checks the shape of the page and the notes: each section once, a source on every line, a
+//       person's word behind every line that can make a run look less, a day on it that it can
+//       have been said on (tomorrow passes: another time zone), the folders. --draft
 //       checks <home>/onboarding/draft/ instead. --ref also checks, from the repo root, that
 //       each folder exists at that commit. Prints `PROBLEM <file>:<line>: <what>` lines, then
 //       `LINT: ok` or `LINT: <n> problems`.
@@ -70,8 +71,7 @@ function today() {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
-function stamp() {
-  const d = new Date();
+function stamp(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
@@ -87,26 +87,39 @@ function sourcesOf(line) {
     return k ? { kind: k[1], rest: k[2] } : { kind: null, rest: s };
   });
 }
-function checkSources(line, needPerson) {
+// What is wrong with the day a person's word carries, or null. One day ahead is fine: another time zone.
+function dayProblem(date, now) {
+  const utc = (text, plus = 0) => { const [y, m, d] = text.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1, d + plus)); return Number.isNaN(t.getTime()) ? '' : t.toISOString().slice(0, 10); };
+  if (utc(date) !== date) return `${date} is not a day of the calendar`;
+  return date > utc(now, 1) ? `${date} is still to come` : null;
+}
+// The date an interview or a ruling source carries: the first one in it.
+function saidOn(s) {
+  return RULE_KINDS.has(s.kind) ? (/\d{4}-\d{2}-\d{2}/.exec(s.rest) || [null])[0] : null;
+}
+function checkSources(line, needPerson, now) {
   const src = sourcesOf(line);
   if (!src || !src.length) return 'no source in parentheses at the end of the line';
   for (const s of src) {
     if (!s.kind) return `"${s.rest}" is not a source: write it as kind: what (interview, ruling, by-design, code, history, tracker, tests, records, docs)`;
     if (!PERSON_KINDS.has(s.kind) && !READ_KINDS.has(s.kind)) return `"${s.kind}" is not a kind of source`;
+    const said = saidOn(s);
+    const why = said && dayProblem(said, now);
+    if (why) return `${why}: write the day it was said`;
   }
   if (needPerson && !src.some((s) => PERSON_KINDS.has(s.kind))) return 'needs a person\'s word behind it: an interview, a ruling or a by-design source';
   return null;
 }
-// The newest date a person's word on a rule line carries, or null.
-function ruleDate(line) {
-  const dates = (sourcesOf(line) || []).filter((s) => RULE_KINDS.has(s.kind)).map((s) => (/(\d{4}-\d{2}-\d{2})/.exec(s.rest) || [])[1]).filter(Boolean).sort();
+// The newest date a person's word on a rule line carries, or null. A date no person can have said it on does not count.
+function ruleDate(line, now) {
+  const dates = (sourcesOf(line) || []).map(saidOn).filter((d) => d && !dayProblem(d, now)).sort();
   return dates.length ? dates[dates.length - 1] : null;
 }
 function checkRule(line) {
   const src = sourcesOf(line) || [];
   const said = src.filter((s) => RULE_KINDS.has(s.kind));
   if (!said.length) return 'a rule needs the person who stated it: an interview or a ruling source';
-  if (said.some((s) => !/\d{4}-\d{2}-\d{2}/.test(s.rest))) return 'a rule\'s interview or ruling source needs its date (YYYY-MM-DD)';
+  if (said.some((s) => !saidOn(s))) return 'a rule\'s interview or ruling source needs its date (YYYY-MM-DD)';
   return null;
 }
 // The last day a rule said on `date` is fresh.
@@ -172,7 +185,7 @@ function parsePage(file) {
 
 function parseNote(file) {
   const lines = readFileSync(file, 'utf8').split(/\r?\n/);
-  const note = { file, lines, name: null, folders: [], foldersLine: 0, depth: null, depthLine: 0, depthText: '', words: '', sections: [] };
+  const note = { file, lines, name: null, folders: [], foldersLine: 0, twice: [], depth: null, depthLine: 0, depthText: '', words: '', sections: [] };
   let i = 0;
   while (i < lines.length && lines[i].trim() === '') i++;
   const t = /^#\s+(\S.*)$/.exec(lines[i] || '');
@@ -181,9 +194,9 @@ function parseNote(file) {
   for (let j = i + 1; j < lines.length; j++) {
     if (/^##\s/.test(lines[j])) { firstSection = j; break; }
     const f = /^Folders:\s*(.*)$/.exec(lines[j]);
-    if (f) { note.folders = backticked(f[1]); note.foldersLine = j + 1; note.foldersRaw = f[1]; }
+    if (f) { if (note.foldersLine) note.twice.push({ name: 'Folders:', line: j + 1 }); note.folders.push(...backticked(f[1])); note.foldersLine = j + 1; note.foldersRaw = f[1]; }
     const d = /^Depth:\s*(\S+)\s*(.*)$/.exec(lines[j]);
-    if (d) { note.depth = d[1]; note.depthLine = j + 1; note.depthText = lines[j]; }
+    if (d) { if (note.depthLine) note.twice.push({ name: 'Depth:', line: j + 1 }); note.depth = d[1]; note.depthLine = j + 1; note.depthText = lines[j]; }
     const w = /^Words:\s*(.*)$/.exec(lines[j]);
     if (w) note.words = w[1].trim();
   }
@@ -198,21 +211,43 @@ function listNotes(dir) {
 
 // ---------- lint ----------
 
-function lintBody(sec, file, problems, personSections) {
+function lintOnce(sections, file, problems) {
+  sections.forEach((s, k) => {
+    const first = sections.findIndex((x) => x.name === s.name);
+    if (first < k) problems.push(`${file}:${s.line}: a second "## ${s.name}": put its lines under the one on line ${sections[first].line}`);
+  });
+}
+// The section a deeper heading (### ...) names, if it names one.
+function sectionUnder(text) {
+  const name = text.replace(/^#+\s*/, '').replace(/[\s:]+$/, '').toLowerCase();
+  return [...PAGE_SECTIONS, ...NOTE_SECTIONS].find((n) => n.toLowerCase() === name);
+}
+function lintBody(sec, file, problems, personSections, now) {
   for (const b of sec.body) {
-    if (b.text.startsWith('###')) continue;
+    if (b.text.startsWith('###')) {
+      if (sectionUnder(b.text)) problems.push(`${file}:${b.line}: "${b.text.trim()}" sits inside "${sec.name}": a section's heading starts with "## "`);
+      continue;
+    }
     if (!b.text.startsWith('- ')) { problems.push(`${file}:${b.line}: under "${sec.name}", every line is one bullet on one line`); continue; }
     if (b.text.trim() === NONE) continue;
-    const why = checkSources(b.text, personSections.has(sec.name)) || (sec.name === RULE_SECTION ? checkRule(b.text) : null);
+    const why = checkSources(b.text, personSections.has(sec.name), now) || (sec.name === RULE_SECTION ? checkRule(b.text) : null);
     if (why) problems.push(`${file}:${b.line}: ${why}`);
   }
 }
+// Every rule of every Must hold, also under a heading one level too low: a page could be approved with one before.
 function rulesOf(sections) {
-  const sec = sections.find((s) => s.name === RULE_SECTION);
-  return sec ? sec.body.filter((b) => b.text.startsWith('- ') && b.text.trim() !== NONE).map((b) => b.text.slice(2).trim()) : [];
+  const out = [];
+  for (const s of sections) {
+    let on = s.name === RULE_SECTION;
+    for (const b of s.body) {
+      if (b.text.startsWith('###')) on = s.name === RULE_SECTION || sectionUnder(b.text) === RULE_SECTION;
+      else if (on && b.text.startsWith('- ') && b.text.trim() !== NONE) out.push(b.text.slice(2).trim());
+    }
+  }
+  return out;
 }
 
-function lintSet(pageFile, areasDir, { draft = false, ref = null } = {}) {
+function lintSet(pageFile, areasDir, { draft = false, ref = null, now = today() } = {}) {
   const problems = [];
   if (!existsSync(pageFile)) { problems.push(`${pageFile}:1: no page here`); return { problems, page: null, notes: [] }; }
   const page = parsePage(pageFile);
@@ -232,9 +267,10 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null } = {}) {
     else if (k < at) problems.push(`${pageFile}:${page.sections[k].line}: "## ${want}" is out of order (${PAGE_SECTIONS.join(', ')})`);
     else at = k;
   }
+  lintOnce(page.sections, pageFile, problems);
   for (const s of page.sections) {
     if (!PAGE_SECTIONS.includes(s.name)) { problems.push(`${pageFile}:${s.line}: "## ${s.name}" is not a section of the page`); continue; }
-    if (s.name !== 'Areas') lintBody(s, pageFile, problems, PERSON_SECTIONS);
+    if (s.name !== 'Areas') lintBody(s, pageFile, problems, PERSON_SECTIONS, now);
   }
   page.lines.forEach((l, k) => { if (DASHES.test(l)) problems.push(`${pageFile}:${k + 1}: a dash character: end the sentence or use a comma`); });
   for (const a of page.areas) if (a.bad) problems.push(`${pageFile}:${a.line}: an Areas line reads "- <Name> (deep|normal|light): \`areas/<file>.md\`. Words: ..."`);
@@ -262,12 +298,14 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null } = {}) {
     if (!n.depthLine) problems.push(`${f}:4: no "Depth:" line`);
     else if (!DEPTHS.includes(n.depth)) problems.push(`${f}:${n.depthLine}: Depth is deep, normal or light`);
     else {
-      const why = checkSources(n.depthText, n.depth === 'light');
+      const why = checkSources(n.depthText, n.depth === 'light', now);
       if (why && (n.depth !== 'normal' || sourcesOf(n.depthText))) problems.push(`${f}:${n.depthLine}: ${why}`);
     }
+    for (const t of n.twice) problems.push(`${f}:${t.line}: a second "${t.name}" line: keep one`);
+    lintOnce(n.sections, f, problems);
     for (const s of n.sections) {
       if (!NOTE_SECTIONS.includes(s.name)) { problems.push(`${f}:${s.line}: "## ${s.name}" is not a section of an area note (${NOTE_SECTIONS.join(', ')})`); continue; }
-      lintBody(s, f, problems, PERSON_SECTIONS);
+      lintBody(s, f, problems, PERSON_SECTIONS, now);
     }
     if (!n.sections.some((s) => s.name === 'What matters')) problems.push(`${f}:1: no "## What matters" section`);
     n.lines.forEach((l, k) => { if (DASHES.test(l)) problems.push(`${f}:${k + 1}: a dash character: end the sentence or use a comma`); });
@@ -341,7 +379,8 @@ function cmdMatch(o) {
   const home = need(o, 'home');
   const pageFile = path.join(home, PAGE);
   if (!existsSync(pageFile)) { console.log('PAGE: none'); return 0; }
-  const { problems, page, notes } = lintSet(pageFile, path.join(home, 'areas'), {});
+  const now = o.today || today();
+  const { problems, page, notes } = lintSet(pageFile, path.join(home, 'areas'), { now });
   if (!page.approved) { console.log('PAGE: none (what-matters.md is not approved: /flawless:onboarding approve makes a draft the page)'); return 0; }
   if (!page.title || page.sections.length === 0) { console.log('PAGE: none (what-matters.md does not read as a page: /flawless:onboarding rewrite writes it again)'); return 0; }
 
@@ -372,9 +411,8 @@ function cmdMatch(o) {
     outside.slice(0, 40).forEach((f) => console.log(`  ${String(f.lines).padStart(6)}  ${f.path}`));
     if (outside.length > 40) console.log(`  ... ${outside.length - 40} more`);
   }
-  const now = o.today || today();
   const rule = (where, text) => {
-    const said = ruleDate(text);
+    const said = ruleDate(text, now);
     const state = said && now <= freshUntil(said) ? 'fresh' : 'due';
     console.log(`RULE ${state} | said ${said || 'with no date'} | ${where} | ${text}`);
   };
@@ -418,6 +456,17 @@ function rewrite(file, text) {
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
 
+// A folder of its own for what one approval replaces, also when two fall in one second.
+function replacedFolder(home) {
+  const base = path.join(home, 'onboarding', 'replaced');
+  mkdirSync(base, { recursive: true });
+  const at = stamp();
+  for (let n = 1; ; n++) {
+    const dir = path.join(base, n > 1 ? `${at}-${n}` : at);
+    try { mkdirSync(dir); return dir; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+}
+
 function cmdApprove(o) {
   const home = need(o, 'home');
   const draftDir = path.join(home, 'onboarding', 'draft');
@@ -433,8 +482,7 @@ function cmdApprove(o) {
   const liveAreas = path.join(home, 'areas');
   let replaced = null;
   if (existsSync(livePage) || existsSync(liveAreas)) {
-    replaced = path.join(home, 'onboarding', 'replaced', stamp());
-    mkdirSync(replaced, { recursive: true });
+    replaced = replacedFolder(home);
     if (existsSync(livePage)) copyFileSync(livePage, path.join(replaced, PAGE));
     if (existsSync(liveAreas)) renameSync(liveAreas, path.join(replaced, 'areas'));
   }
@@ -657,6 +705,13 @@ ${body}
     r = run(['approve', '--home', home], repo);
     ok('a page that is a link stays one, as private, with the new text in the file it names', lstatSync(livePage).isSymbolicLink() && (statSync(synced).mode & 0o777) === 0o600 && readFileSync(synced, 'utf8').includes(`Approved ${today()}.`) && readdirSync(path.dirname(synced)).length === 1, r.out);
     const kept = existsSync(path.join(home, 'onboarding', 'replaced')) ? readdirSync(path.join(home, 'onboarding', 'replaced')) : [];
+    // Folders of the next seconds, as an approval in the same second would have left them.
+    const taken = Array.from({ length: 8 }, (_, k) => path.join(home, 'onboarding', 'replaced', stamp(new Date(Date.now() + k * 1000))));
+    for (const d of taken) if (!existsSync(d)) put(path.join(d, PAGE), 'the page of the approval before\n');
+    writeSet(draft, 'Draft, not approved.');
+    r = run(['approve', '--home', home], repo);
+    const own = ((/replaced: (.*)/.exec(r.out) || [])[1] || '').trim();
+    ok('two approvals in one second each keep what they replaced', r.code === 0 && !taken.includes(own) && existsSync(path.join(own, 'areas/invoices.md')) && taken.slice(1).every((d) => readFileSync(path.join(d, PAGE), 'utf8') === 'the page of the approval before\n'), r.out);
     ok('a second approval keeps the replaced page', r.code === 0 && kept.length === 1 && existsSync(path.join(home, 'onboarding', 'replaced', kept[0], PAGE)) && existsSync(path.join(home, 'onboarding', 'replaced', kept[0], 'areas/invoices.md')), r.out);
 
     // lint problems
@@ -673,6 +728,13 @@ ${body}
     bad('a rule from code alone is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace(ruleLine, ruleLine.replace('(interview: owner, 2026-11-10)', '(code: src/billing/total.js)'))), 'a rule needs the person who stated it');
     bad('a rule from a by-design entry alone is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace(ruleLine, ruleLine.replace('(interview: owner, 2026-11-10)', '(by-design: PROJ-1 defect 2)'))), 'a rule needs the person who stated it');
     bad('a rule with no date is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace(ruleLine, ruleLine.replace('(interview: owner, 2026-11-10)', '(interview: owner)'))), 'needs its date');
+    const said = (text) => (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace(ruleLine, ruleLine.replace('interview: owner, 2026-11-10', text)));
+    bad('a rule said on a day that does not exist is a problem', said('interview: owner, 2026-02-31'), '2026-02-31 is not a day of the calendar');
+    bad('a rule said in a month that does not exist is a problem', said('ruling: 2026-13-45'), '2026-13-45 is not a day of the calendar');
+    bad('a rule said in the future is a problem', said('ruling: 3026-01-05'), '3026-01-05 is still to come');
+    bad('a second section of one name is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.', `\n## Must hold\n${ruleLine}\n`)), 'a second "## Must hold"');
+    bad('a section named one level down is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`', 'normal', `- none yet\n\n### Must hold\n${ruleLine}`)), '"### Must hold" sits inside "What matters"');
+    bad('a second Folders line is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/admin/`\nFolders: `src/common/`', 'light (interview: owner, 2026-11-10)')), 'a second "Folders:" line');
     bad('a light area from code alone is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/admin/`', 'light (history: no commits in a year)')), 'needs a person\'s word');
     bad('a folder that does not exist is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/gone/`', 'light (interview: owner, 2026-11-10)')), 'does not exist at');
     bad('a wildcard folder is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/adm*/`', 'light (interview: owner, 2026-11-10)')), 'wildcard');
@@ -707,6 +769,16 @@ ${body}
     ok('a rule is fresh through its last day', /RULE fresh \| said 2026-11-10 \| page/.test(r.out), r.out);
     r = run(['match', '--home', home, '--range', `${baseSha}...HEAD`, '--today', '2027-05-11'], repo);
     ok('and due the day after', /RULE due \| said 2026-11-10 \| page/.test(r.out), r.out);
+    const aheadHome = path.join(tmp, 'qa', 'ahead');
+    writeSet(aheadHome, 'Approved 2026-11-12.');
+    put(path.join(aheadHome, PAGE), page('Approved 2026-11-12.', '\n## Must hold\n- Said tomorrow. (ruling: 2026-12-02)\n- Said never. (ruling: 2026-02-31)\n- Said in a thousand years. (ruling: 3026-01-05)\n- Said again. (ruling: 3026-01-05; ruling: 2026-11-30)\n'));
+    r = run(['match', '--home', aheadHome, '--today', '2026-12-01'], repo);
+    ok('an approved page with a bad line still reads: every rule is shown, a date nobody said it on makes none fresh, and each is warned of',
+      r.code === 0 && /^PAGE: /.test(r.out) && /RULE fresh \| said 2026-11-10 \| page \| One shop/.test(r.out) && /RULE fresh \| said 2026-12-02 \| page \| Said tomorrow/.test(r.out) && /RULE due \| said with no date \| page \| Said never/.test(r.out)
+      && /RULE due \| said with no date \| page \| Said in a/.test(r.out) && /RULE fresh \| said 2026-11-30 \| page \| Said again/.test(r.out) && /WARN: .*a second "## Must hold"/.test(r.out) && /WARN: .*3026-01-05 is still to come/.test(r.out), r.out);
+    put(path.join(aheadHome, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`\nFolders: `src/common/`', 'normal', '- none yet\n\n### Must hold\n- Pages are numbered. (ruling: 2026-11-30)\n\n### Notes\n- Printed on A4. (ruling: 2026-11-30)'));
+    r = run(['match', '--home', aheadHome, '--range', `${baseSha}...HEAD`, '--today', '2026-12-01'], repo);
+    ok('a rule under "### Must hold" of an approved note is shown, and the line after the next heading is not', r.code === 0 && /RULE fresh \| said 2026-11-30 \| Invoice PDF \| Pages are numbered/.test(r.out) && !/RULE .*Printed on A4/.test(r.out) && /WARN: .*"### Must hold" sits inside/.test(r.out) && /WARN: .*a second "Folders:" line/.test(r.out), r.out);
     r = run(['match', '--home', home, '--range', `${baseSha}...HEAD`], repo);
     const haveSizer = existsSync(path.join(HERE, 'diff-size.sh'));
     if (haveSizer) ok('a deep area touched reads LADDER: up', /LADDER: up \(Invoices\)/.test(r.out), r.out);

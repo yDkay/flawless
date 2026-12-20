@@ -53,7 +53,7 @@ Written 2026-11-12 at `1a2b3c4` (`origin/main`) by /flawless:onboarding. Intervi
 - Old reports (light): `areas/old-reports.md`. Words: reports, exports.
 ```
 
-The second line is the status line. A draft reads `Draft, not approved.` where an approved page reads `Approved <date>.`, and only the script's `approve` changes one into the other. A section with nothing to say holds the one line `- none yet`.
+The second line is the status line. A draft reads `Draft, not approved.` where an approved page reads `Approved <date>.`, and only the script's `approve` changes one into the other. Each section is there once, under a heading that starts `## `, and one with nothing to say holds the one line `- none yet`.
 
 ## 3. An area note
 
@@ -94,7 +94,7 @@ Every line that says something ends with its source in parentheses, and a line w
 
 | Source | It is | Kind |
 |---|---|---|
-| `interview: <role>, <date>` | an answer a product person gave | a person's word |
+| `interview: <role>, <date>` | an answer a product person gave, and the day they gave it | a person's word |
 | `ruling: <date>` | what the user ruled, in `onboarding/rulings.md` | a person's word |
 | `by-design: <TICKET> defect <n>` | an entry of `by-design.md` that someone with the say accepted | a person's word |
 | `code: <path>` | what the code does, at the sha the page names | read |
@@ -104,7 +104,7 @@ Every line that says something ends with its source in parentheses, and a line w
 | `records: <what>` | earlier QA records of this project | read |
 | `docs: <path>` | a document in the repo | read |
 
-**Only a person's word can make a run look less.** Every line under `Go light here`, `How to rank here` and `Intended, not a bug`, and every `Depth: light`, carries at least one source that is a person's word. What a reader worked out from the code, the history, the tracker, the tests or the records can add depth and can never take any away. A role names the person (`owner`, `product manager`, `support lead`), never a name: the page and the notes hold no person's name, no contact, and no customer's name.
+**Only a person's word can make a run look less.** Every line under `Go light here`, `How to rank here` and `Intended, not a bug`, and every `Depth: light`, carries at least one source that is a person's word. What a reader worked out from the code, the history, the tracker, the tests or the records can add depth and can never take any away. The date of an interview or a ruling is the day it was said: `lint` and `approve` refuse a day that does not exist or is still to come (one day ahead passes, for another time zone). A role names the person (`owner`, `product manager`, `support lead`), never a name: the page and the notes hold no person's name, no contact, and no customer's name.
 
 **Only a person's word can ground a bug.** A line under `Must hold` is a rule a product person stated as a rule: the product must always or never do something, a limit, a promise. It carries an `interview` or a `ruling` source with its date, keeps the person's words as far as plain words allow, and is one sentence a tester can check on a screen. A wish, a description of the product, an accepted by-design entry, and anything a reader worked out are not rules. Section 6.9 says when a rule grounds a defect.
 
@@ -190,7 +190,7 @@ Then the final message ends with at most three proposals under `For the what-mat
 
 A `Must hold` line is a record that can ground a defect, like the ticket or a published standard: a person who decides for the product said the product must do this. In the order of what grounds a defect it sits after code intent and before a standard, and the ledger's word for it is `rule`. It grounds a defect only while all three of these hold, each checked at a set moment:
 
-1. **It is fresh.** `match` marks each rule `fresh` or `due`: a rule is fresh for six months after the newest date a person said it. A due rule grounds nothing until someone says it again: `/flawless:onboarding note` with the rule confirmed, or new interview answers.
+1. **It is fresh.** `match` marks each rule `fresh` or `due`: a rule is fresh for six months after the newest date a person said it, and one with no date a person can have said it on is due. A due rule grounds nothing until someone says it again: `/flawless:onboarding note` with the rule confirmed, or new interview answers.
 2. **This change does not say otherwise.** At the start, once the ticket, the PR and the test plan are read and before any case is picked, the run reads each fresh rule the change can reach against them, and against the commit messages and the documents of the branch. This is the rules check. A rule that one of them speaks against is **set aside** for this run, with the record's words quoted: the change is tested by what its own records say, and the page is out of date (6.8). Every other fresh rule **stands**.
 3. **The product kept it before this change.** Before a finding is filed on a rule alone, the session that settles the blame reads the base for the rule: the nearest way the base already offers to do the same thing, such as the same action on a screen the base has. When the base lets the rule be broken there too, the rule does not describe the product as it is, and it grounds nothing for this finding: either the rule is out of date or the product has an old problem, and which one is the user's to rule on (6.8). With no such way on the base, the rule stands on the first two.
 

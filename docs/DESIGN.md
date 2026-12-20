@@ -583,7 +583,7 @@ names one. `shared/references/what-matters.md` is the contract.
   only when it matters. A rule that fails one grounds nothing, the
   finding is the question it would have been, and the report names
   the rule. `lint` requires an interview or a ruling source with
-  its date on every rule, and `match` says which are fresh. A defect
+  a date it can have been said on for every rule, and `match` says which are fresh. A defect
   that rests on a rule alone is named in the final message, so the
   user looks twice before posting it. bug-report applies the same
   three checks to a defect found by hand, and uses nothing else of the
