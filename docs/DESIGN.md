@@ -48,7 +48,11 @@ changing one.
   where database writes are allowed: only the files the branch adds,
   never the base branch's held-back ones, and never undone. What is
   applied depends on what is checked out, so a run passes the commit it
-  recorded, and the loader applies nothing on another one. A process the run
+  recorded, and the loader applies nothing on another one. A migration
+  file can still change while it is applied, and a frozen copy to apply
+  from would lack the app's database path and its `node_modules`. So the
+  loader watches the files instead: after such a change it says it does
+  not know what the database holds, and blames no branch for it. A process the run
   started is one the user cannot see or stop, and in an unattended
   session Claude Code also stops a background command at its time limit,
   so it could die mid-run, and a reset can wipe the user's local data.
@@ -60,7 +64,11 @@ changing one.
   its own outside Claude Code's background commands, at most twice a
   run, and the final message names the command that stops it. That group
   is all the loader can see of the app: a start command that ends is not
-  an app that ended while its group runs, and an app that leaves the
+  an app that ended while its group runs, and while it runs the loader
+  stops nothing and launches no second copy, unless nothing listens at
+  the app's address any more (a watcher whose server crashed): a run
+  left alone gets past that. It always gives the command that stops the
+  old one. An app that leaves the
   group (a container, a daemon) has no stop command to name. A partly
   up stack stays the user's, since a piece still up holds its port
   (`app.restart.starts` names the pieces the command starts, for a

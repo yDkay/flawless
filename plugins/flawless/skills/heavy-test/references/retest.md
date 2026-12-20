@@ -1333,8 +1333,10 @@ user does, at a HOLD with their exact step.
    candidate for step 3, as a crash is, with the smoke's line and the
    log lines, and the items that need that user are ⬜ with that line.
    Either way the round report's Blocked names it, and the round carries on. When
-   the user says the stack is up, run the ground check again; still
-   failing, ask once more with what it shows now; when they say to skip
+   the user says the stack is up, or that they stopped it, run the
+   ground check again; nothing of the app running, start it when
+   stack.md's Starting the app allows it; else still failing, ask once
+   more with what it shows now; when they say to skip
    it, every item that needs the stack is ⬜ with "stack was down".
 
 If the stack dies mid-round, follow stack.md's When it fails each time

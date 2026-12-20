@@ -184,7 +184,8 @@ blockers file, `SKILL.md` Leads) so it reaches the final message too.
 
 When the user answers, set the line back to PENDING
 (`state.sh <state file> resume <n>`) and run the ground check again:
-green, carry on; still failing, ask once more with what the check shows
+green, carry on; nothing of the app running, start it when Starting the
+app, below, allows it; else still failing, ask once more with what the check shows
 now; when they say to skip it, the step's lead goes out with
 `STACK: down`, and every item that needs the stack becomes ⬜ with
 "stack was down". Never wait on the stack by polling: the user's answer
@@ -246,12 +247,16 @@ there is one, as When it fails would.
    start launched that still runs without passing its health checks: the
    user's step is to stop it with that command (or wait for it to come
    up), then say continue, never `app.start`, which would launch a
-   second copy. An `EXITED` line with a stop command left a part of the
+   second copy: with nothing of it running then, this session runs
+   `start` again. An `EXITED` line with a stop command left a part of the
    app running, and so does a `PARTLY UP` followed by a `note:` with one:
    the user's step starts with that stop command, then the fix of what
    the log shows, and only then `app.start`.
 
-At most two starts a run. The app a run started keeps running after the
+At most two starts a run; a call that started nothing is none of
+them. A `note:` before the `STARTED` line names an earlier start whose
+server is gone and whose other processes (a watcher) still run: record
+its stop command beside the new one, and the final message names both. The app a run started keeps running after the
 run, and the final message names its stop command.
 
 ## A database newer than the branch
