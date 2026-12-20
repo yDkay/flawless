@@ -1209,12 +1209,13 @@ async function cmdHealth(cfg, root) {
 // second copy beside a server that lives. Every check down: NOT STARTED with that group's stop command (exit 4), after a
 // minute's wait for one that was up before. Every check up: UP already, with that stop command when no line has given it
 // yet (named). The one launch beside a group that runs: something listened at app.baseURL when the app was up (listens),
-// nothing does at any look of that minute, and all that still runs of the group is what started the server that ended
-// (onlyWaits: a watcher, and the shell or npm above it). Its server ended and what is left only waits, so the app is
-// launched again, with a note that gives the old group's stop command; the new group's record replaces the old. Anything
-// more there (a worker, a second service, the server's own process with its port closed, a server the watcher started
-// again) would run twice beside a second copy: NOT STARTED with its stop command. A piece the command needs that is down
-// as the minute ends has everything read again, so nothing is launched while it is down.
+// nothing does at any look of that minute, and every process still in the group was there when the app was up and sits
+// above one that has ended since (onlyWaits: a watcher above its crashed server, and the shell or npm above it). The app
+// is launched again, with a note that gives the old group's stop command; the new group's record replaces the old.
+// Anything else there (a worker or a second service beside them, a process with nothing ended below it, one newer than
+// the record) gets NOT STARTED with its stop command. Left open: which process listened is not known, so a server whose
+// port closed while it runs reads as a watcher once a process it had started (a helper) has ended. A piece the command
+// needs that is down as the minute ends has everything read again, so nothing is launched while it is down.
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
   if (!rs && !asked) { console.log('app.restart is off: the user starts the app'); return 3; }
@@ -1365,7 +1366,7 @@ async function startHeld(cfg, root, logFile, source, held) {
     // null: its server may still live; false: it is gone, but what still runs may be more than a watcher.
     const waits = left.named && left.listens === name && !held.lived ? onlyWaits(left) : null;
     if (!waits) {
-      const beside = waits === false ? `; nothing listens at ${name}, but more than a watcher may still run of it (a worker, a second service, the server's own process), and it would run twice beside a second copy` : '';
+      const beside = waits === false ? `; nothing listens at ${name}, but what still runs of its group may be more than a watcher (a worker, a second service), and a second copy would run that twice` : '';
       console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down)${beside}; stop it with: kill -TERM -${left.pgid} (-KILL when it does not end); nothing started`);
       return 4;
     }
@@ -1802,7 +1803,8 @@ function recordedGroup(rec, probe = {}) {
 // that started it). A process beside the ended one (a worker, a second service), one with nothing ended below it (the
 // server's own process with its port closed), or one the record does not name (a server a watcher started again,
 // anything newer) may do work, and so may a group this cannot read (no ps reading, a record without parent pids, from
-// an older loader): false. probe gives the reading (the self-test passes its own).
+// an older loader): false. Which process listened is not known: a server above a helper that ended reads as a
+// watcher. probe gives the reading (the self-test passes its own).
 function onlyWaits(rec, probe = {}) {
   const { group = psGroup } = probe;
   const was = Array.isArray(rec && rec.members) ? rec.members : [];
@@ -3413,7 +3415,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       const w = await start({ QA_SELFTEST_START: 'besides' });
       crash();
       const beside = await start({ QA_SELFTEST_START: 'besides' });
-      check('   nor when a worker of it still runs beside the server that is gone', w.code === 0 && beside.code === 4 && beside.o.startsWith('NOT STARTED: a start launched `') && beside.o.includes('more than a watcher may still run of it') && beside.o.includes(`stop it with: kill -TERM -${startedPid(w.o)} `) && startRunCount() === 1, `exits ${w.code}, ${beside.code}; command ran ${startRunCount()} times; ${beside.o}`);
+      check('   nor when a worker of it still runs beside the server that is gone', w.code === 0 && beside.code === 4 && beside.o.startsWith('NOT STARTED: a start launched `') && beside.o.includes('may be more than a watcher') && beside.o.includes(`stop it with: kill -TERM -${startedPid(w.o)} `) && startRunCount() === 1, `exits ${w.code}, ${beside.code}; command ran ${startRunCount()} times; ${beside.o}`);
       for (const r of [w, beside]) if (startedPid(r.o)) stopGroup(`kill -TERM -${startedPid(r.o)}`);
       // A piece the command needs fails during the wait: nothing is launched while it is down.
       fresh();
