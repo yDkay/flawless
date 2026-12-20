@@ -774,7 +774,7 @@ With `remote-fast-forward`, both empty cases hold only when the fetch
 worked. When it failed, an empty delta most likely means the push never
 reached this clone. Hold STEP 0 with `fetch failed, delta empty`, ask
 the user to run
-`git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+`git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
 in their own terminal
 (where the SSH agent usually holds the identity this session lacks), and
 record `git rev-parse refs/remotes/<remote>/<branch>` as it stands in that message.
@@ -1164,11 +1164,9 @@ the branch under re-test. If it is, and
 `git merge-base --is-ancestor HEAD refs/remotes/<remote>/<branch>` succeeds with
 `git rev-list --count HEAD..refs/remotes/<remote>/<branch>` above zero, run
 `git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>`
-(never a pull: its second fetch
-could move the head past what the code check read; never the ref, which
-a fetch in an editor can move after the compare; never without the
-flags: git would write over a local file it ignores and say nothing; a
-git before 2.27 refuses `--no-autostash`, so leave that one out there).
+(never a pull, and never without the flags, which make git refuse where
+it would write over a local file; on a git before 2.27, leave out
+`--no-autostash`).
 
 - **Another branch** (the user switched while the wave was out): hold
   STEP 1 with `checkout on another branch`, with the exact

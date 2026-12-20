@@ -38,8 +38,9 @@
 # nothing exists to compare against, or a usage error.
 #
 # --named: no other branch stands in for <base>, which may be written with its
-# <remote>/ too: the remote branch, else the local one, else exit 2 with a line
-# that names it.
+# <remote>/ too: the remote branch, else the local one (exit 0 when the remote
+# answered that it has none: a branch never pushed), else exit 2 with a line that
+# names it.
 #
 # --fetch is every other fetch a skill makes: the branches of <remote> the
 # clone's own refspecs cover, pruned, or the one <ref>. The prune goes by the
@@ -104,8 +105,10 @@ fetch_all() {
       code=$?
       if echo "$said" | grep -q 'find remote ref'; then
         echo "$1 has no branch ${2#refs/heads/}." >&2
-        git update-ref -d "refs/remotes/$1/${2#refs/heads/}"
-        return
+        # Only a ref of this exact name: on a disk that ignores letter case, Feature would delete feature's.
+        gone=refs/remotes/$1/${2#refs/heads/}
+        git for-each-ref --format='%(refname)' "$gone" | grep -qxF "$gone" && git update-ref -d "$gone"
+        return 0
       fi ;;
     ?*)
       git_fetch "$1" "$2" && { : > "$(git rev-parse --git-path FETCH_HEAD)"; return 0; }
@@ -178,10 +181,11 @@ resolve() {
     fi
   fi
   if git rev-parse --verify -q "refs/heads/$base" >/dev/null; then
-    if [ $named = 1 ] && [ $has_remote = 1 ]; then why="there is no $remote/$base"
+    if [ $named = 1 ] && [ $has_remote = 1 ]; then why="$remote/$base is not here"
     elif [ $has_remote = 1 ]; then why="$remote has no $base and no default branch"; else why="this repo has no remote $remote"; fi
     echo "Base is the local $base branch, since $why: it may be stale." >&2
     say "refs/heads/$base" "$base"
+    [ $named = 0 ] || ! echo "${said-}" | grep -q 'find remote ref' || return 0
     [ -z "$(git remote)" ] || return 3
     return 0
   fi
@@ -223,11 +227,13 @@ self_test() {
   want 'a single-branch clone finds the default, with a note' "$t/single" origin/main 0 'origin has no develop branch: using origin/main' origin develop
   want 'a base the user named' "$t/clone" origin/release 0 '' --named origin release
   want '   written with its remote' "$t/clone" origin/release 0 '' --named origin origin/release
-  want '   only here: the local branch, exit 3' "$t/clone" feature 3 'since there is no origin/feature' --named origin feature
+  want '   never pushed: the local branch, exit 0' "$t/clone" feature 0 'since origin/feature is not here' --named origin feature
   want '   nowhere: no default stands in, exit 2' "$t/clone" '' 2 'There is no branch develop to measure from' --named origin develop
   g clone -q "$t/up" "$t/offline"
   (cd "$t/offline" && g remote set-url origin "$t/gone")
   want 'a failed fetch keeps the remote ref, with a note, exit 3' "$t/offline" origin/main 3 'Could not fetch origin main' origin main
+  (cd "$t/offline" && g branch mine)
+  want 'offline, a named base only here: exit 3' "$t/offline" mine 3 'since origin/mine is not here' --named origin mine
   want 'offline, a base not here takes the default as it stands, exit 4' "$t/offline" origin/main 4 'there is no origin/develop here: using origin/main' origin develop
   # A failed fetch is confirmed by the last fetch here, when that one brought the base.
   g clone -q "$t/up" "$t/known"
@@ -285,6 +291,9 @@ self_test() {
   mv "$t/off" "$t/up"; (cd "$t/up" && g branch -D work)
   want '   a branch the remote no longer has: exit 0, a line' "$t/narrow" '' 0 'origin has no branch work.' --fetch origin refs/heads/work
   is '   and its ref is gone' "$(in_narrow rev-parse -q --verify refs/remotes/origin/work)" ''
+  (cd "$t/up" && g branch lower && cd "$t/narrow" && g fetch origin +refs/heads/lower:refs/remotes/origin/lower)
+  want '   a name in another letter case' "$t/narrow" '' 0 'origin has no branch Lower.' --fetch origin refs/heads/Lower
+  is '   leaves the ref of the real one' "$(in_narrow for-each-ref --format='%(refname)' refs/remotes/origin/lower)" refs/remotes/origin/lower
   want '   one it never had' "$t/narrow" '' 0 'origin has no branch local-only.' --fetch origin refs/heads/local-only
   (cd "$t/narrow" && g config --unset-all remote.origin.fetch && g config remote.origin.fetch '+refs/tags/*:refs/tags/*')
   want '   with a refspec for tags alone' "$t/narrow" '' 0 '' --fetch origin

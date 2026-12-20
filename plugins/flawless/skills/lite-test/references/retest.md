@@ -80,8 +80,11 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   dispatch's base sha says `base uncertain`). Every read below uses it,
   never the tip of `<base ref>`. When neither the user nor a PR names the
   base, and the bugfix prompts of the record found below name another
-  (`base <x> at merge base`), the first run measured from `<x>`: run item
-  3's `base-ref.sh --named` on it, then read the base sha again.
+  (`base <x> at merge base`), run item 3's `base-ref.sh --named` on
+  `<x>`, read the base sha again, and say on the code-check message:
+  `Base: <x>, as in the last run. To measure from <base>, run again with "base <base>".`
+  On its exit 2, `<x>` is gone: keep item 3's base and say so, never a
+  stop.
 - **A failed fetch** (`remote-fast-forward`): never retry with other
   credentials and never ask for any. Say so, carry on with the refs as
   they stand, and note when the branch's remote ref last moved
@@ -275,7 +278,7 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   or `blocked` is re-tested): in `remote-fast-forward`, when step 0's
   fetch failed and this retest has not paused for a fetch yet, pause,
   asking the user to run
-  `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch> +refs/heads/<base>:refs/remotes/<remote>/<base>`
+  `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>; git fetch <remote> +refs/heads/<base>:refs/remotes/<remote>/<base>`
   in their own terminal (it can usually reach the remote) and say "continue"; on the
   answer their fetch counts as the run's, and the retest restarts at R0
   (item 3's `base-ref.sh` once more, then `<head sha>` and the base sha
@@ -451,11 +454,9 @@ once, as for `local-head`. Then:
   into later commands as the plain value it prints (a shell variable
   set here is empty in a later Bash call), then run
   `git merge --ff-only --no-autostash --no-overwrite-ignore <head sha>`
-  (never a pull of your own: its
-  second fetch could move the head past what the code check read; never
-  without the flags: git would write over a local file it ignores and
-  say nothing; a git before 2.27 refuses `--no-autostash`, so leave that
-  one out there). Zero: the checkout already is the head.
+  (never a pull, and never without the flags, which make git refuse
+  where it would write over a local file; on a git before 2.27, leave
+  out `--no-autostash`). Zero: the checkout already is the head.
 - When `--is-ancestor` fails, R0's anchor check tells the two cases
   apart: the history was rewritten (the anchor is not in `<head sha>`'s
   history): pause with
