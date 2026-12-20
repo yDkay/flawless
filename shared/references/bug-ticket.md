@@ -229,7 +229,7 @@ What a likely match becomes:
 - **Only what this time reproduced**: a run's settled sheet, or a bug seen by hand and reproduced (section 2). A bug seen by hand and not reproduced updates nothing: the hand-over names the draft and what was seen.
 - **The update** starts from the draft as saved (`<home>/bug-tickets/<ref>/ticket.md`), keeps every line of it, and adds this time's facts in its own parts: a symptom in What happens and Actual, steps that differ as `Also seen:` steps under Steps to reproduce, a second line under Where it was seen for this time, the cause, the fix and the prompt's cause when the draft had none. The title and the last line stay as they are. The severity stays, unless this time saw worse damage on the scale: then the worse one, with its clause. An earlier `Seen by hand, not reproduced` line becomes `First seen by hand on ...`, since this time reproduced the bug and the save allows those words only on a bug nobody reproduced.
 - **A contradiction is no update**: when this time's evidence says the opposite of a line of the draft, the draft stays as it is, and the hand-over names the draft and the difference in one sentence, for the user to judge.
-- **The save** is section 8's, under the same reference: the writing check, then `<bt> save --ref <that reference> ...`, which keeps the older text beside the new one (`ticket.<time>.md`). The proof file starts with the lines of the draft's `proof.md`, when it has one, then this time's, so the ticket file lists both. It refuses a draft already in the tracker (a ticket id on record, or a read-back): that one gets a still-happens comment, as the table says.
+- **The save** is section 8's, under the same reference: the writing check, then `<bt> save --ref <that reference> ...`, which keeps the older text beside the new one (`ticket.<time>.md`). It refuses a draft already in the tracker (a ticket id on record, or a read-back): that one gets a still-happens comment, as the table says.
 
 **The still-happens comment** is short, and is also only text to paste. Its first line says, like a ticket's Where it was seen, how the bug was seen this time, and never more than was done. A bug seen by hand is reproduced once before its comment is written, exactly as before a ticket, since "still happens" is a claim:
 
@@ -271,7 +271,7 @@ A draft names what the user can attach, in the hand-over and never inside the de
 - **A clip on request.** One line names the command that records one: `/flawless:bug-video <the title>`, with the ticket id once the ticket has one. For a bug a run found, the command names that run's ticket, since its evidence is in that folder. For a bug reproduced by hand, the line adds the path of the script that reproduced it, as a start. No clip is recorded unless the user asks.
 - A trace is never listed: it holds session cookies.
 
-The screenshots also go to the save, so the ticket file lists them beside the draft: a file in the scratchpad, `proof-<ref>.txt`, one `<absolute path>: <what it shows>` line per screenshot, passed as `--proof`. The proof never enters the description.
+The screenshots also go to the save, so the ticket file lists them beside the draft: a file in the scratchpad, `proof-<ref>.txt`, one `<absolute path>: <what it shows>` line per screenshot, passed as `--proof`. For an update of an earlier draft (section 5), the file starts with the lines of that draft's `proof.md`, when it has one, so the ticket file lists both times' screenshots. The proof never enters the description.
 
 ## 8. The checks, the save, and the hand-over
 

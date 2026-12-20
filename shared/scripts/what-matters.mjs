@@ -33,7 +33,7 @@
 // Reads only, except `approve`, which writes under <project home> alone. Exit 0 ok, 1 a
 // problem (lint problems, a draft that does not pass, a failed case), 2 a usage error.
 // Needs Node 18 or newer and git.
-import { readFileSync, writeFileSync, chmodSync, chownSync, copyFileSync, lstatSync, realpathSync, symlinkSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, chmodSync, chownSync, copyFileSync, lstatSync, realpathSync, symlinkSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmSync, mkdtempSync, utimesSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,7 +106,7 @@ function checkSources(line, needPerson, now) {
     if (!PERSON_KINDS.has(s.kind) && !READ_KINDS.has(s.kind)) return `"${s.kind}" is not a kind of source`;
     const said = saidOn(s);
     const why = said && dayProblem(said, now);
-    if (why) return `${why}: write the day it was said`;
+    if (why) return `${why}: write the day it was said first`;
   }
   if (needPerson && !src.some((s) => PERSON_KINDS.has(s.kind))) return 'needs a person\'s word behind it: an interview, a ruling or a by-design source';
   return null;
@@ -155,7 +155,7 @@ function parseSections(lines, start) {
 function parsePage(file) {
   const text = readFileSync(file, 'utf8');
   const lines = text.split(/\r?\n/);
-  const page = { file, lines, title: null, status: null, statusLine: 0, approved: null, written: null, sha: null, sections: [], areas: [] };
+  const page = { file, lines, title: null, status: null, statusLine: 0, approved: null, written: null, sha: null, sections: [], stray: [], areas: [] };
   let i = 0;
   while (i < lines.length && lines[i].trim() === '') i++;
   const t = /^#\s+What matters here:\s*(\S.*)$/.exec(lines[i] || '');
@@ -172,6 +172,7 @@ function parsePage(file) {
     if (w) { page.written = w[1]; page.sha = w[2]; }
     i++;
   }
+  for (let j = i; j < lines.length && !/^##\s/.test(lines[j]); j++) if (lines[j].trim()) page.stray.push(j + 1);
   page.sections = parseSections(lines, i);
   const idx = page.sections.find((s) => s.name === 'Areas');
   if (idx) {
@@ -186,7 +187,7 @@ function parsePage(file) {
 
 function parseNote(file) {
   const lines = readFileSync(file, 'utf8').split(/\r?\n/);
-  const note = { file, lines, name: null, folders: [], foldersLine: 0, twice: [], depth: null, depthLine: 0, depthText: '', words: '', sections: [] };
+  const note = { file, lines, name: null, folders: [], foldersLine: 0, twice: [], stray: [], depth: null, depthLine: 0, depthText: '', words: '', sections: [] };
   let i = 0;
   while (i < lines.length && lines[i].trim() === '') i++;
   const t = /^#\s+(\S.*)$/.exec(lines[i] || '');
@@ -199,7 +200,8 @@ function parseNote(file) {
     const d = /^Depth:\s*(\S+)\s*(.*)$/.exec(lines[j]);
     if (d) { if (note.depthLine) note.twice.push({ name: 'Depth:', line: j + 1 }); note.depth = d[1]; note.depthLine = j + 1; note.depthText = lines[j]; }
     const w = /^Words:\s*(.*)$/.exec(lines[j]);
-    if (w) note.words = w[1].trim();
+    if (w) { if (note.words) note.twice.push({ name: 'Words:', line: j + 1 }); note.words = [note.words, w[1].trim()].filter(Boolean).join(', '); }
+    if (!f && !d && !w && lines[j].trim()) note.stray.push(j + 1);
   }
   note.sections = parseSections(lines, firstSection);
   return note;
@@ -212,6 +214,7 @@ function listNotes(dir) {
 
 // ---------- lint ----------
 
+const STRAY = 'a line above the first section, where no run reads it: put it under its "## " heading';
 function lintOnce(sections, file, problems) {
   sections.forEach((s, k) => {
     const first = sections.findIndex((x) => x.name === s.name);
@@ -268,6 +271,7 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null, now = today() 
     else if (k < at) problems.push(`${pageFile}:${page.sections[k].line}: "## ${want}" is out of order (${PAGE_SECTIONS.join(', ')})`);
     else at = k;
   }
+  for (const l of page.stray) problems.push(`${pageFile}:${l}: ${STRAY}`);
   lintOnce(page.sections, pageFile, problems);
   for (const s of page.sections) {
     if (!PAGE_SECTIONS.includes(s.name)) { problems.push(`${pageFile}:${s.line}: "## ${s.name}" is not a section of the page`); continue; }
@@ -303,6 +307,7 @@ function lintSet(pageFile, areasDir, { draft = false, ref = null, now = today() 
       if (why && (n.depth !== 'normal' || sourcesOf(n.depthText))) problems.push(`${f}:${n.depthLine}: ${why}`);
     }
     for (const t of n.twice) problems.push(`${f}:${t.line}: a second "${t.name}" line: keep one`);
+    for (const l of n.stray) problems.push(`${f}:${l}: ${STRAY}`);
     lintOnce(n.sections, f, problems);
     for (const s of n.sections) {
       if (!NOTE_SECTIONS.includes(s.name)) { problems.push(`${f}:${s.line}: "## ${s.name}" is not a section of an area note (${NOTE_SECTIONS.join(', ')})`); continue; }
@@ -500,7 +505,7 @@ function cmdApprove(o) {
 // ---------- gain ----------
 
 const TALLY = /\*\*Page tally:\*\*\s*cases added (\d+); found by them (\d+) Blocker, (\d+) Serious, (\d+) Minor; ranks using the page (\d+); intended calls (\d+); held back (\d+); marked low (\d+); put back (\d+); proposed (\d+); grounded by a rule (\d+)/;
-const READ = /\*\*Page:\*\*[^\n]*\bapproved (\d{4}-\d{2}-\d{2})/;
+const READ = /^\*\*Page:\*\*[^\n]*\bapproved (\d{4}-\d{2}-\d{2})/m;
 const MISSED = /\((missed in (?:the|my) first pass|missed in an earlier round)\)\s*$/;
 
 function cmdGain(o) {
@@ -742,6 +747,12 @@ ${body}
     bad('a second section of one name is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.', `\n## Must hold\n${ruleLine}\n`)), 'a second "## Must hold"');
     bad('a section named one level down is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`', 'normal', `- none yet\n\n### Must hold\n${ruleLine}`)), '"### Must hold" sits inside "What matters"');
     bad('a second Folders line is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/admin/`\nFolders: `src/common/`', 'light (interview: owner, 2026-11-10)')), 'a second "Folders:" line');
+    bad('a second section of one name in a note is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`', 'normal', '- none yet\n\n## What matters\n- none yet')), 'invoice-pdf.md:10: a second "## What matters"');
+    bad('a second Depth line is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`\nDepth: deep (interview: owner, 2026-11-10)', 'normal')), 'a second "Depth:" line');
+    bad('a second Words line is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`\nWords: pdf', 'normal')), 'a second "Words:" line');
+    bad('a rule above the first section of the page is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace('## The product', `### Must hold\n${ruleLine}\n\n## The product`)), 'what-matters.md:5: a line above the first section');
+    bad('a rule above the first section of a note is a problem', (d) => put(path.join(d, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`', 'normal').replace('## What matters', `${ruleLine}\n\n## What matters`)), 'invoice-pdf.md:7: a line above the first section');
+    bad('a bad day on a line that needs a person\'s word is a problem', (d) => put(path.join(d, PAGE), page('Draft, not approved.').replace('(interview: product manager, 2026-11-10)', '(interview: product manager, 2026-11-31)')), '2026-11-31 is not a day of the calendar');
     bad('a light area from code alone is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/admin/`', 'light (history: no commits in a year)')), 'needs a person\'s word');
     bad('a folder that does not exist is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/gone/`', 'light (interview: owner, 2026-11-10)')), 'does not exist at');
     bad('a wildcard folder is a problem', (d) => put(path.join(d, 'areas/old-admin.md'), note('Old admin', '`src/adm*/`', 'light (interview: owner, 2026-11-10)')), 'wildcard');
@@ -778,13 +789,14 @@ ${body}
     ok('and due the day after', /RULE due \| said 2026-11-10 \| page/.test(r.out), r.out);
     const aheadHome = path.join(tmp, 'qa', 'ahead');
     writeSet(aheadHome, 'Approved 2026-11-12.');
-    put(path.join(aheadHome, PAGE), page('Approved 2026-11-12.', '\n## Must hold\n- Said tomorrow. (ruling: 2026-12-02)\n- Said never. (ruling: 2026-02-31)\n- Said in a thousand years. (ruling: 3026-01-05)\n- Said again. (ruling: 3026-01-05; ruling: 2026-11-30)\n'));
+    put(path.join(aheadHome, PAGE), page('Approved 2026-11-12.', '\n## Must hold\n- Said tomorrow. (ruling: 2026-12-02)\n- Said in two days. (ruling: 2026-12-03)\n- Said never. (ruling: 2026-02-31)\n- Said in a thousand years. (ruling: 3026-01-05)\n- Said again. (ruling: 3026-01-05; ruling: 2026-11-30)\n'));
     r = run(['match', '--home', aheadHome, '--today', '2026-12-01'], repo);
     ok('an approved page with a bad line still reads: every rule is shown, a date nobody said it on makes none fresh, and each is warned of',
-      r.code === 0 && /^PAGE: /.test(r.out) && /RULE fresh \| said 2026-11-10 \| page \| One shop/.test(r.out) && /RULE fresh \| said 2026-12-02 \| page \| Said tomorrow/.test(r.out) && /RULE due \| said with no date \| page \| Said never/.test(r.out)
+      r.code === 0 && /^PAGE: /.test(r.out) && /RULE fresh \| said 2026-11-10 \| page \| One shop/.test(r.out) && /RULE fresh \| said 2026-12-02 \| page \| Said tomorrow/.test(r.out) && /RULE due \| said with no date \| page \| Said in two days/.test(r.out) && /RULE due \| said with no date \| page \| Said never/.test(r.out)
       && /RULE due \| said with no date \| page \| Said in a/.test(r.out) && /RULE fresh \| said 2026-11-30 \| page \| Said again/.test(r.out) && /WARN: .*a second "## Must hold"/.test(r.out) && /WARN: .*3026-01-05 is still to come/.test(r.out), r.out);
     put(path.join(aheadHome, 'areas/invoice-pdf.md'), note('Invoice PDF', '`src/billing/pdf/`\nFolders: `src/common/`', 'normal', '- none yet\n\n### Must hold\n- Pages are numbered. (ruling: 2026-11-30)\n\n### Notes\n- Printed on A4. (ruling: 2026-11-30)'));
     r = run(['match', '--home', aheadHome, '--range', `${baseSha}...HEAD`, '--today', '2026-12-01'], repo);
+    ok('two Folders lines of an approved note both count', /AREA Invoice PDF \| normal \| .* \| touched: 2 files/.test(r.out) && /OUTSIDE: 0 changed files/.test(r.out), r.out);
     ok('a rule under "### Must hold" of an approved note is shown, and the line after the next heading is not', r.code === 0 && /RULE fresh \| said 2026-11-30 \| Invoice PDF \| Pages are numbered/.test(r.out) && !/RULE .*Printed on A4/.test(r.out) && /WARN: .*"### Must hold" sits inside/.test(r.out) && /WARN: .*a second "Folders:" line/.test(r.out), r.out);
     r = run(['match', '--home', home, '--range', `${baseSha}...HEAD`], repo);
     const haveSizer = existsSync(path.join(HERE, 'diff-size.sh'));
@@ -822,9 +834,12 @@ ${body}
 
     const block = (approved, n, extra = '') => `# x\n${extra}\n## What-matters page\n**Page:** \`x\`, approved ${approved}; notes read: none.\n**Page tally:** cases added ${n}; found by them 0 Blocker, 0 Serious, 0 Minor; ranks using the page 0; intended calls 0; held back 0; marked low 0; put back 0; proposed 0; grounded by a rule 0\n`;
     put(path.join(home, 'tickets/PROJ-4/reports/report-1111111.md'), block('2026-01-05', 90, '### 🟡 3. Old (missed in the first pass)\n'));
+    const noLine = path.join(home, 'tickets/PROJ-6/reports/report-3333333.md');
+    put(noLine, block('', 50).replace(/^\*\*Page:.*\n/m, '').replace('# x', '# x\n- **Page:** covered: "Invoices, approved 2099-01-01"'));
+    utimesSync(noLine, new Date(2026, 0, 5), new Date(2026, 0, 5));
     put(path.join(home, 'tickets/PROJ-5/reports/report-2222222.md'), block(today(), 4, '### 🟡 8. A label (missed in the first pass)\n\n## Audited verdict list\n\n8. 🟡 The label (missed in the first pass)\n'));
     r = run(['gain', '--home', home], repo);
-    ok('gain counts the runs of the page as last approved, and an earlier page\'s on a line of their own', /GAIN: 3 runs read the page/.test(r.out) && /TOTAL\t\t\t7\t/.test(r.out) && /EARLIER PAGES: 1 run read .*cases added 90/.test(r.out), r.out);
+    ok('gain counts the runs of the page as last approved, and an earlier page\'s on a line of their own', /GAIN: 3 runs read the page/.test(r.out) && /TOTAL\t\t\t7\t/.test(r.out) && /EARLIER PAGES: 2 runs read .*cases added 140/.test(r.out), r.out);
     ok('gain counts a missed defect once, however often its record names it', /MISSED: 2 defects/.test(r.out), r.out);
 
     // size

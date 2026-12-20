@@ -150,8 +150,8 @@ function readText(file, what) {
   return readFileSync(p, 'utf8');
 }
 
-// No text is ever overwritten: the one that stands is copied beside itself under the time it was written,
-// with -2, -3 ... when that name is taken.
+// A save never overwrites the text that stands: it is copied beside itself under the time it was written,
+// with -2, -3 ... when that name is taken. (Two saves of one reference at the same moment can still lose one.)
 function keepEarlier(file) {
   if (!existsSync(file)) return;
   const d = new Date(statSync(file).mtimeMs);
@@ -340,7 +340,7 @@ function gitRoot() {
 // Markup, spacing, pictures and attachments aside: what a tracker changes when it stores and returns a text.
 // What is inside inline code is text as it stands, and so is a `_` or `*` inside a word (order_id): a tracker
 // keeps those, so a difference there is an edit.
-const CODE = /(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)|\{\{(.+?)\}\}(?!\})/g;
+const CODE = /(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)|\\?\{\{(.+?)\}\}(?!\})/g;
 const oneSpace = (s) => s.replace(/\s+/g, ' ').trim();
 
 function plainLine(raw) {
@@ -376,10 +376,16 @@ function normalLines(text) {
 
 function compareTexts(draft, pasted) {
   const a = normalLines(draft);
-  const b = normalLines(pasted);
-  // A text that came back with no code marks at all is also read against the draft without its own.
-  const bare = pasted.includes('`') ? a : normalLines(draft.replace(/`/g, ''));
-  if ([a, bare].some((l) => l.join(' ') === b.join(' '))) return { same: true, draftOnly: [], pastedOnly: [] };
+  // Old Jira marks code with {{ }} and may escape the marks and what is inside, so there it is also read with the
+  // escapes undone. A text that came back with no code marks at all is also read against the draft without its own.
+  const braces = (t) => t.replace(/\\/g, '').split('{{').length;
+  const jira = braces(pasted) > braces(draft);
+  const back = jira ? pasted.replace(/\\([{}])/g, '$1') : pasted;
+  const b = normalLines(back);
+  const wiki = jira ? normalLines(back.replace(/\{\{(.+?)\}\}(?!\})/g, (m) => m.replace(/\\([\\[\]*_+^~?|!-])/g, '$1'))) : b;
+  const bare = jira || pasted.includes('`') ? a : normalLines(draft.replace(/`/g, ''));
+  const one = (l) => l.join(' ');
+  if (one(a) === one(b) || one(a) === one(wiki) || one(bare) === one(b)) return { same: true, draftOnly: [], pastedOnly: [] };
   const setA = new Set(a);
   const setB = new Set(b);
   const draftOnly = a.filter((l) => !setB.has(l));
@@ -868,6 +874,13 @@ function selfTest() {
   same('a paste as plain text, escaped whole', literal.replace(/[\\*`{}-]/g, '\\$&'));
   same('a ruled line drawn with another mark', literal.replace('---', '* * *'));
   same('a text whose code marks are all gone', literal.replace(/`/g, ''));
+  const jira = literal.replace(/`([^`]+)`/g, '{{$1}}');
+  same('old Jira code', jira);
+  same('old Jira code with its marks escaped', jira.replace(/\{\{(?=A_B|a\*b)/g, '\\{{'));
+  same('old Jira code with a name escaped in it', jira.replace('A_B', 'A\\_B').replace('a*b', 'a\\*b'));
+  for (const [code, to] of [['__typename', 'typename'], ['*.ts', '.ts'], ['^\\d+\\.$', '^\\d+.$']]) {
+    check(`compare: old Jira code ${code} cut to ${to} is an edit`, compareTexts(`Read \`${code}\`.`, `Read {{${code}}}.`).same && !compareTexts(`Read \`${code}\`.`, `Read {{${to}}}.`).same);
+  }
   same('bold written the other way against a name', literal.replace('**Cause:** `A_B`', '*Cause:* `A_B`'));
   check('compare: italics beside an address are markup', compareTexts('_for_<a@one.test>', '*for*<a@one.test>').same);
   check('compare: a space written as a code is unchanged', compareTexts('   - one step', '&#x20;  \\- one step').same);
@@ -888,6 +901,8 @@ function selfTest() {
   }
   const texts = (name) => readdirSync(kept).filter((f) => f.startsWith(name)).map((f) => readFileSync(path.join(kept, f), 'utf8')).join('\n');
   check('four saves in one second keep four texts and four proof lists', [1, 2, 3, 4].every((n) => texts('ticket').includes(`Revision ${n}.`) && texts('proof').includes(`revision ${n}`)), readdirSync(kept).join(' '));
+  for (const n of [1, 2]) run(['compare', '--home', home, '--ref', kref, '--description', put('kb.md', `Returned ${n}.`), '--again', '--today', day]);
+  check('a second read-back keeps the first', [1, 2].every((n) => texts('read-back').includes(`Returned ${n}.`)), readdirSync(kept).join(' '));
   run(['mark', '--home', home, '--ref', kref, 'dropped', '--today', day]);
 
   // mark: the user's word wins
