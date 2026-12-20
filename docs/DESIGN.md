@@ -168,7 +168,8 @@ changing one.
   of either test skill, started clean or dirty, is identified by its
   branch, its HEAD and what its working tree holds
   (`scripts/tree-id.mjs`), so an edit nobody committed, or a new
-  untracked file, is caught like a moved HEAD: heavy-test holds for the
+  untracked file, or one more edit in a submodule, is caught like a
+  moved HEAD: heavy-test holds for the
   user, and lite-test pauses for it once. Only an edit that can change
   what the app does stops a run: files a tool or the app wrote, docs,
   tests and CI files are left out by name, and the report lists them. An
