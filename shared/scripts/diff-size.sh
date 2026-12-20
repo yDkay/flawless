@@ -4,6 +4,7 @@
 #   diff-size.sh <range>                                   e.g. <base sha>...HEAD, or <anchor>..HEAD
 #   diff-size.sh --list <range>                            also print each counted file with its lines
 #   diff-size.sh --commits <anchor> <base-ref> [<head>]    only the branch's own commits since <anchor>
+#   diff-size.sh --self-test
 #
 # Counts the files and the changed lines (added plus deleted) of
 # `git diff --numstat <range>`, leaving out what is not source: lockfiles,
@@ -13,15 +14,59 @@
 #
 #   source files <n>, changed lines <n> (+<a> -<b>); left out <k> files (<why>)
 #
-# --commits sums `git log --no-merges --numstat <anchor>..<head> ^<base-ref>`
-# per file instead (<head> is HEAD unless given, for example the remote head
-# before a fast-forward), so a merge from the base branch adds nothing: a
-# retest sizes the developer's own commits since the report it is anchored on.
-# A file two commits touched is one file, with both commits' lines.
+# --commits sums `git log --numstat <anchor>..<head> ^<base-ref>` per file
+# instead (<head> is HEAD unless given, for example the remote head before a
+# fast-forward): a retest sizes the developer's own commits since the report it
+# is anchored on. A file two commits touched is one file, with both commits'
+# lines. A merge counts only for what was changed by hand in it (git's
+# --diff-merges=remerge: its files against the merge git makes of its parents),
+# so a clean merge from the base branch adds nothing, and a conflict resolved by
+# hand counts, its marker lines too. When git cannot show that (before 2.36, a
+# merge of three branches or more), the merges are left out and a line on stderr
+# names them: the delta is then never empty.
 #
 # Run it from inside the repo. Reads only. Works with the awk and sed of
 # macOS and of common Linux systems.
 set -euo pipefail
+
+if [ "${1:-}" = --self-test ]; then
+  me=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0
+  for v in $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
+  g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=qa -c user.email=qa@localhost "$@" >/dev/null 2>&1; }
+  fee() { printf '%s\n' "$1" 1 2 3 4 5 6 7 8 "${2:-9}" > fee.js; }
+  add() { echo "$1" > "$1"; g add -A; g commit -m "$1"; }
+  settle() { fee "$@"; g add -A; g commit -m merge; }
+  # want <name> <source files> <text wanted on stderr, '' for none> <what main does> <what the branch does>,
+  # on a branch tested at `fee = cents / 10`
+  want() {
+    rm -rf "$t/r"; g init "$t/r"; cd "$t/r"; g checkout -b main; fee 'fee = cents'; g add -A; g commit -m base
+    g checkout -b work; fee 'fee = cents / 10'; g commit -am tested; a=$(git rev-parse HEAD)
+    g checkout main; eval "$4"; g checkout work; eval "$5"
+    got=$(bash "$me" --commits "$a" main 2>"$t/err") || got="exit $?"; err=$(cat "$t/err"); cd "$t"
+    case "$got" in "source files $2, "*"; left out 0 files")
+      if [ -z "$3" ]; then [ -n "$err" ] || { echo "ok   $1"; return; }
+      else case "$err" in *"$3"*) echo "ok   $1"; return ;; esac; fi ;;
+    esac
+    echo "FAIL $1: $got $err"; bad=1
+  }
+  same="fee 'fee = cents * 1'; g commit -am same"
+  by_hand="g merge --no-commit --no-ff main || :; settle 'fee = cents / 100'"
+  want 'a conflict resolved by hand counts' 1 '' "$same" "$by_hand"
+  want 'so does one settled by the side of the base' 1 '' "$same" "g merge main || :; settle 'fee = cents * 1'"
+  want 'and a line edited in a merge with no conflict' 1 '' 'add other.js' "$by_hand"
+  want 'a clean merge of the base adds nothing, in the same file too' 0 '' "add other.js; fee 'fee = cents' nine; g commit -am far" 'g merge --no-edit main'
+  want 'nor to the commits of the branch' 1 '' 'add other.js' 'g merge --no-edit main; add own.js'
+  want 'another branch merged in counts once, by its commits' 2 '' : 'g checkout -b kid; add kid.js; g checkout work; add own.js; g merge --no-edit kid'
+  want 'a commit that changes nothing is an empty delta' 0 '' : 'g commit --allow-empty -m again'
+  want 'a merge of three branches is named' 3 'git show --cc' : 'g checkout -b k1; add k1.js; g checkout -b k2 work; add k2.js; g checkout work; add own.js; g merge --no-edit k1 k2'
+  mkdir "$t/bin"; printf '#!/bin/sh\nfor a; do [ "$a" != --diff-merges=remerge ] || { echo "fatal: unknown value" >&2; exit 128; }; done\nexec "%s" "$@"\n' "$(command -v git)" > "$t/bin/git"; chmod +x "$t/bin/git"
+  PATH=$t/bin:$PATH
+  want 'on a git before 2.36 the merges are named' 1 'git show --cc' "$same" "$by_hand; add own.js"
+  want '   and with none, nothing is said' 1 '' : 'add own.js'
+  [ $bad = 0 ] && echo 'all passed'
+  exit $bad
+fi
 
 list=0
 commits=0
@@ -33,7 +78,7 @@ while :; do
   esac
 done
 range=${1:-}
-[ -n "$range" ] || { sed -n '4,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ -n "$range" ] || { sed -n '4,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 skip_re='(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|npm-shrinkwrap\.json|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|pdm\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|mix\.lock|go\.sum|packages\.lock\.json)$|\.snap$|(^|/)(__generated__|generated|dist|build|coverage|\.next|\.nuxt|\.turbo|\.svelte-kit)/|\.generated\.|\.gen\.[jt]sx?$|\.min\.(js|css)$|\.map$|\.(png|jpe?g|gif|webp|avif|ico|svg|bmp|tiff?|pdf|docx?|xlsx?|pptx?|odt|rtf|woff2?|ttf|otf|eot|mp3|mp4|mov|webm|m4v|wav|zip|gz|tgz|tar|7z|traineddata|wasm|node|so|dylib|dll|exe|bin)$'
 
@@ -47,14 +92,23 @@ new_path='
     return p
   }'
 
+tmp=$(mktemp "${TMPDIR:-/tmp}/diff-size.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
 if [ "$commits" -eq 1 ]; then
   base=${2:-}
   [ -n "$base" ] || { sed -n '6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
   head=${3:-HEAD}
+  own() { git -c core.quotePath=false -c merge.conflictStyle=merge log "$1" --numstat --format= "$range..$head" "^$base"; }
+  # git can fail at it and exit 0, and it skips a merge of three branches or more
+  if ! raw=$(own --diff-merges=remerge 2>"$tmp") || [ -s "$tmp" ] || [ -n "$(git rev-list --min-parents=3 "$range..$head" "^$base")" ]; then
+    raw=$(own --no-merges)
+    merges=$(git log --merges --format=%h "$range..$head" "^$base" | tr '\n' ' ')
+    [ -z "$merges" ] || echo "Git cannot show what these merges changed by hand, so the size leaves them out: ${merges}(read the delta with --no-merges in place of --diff-merges=remerge, and each of these with git show --cc)" >&2
+  fi
   # one numstat line per file (by its new path, so a file renamed in one commit and edited in
   # another is one file): added and deleted summed over the commits; a binary change in any
   # commit keeps the file marked binary
-  numstat=$(git -c core.quotePath=false log --no-merges --numstat --format= "$range..$head" "^$base" | awk -F'\t' "$new_path"'
+  numstat=$(printf '%s\n' "$raw" | awk -F'\t' "$new_path"'
     NF >= 3 {
       p = new_path()
       if (!(p in seen)) { seen[p] = 1; order[++n] = p }
@@ -67,12 +121,10 @@ fi
 [ -n "$numstat" ] || { echo "source files 0, changed lines 0 (+0 -0); left out 0 files"; exit 0; }
 
 paths=$(printf '%s\n' "$numstat" | cut -f3-)
-lfsfile=$(mktemp "${TMPDIR:-/tmp}/diff-size.XXXXXX")
-trap 'rm -f "$lfsfile"' EXIT
-printf '%s\n' "$paths" | git -c core.quotePath=false check-attr --stdin filter 2>/dev/null | awk -F': ' '$3 == "lfs" { print $1 }' > "$lfsfile" || true
+printf '%s\n' "$paths" | git -c core.quotePath=false check-attr --stdin filter 2>/dev/null | awk -F': ' '$3 == "lfs" { print $1 }' > "$tmp" || true
 
 # the regex goes through the environment: `awk -v` would eat its backslashes
-printf '%s\n' "$numstat" | SKIP_RE="$skip_re" awk -F'\t' -v lfsfile="$lfsfile" -v list="$list" '
+printf '%s\n' "$numstat" | SKIP_RE="$skip_re" awk -F'\t' -v lfsfile="$tmp" -v list="$list" '
   BEGIN { re = ENVIRON["SKIP_RE"]; while ((getline line < lfsfile) > 0) if (line != "") islfs[line] = 1 }
   {
     a = $1; d = $2; q = $3

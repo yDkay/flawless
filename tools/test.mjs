@@ -40,6 +40,7 @@ const SELF_TESTS = [
   { file: 'shared/scripts/bug-ticket.mjs', flag: '--self-test' },
   { file: 'shared/scripts/change-history.sh', flag: '--self-test' },
   { file: 'shared/scripts/copy-file.sh', flag: '--self-test' },
+  { file: 'shared/scripts/diff-size.sh', flag: '--self-test' },
   { file: 'shared/scripts/fetch-media.mjs', flag: '--self-test' },
   { file: 'shared/scripts/prune-traces.sh', flag: '--self-test' },
   { file: 'shared/scripts/kept-helpers.mjs', flag: '--self-test' },

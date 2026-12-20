@@ -211,10 +211,14 @@ needs both a code finding from a fresh subagent and a runtime re-test.
 
 ## R1. The delta and the developer's notes
 
-- **The delta** is the branch's own commits since the anchor:
-  `git log --no-merges --format='%h %aI %an %s' <anchor>..<head sha> ^<base sha>`
-  (a merge from the base adds nothing). Its size:
+- **The delta** is the branch's own commits since the anchor, a merge
+  only for what was changed by hand in it (a conflict resolved, a line
+  edited):
+  `git log --diff-merges=remerge --name-status --format='%h %aI %an %s' <anchor>..<head sha> ^<base sha>`
+  (a merge with no file under it adds nothing). Its size:
   `bash "<skill>/scripts/diff-size.sh" --commits <anchor> <base sha> <head sha>`.
+  A line it prints on stderr says how to read the merges git cannot show
+  this way: do so, and pass it to each dispatch that reads the delta.
   With R0's base uncertain, base commits merged into the branch after
   its fork may count in; say so in one line. In
   `local-head` with a dirty tree, the uncommitted edits
@@ -264,7 +268,8 @@ needs both a code finding from a fresh subagent and a runtime re-test.
   against is `set aside`, with the record's words, and the rest stand
   for this round's new findings. Each result goes on the code-check
   message.
-- **Empty delta.** With no note (a quoted outcome line of the fix
+- **Empty delta**: the size reads `source files 0` and `left out 0 files`,
+  with nothing on stderr. With no note (a quoted outcome line of the fix
   chain counts as one here, so a group the chain left `not reproduced`
   or `blocked` is re-tested): in `remote-fast-forward`, when step 0's
   fetch failed and this retest has not paused for a fetch yet, pause,
@@ -294,7 +299,7 @@ options, and go on only on a yes to the retest.
 one message, general-purpose, on the session's model (SKILL.md,
 Model), before the
 checkout moves or any browser opens. They read the delta through git
-refs at the fixed head (`git log -p --no-merges <anchor>..<head sha> ^<base sha>`,
+refs at the fixed head (`git log -p --diff-merges=remerge <anchor>..<head sha> ^<base sha>`,
 `git show <head sha>:<path>`), never the working tree, except the
 uncommitted edits R1 named.
 
