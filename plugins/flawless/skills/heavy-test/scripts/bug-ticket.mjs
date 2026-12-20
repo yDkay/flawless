@@ -37,7 +37,8 @@
 //       Records the tracker id of a pasted draft.
 //   bug-ticket.mjs compare --home <project home> --ref <ref> --description <file>
 //         [--title <text> | --title-file <file>] [--id <tracker id>] [--again]
-//       Compares the pasted text with the draft, markup and spacing aside, and records
+//       Compares the pasted text with the draft, markup and spacing aside (inline code, and a `_`
+//       or `*` inside a word, are text, not markup), and records
 //       `unchanged` or `changed` with what differs. A draft is judged once; --again judges it
 //       anew. Prints `UNCHANGED: ...` or `CHANGED: ...`, then the `STREAK:` line, and
 //       `BAR MET NOW: ...` when this verdict is the one that reaches the bar.
@@ -54,7 +55,7 @@
 //
 // Writes only under <project home>/bug-tickets. Exit 0 ok, 1 a refused draft or a failed
 // case, 2 a usage error. Needs Node 18 or newer.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,6 +148,19 @@ function readText(file, what) {
   const p = path.resolve(expandHome(file));
   if (!existsSync(p)) throw new Usage(`no such ${what} file: ${p}`);
   return readFileSync(p, 'utf8');
+}
+
+// No text is ever overwritten: the one that stands is copied beside itself under the time it was written,
+// with -2, -3 ... when that name is taken.
+function keepEarlier(file) {
+  if (!existsSync(file)) return;
+  const d = new Date(statSync(file).mtimeMs);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  for (let n = 1; ; n++) {
+    const to = file.replace(/\.md$/, `.${stamp}${n > 1 ? `-${n}` : ''}.md`);
+    try { writeFileSync(to, readFileSync(file), { flag: 'wx' }); return; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
 }
 
 // ---------- the records: one event per line, never rewritten ----------
@@ -324,31 +338,48 @@ function gitRoot() {
 // ---------- comparing a pasted text with its draft ----------
 
 // Markup, spacing, pictures and attachments aside: what a tracker changes when it stores and returns a text.
+// What is inside inline code is text as it stands, and so is a `_` or `*` inside a word (order_id): a tracker
+// keeps those, so a difference there is an edit.
+const CODE = /(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)|\{\{(.+?)\}\}(?!\})/g;
+const oneSpace = (s) => s.replace(/\s+/g, ' ').trim();
+
+function plainLine(raw) {
+  const codes = [];
+  const keep = (m, ticks, code, wiki) => `\uE000${codes.push(oneSpace(code ?? wiki)) - 1}\uE001`;
+  if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(raw.replace(/\\/g, ''))) return ''; // a ruled line, whichever mark draws it
+  const line = raw.replace(CODE, keep)
+    .replace(/\\\s*$/, '') // a hard line break
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1') // an escape; then the code a tracker escaped whole
+    .replace(CODE, keep)
+    .replace(/&(?:#x20|nbsp);/g, ' ')
+    .replace(/^\s*(?:#{1,6}\s+|h[1-6]\.\s+)/, '')
+    .replace(/^\s*>+\s?/, '')
+    .replace(/^\s*(?:[-*+#]+|\d+[.)])\s+/, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/<img\b[^>]*>/gi, ' ')
+    .replace(/![^|\s!]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm)(?:\|[^!]*)?!/gi, ' ')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '$1')
+    .replace(/<(https?:\/\/[^>\s]+|[^<>\s@]+@[^<>\s@]+)>/g, '\uE002$1\uE002') // \uE002: a mark stood here, so a word ends here
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/…/g, '...')
+    .replace(/(^|\s):[a-z0-9_+-]+:(?=\s|$)/g, '$1')
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/\*{2,}|~{2,}|`+|\{\{|\}\}/g, '\uE002')
+    .replace(/(?<![\p{L}\p{N}*_])[*_]+(?=[^\s*_])|(?<=[^\s*_])[*_]+(?![\p{L}\p{N}*_])|\uE002/gu, '');
+  return oneSpace(line.replace(/\uE000(\d+)\uE001/g, (m, i) => codes[i]));
+}
+
 function normalLines(text) {
-  let t = String(text).normalize('NFKC').replace(/\r\n?/g, '\n');
-  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
-  t = t.replace(/<img\b[^>]*>/gi, ' ');
-  t = t.replace(/![^|\s!]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm)(?:\|[^!\n]*)?!/gi, ' ');
-  t = t.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '$1');
-  t = t.replace(/<(https?:\/\/[^>\s]+)>/g, '$1');
-  t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
-  t = t.replace(/(^|\s):[a-z0-9_+-]+:(?=\s|$)/gm, '$1');
-  t = t.replace(/\p{Extended_Pictographic}|️|‍/gu, ' ');
-  return t.split('\n').map((raw) => {
-    let line = raw.replace(/^\s*(?:#{1,6}\s+|h[1-6]\.\s+)/, '');
-    line = line.replace(/^\s*>+\s?/, '');
-    line = line.replace(/^\s*(?:[-*+#]+|\d+[.)])\s+/, '');
-    line = line.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1');
-    line = line.replace(/\{\{|\}\}/g, '');
-    line = line.replace(/[*_~`]+/g, '');
-    return line.replace(/\s+/g, ' ').trim();
-  }).filter(Boolean);
+  // Not NFKC: it would make 10\u00b2 and 102 one text. Characters nobody sees go.
+  const t = String(text).normalize('NFC').replace(/\r\n?/g, '\n').replace(/[\u00AD\u200B-\u200D\u2060\uFE0E\uFE0F\uFEFF\uE000-\uE002]/g, '');
+  return t.split('\n').map(plainLine).filter(Boolean);
 }
 
 function compareTexts(draft, pasted) {
   const a = normalLines(draft);
   const b = normalLines(pasted);
-  if (a.join(' ') === b.join(' ')) return { same: true, draftOnly: [], pastedOnly: [] };
+  // A text that came back with no code marks at all is also read against the draft without its own.
+  const bare = pasted.includes('`') ? a : normalLines(draft.replace(/`/g, ''));
+  if ([a, bare].some((l) => l.join(' ') === b.join(' '))) return { same: true, draftOnly: [], pastedOnly: [] };
   const setA = new Set(a);
   const setB = new Set(b);
   const draftOnly = a.filter((l) => !setB.has(l));
@@ -526,17 +557,11 @@ function cmdSave(opts) {
 
   const name = kind === 'ticket' ? 'ticket.md' : 'comment.md';
   const file = path.join(folder, name);
-  if (existsSync(file)) {
-    // A draft is never overwritten: the earlier text moves aside under its time.
-    const d = new Date(statSync(file).mtimeMs);
-    const p2 = (n) => String(n).padStart(2, '0');
-    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
-    writeFileSync(path.join(folder, name.replace('.md', `.${stamp}.md`)), readFileSync(file));
-  }
+  keepEarlier(file);
   const head = kind === 'ticket' ? fields.map(([k, v]) => `${k}: ${v}`) : [`For: ${opts.for}`, ...fields.map(([k, v]) => `${k}: ${v}`)];
   writeFileSync(file, `${head.join('\n')}\n\n${description}\n`);
   // The proof stays on this machine, beside the draft, never inside it: the ticket file lists it.
-  if (proofText) writeFileSync(path.join(folder, 'proof.md'), proofText);
+  if (proofText) { keepEarlier(path.join(folder, 'proof.md')); writeFileSync(path.join(folder, 'proof.md'), proofText); }
   appendEvent(home, { date: today(opts), ref, event: 'drafted', kind, id: kind === 'comment' ? opts.for : '', severity: opts.severity, seen: opts.seen, text: title });
   console.log(`SAVED: ${file}`);
   console.log(toLogLine(home));
@@ -661,6 +686,7 @@ function cmdCompare(opts) {
   const id = opts.id ? oneLine(opts.id) : d.id;
   const state = what.length ? 'changed' : 'unchanged';
   const folder = path.join(home, FOLDER, ref);
+  keepEarlier(path.join(folder, 'read-back.md'));
   writeFileSync(path.join(folder, 'read-back.md'), `${title !== undefined ? `Title: ${oneLine(title)}\n` : ''}Read back: ${today(opts)}${id ? `, ${id}` : ''}\n\n${pasted.replace(/\s+$/, '')}\n`);
   appendEvent(home, { date: today(opts), ref, event: state, kind: d.kind, id, text: what.join('; ') });
   const name = `${ref}${id ? ` (${id})` : ''}`;
@@ -831,6 +857,39 @@ function selfTest() {
   check('save never rewrites a draft that was pasted into the tracker', r.code === 1 && r.out.includes(`REFUSED: ${day}-1 is already in the tracker as GYM-300`)
     && readdirSync(path.join(home, FOLDER, `${day}-1`)).filter((f) => /^ticket\.\d{8}-\d{6}\.md$/.test(f)).length === 1, r.out);
 
+  // compare: what a tracker does to a text, and what only a person does
+  const literal = '**Cause:** `A_B` is read as `a*b`, so order_id 10\u00b2 and <b> stay.\n**Suggested fix:** match `^\\d+\\.$` in `{{ user_name }}`.\n\n---\n\n- one';
+  const same = (name, text) => check(`compare: ${name} is unchanged`, compareTexts(literal, text).same, JSON.stringify(compareTexts(literal, text)));
+  const differs = (name, from, to) => check(`compare: ${name} is an edit`, literal.includes(from) && !compareTexts(literal, literal.replace(from, () => to)).same);
+  same('a line break kept as a backslash', literal.replace('stay.\n', 'stay.\\\n'));
+  same('an escape', literal.replace('order_id', 'order\\_id').replace('<b>', '\\<b\\>'));
+  same('another mark for bold, for a list and for code', literal.replace('**Cause:**', '_Cause:_').replace('- one', '* one').replace('`A_B`', '{{A_B}}'));
+  same('a character nobody sees', literal.replace('`A_B`', '\u200b`A_B`\u200b'));
+  same('a paste as plain text, escaped whole', literal.replace(/[\\*`{}-]/g, '\\$&'));
+  same('a ruled line drawn with another mark', literal.replace('---', '* * *'));
+  same('a text whose code marks are all gone', literal.replace(/`/g, ''));
+  same('bold written the other way against a name', literal.replace('**Cause:** `A_B`', '*Cause:* `A_B`'));
+  check('compare: italics beside an address are markup', compareTexts('_for_<a@one.test>', '*for*<a@one.test>').same);
+  check('compare: a space written as a code is unchanged', compareTexts('   - one step', '&#x20;  \\- one step').same);
+  differs('an underscore of a name', 'order_id', 'orderid');
+  differs('an underscore of inline code', '`A_B`', '`AB`');
+  differs('a star of inline code', '`a*b`', '`ab`');
+  differs('a backslash of inline code', '\\.$', '.$');
+  differs('the braces of inline code', '`{{ user_name }}`', '`user_name`');
+  differs('a small two', '10\u00b2', '102');
+
+  // a text that stands is never overwritten, also when two fall in one second
+  const kref = /REF: (\S+)/.exec(run(['new', '--home', home, '--today', day]).out)[1];
+  const kept = path.join(home, FOLDER, kref);
+  const sameTime = new Date(2026, 10, 12, 9, 0, 0);
+  for (let n = 1; n <= 4; n++) {
+    run(['save', '--home', home, '--ref', kref, '--fields', fields, '--description', put('k.md', description(kref, `Revision ${n}.`)), '--seen', 'reproduced', '--today', day, '--proof', put('kp.txt', `/shots/${n}.png: revision ${n}\n`)]);
+    for (const f of ['ticket.md', 'proof.md']) utimesSync(path.join(kept, f), sameTime, sameTime);
+  }
+  const texts = (name) => readdirSync(kept).filter((f) => f.startsWith(name)).map((f) => readFileSync(path.join(kept, f), 'utf8')).join('\n');
+  check('four saves in one second keep four texts and four proof lists', [1, 2, 3, 4].every((n) => texts('ticket').includes(`Revision ${n}.`) && texts('proof').includes(`revision ${n}`)), readdirSync(kept).join(' '));
+  run(['mark', '--home', home, '--ref', kref, 'dropped', '--today', day]);
+
   // mark: the user's word wins
   r = run(['mark', '--home', home, '--ref', `${day}-2`, 'unchanged', '--note', 'a developer edited it later', '--today', day]);
   check('mark lets the user overrule a read-back', r.out.includes('MARKED:') && r.out.includes('STREAK: 2 of 20'), r.out);
@@ -858,7 +917,7 @@ function selfTest() {
   }
   check('the twentieth unchanged ticket meets the bar', last.includes('STREAK: 20 of 20') && last.includes('BAR MET NOW'), last);
   r = run(['status', '--home', home]);
-  check('status says the bar is met', r.out.includes(`BAR: met on ${day} (20 in a row)`) && r.out.includes('DRAFTS: tickets written 20; pasted unchanged 20;'), r.out);
+  check('status says the bar is met', r.out.includes(`BAR: met on ${day} (20 in a row)`) && r.out.includes('DRAFTS: tickets written 21; pasted unchanged 20;'), r.out);
   const n21 = /REF: (\S+)/.exec(run(['new', '--home', home, '--today', day]).out)[1];
   run(['save', '--home', home, '--ref', n21, '--fields', fields, '--description', put('d21.md', description(n21, 'Reproduced once in a headless browser.')), '--seen', 'reproduced', '--today', day]);
   r = run(['status', '--home', home]);
@@ -878,10 +937,10 @@ function selfTest() {
   page = readFileSync(toLog, 'utf8');
   const waitingPart = page.split('## Logged')[0];
   check('to-log moves a logged ticket and a dropped one out of the waiting list',
-    r.out.includes(`TO LOG: ${toLog}: 0 waiting to be logged, 22 logged, 1 dropped`)
+    r.out.includes(`TO LOG: ${toLog}: 0 waiting to be logged, 22 logged, 2 dropped`)
     && page.includes(`- ${day}-1: The Tuesday schedule lists the 10:00 class above the 9:00 class. Logged as GYM-300, pasted with no change.`)
     && page.includes(`- ${n22}: `) && page.includes('Logged as GYM-400.') && page.includes(`- ${cref}: still happens, for GYM-88. Posted on GYM-88, pasted with no change.`)
-    && page.includes(`## Dropped\n\n- ${n21}: `) && !waitingPart.includes(`ref=${day}-1 `) && waitingPart.includes('None.'), `${r.out}\n${page}`);
+    && page.includes(`\n- ${n21}: `) && page.indexOf(`- ${n21}: `) > page.indexOf('## Dropped') && !waitingPart.includes(`ref=${day}-1 `) && waitingPart.includes('None.'), `${r.out}\n${page}`);
   r = run(['format', '--kind', 'jira']);
   let f = null;
   try { f = JSON.parse(r.out); } catch { f = null; }

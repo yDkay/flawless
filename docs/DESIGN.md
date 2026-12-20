@@ -656,7 +656,8 @@ bugs it found on the base. `shared/references/bug-ticket.md` is the contract.
   records.
 - **A draft is judged once, and only its text.** The tracker's fields
   are the team's to change, and markup, spacing and attached pictures
-  are what a tracker changes by itself, so none of them counts. An edit
+  are what a tracker changes by itself, so none of them counts. A
+  character inside inline code or inside a name is text, so it does. An edit
   someone makes later never moves the count, and the user's word wins
   over a read-back. A count that fell for reasons the user did not
   cause would never reach the bar.
