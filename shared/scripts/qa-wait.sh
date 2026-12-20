@@ -14,12 +14,14 @@
 # re-run whose output goes to a log). In both modes an attempt that hangs is
 # killed, with its whole process group, when the time runs out, so a curl
 # with no timeout cannot outlive the bound, and the same happens when the
-# wait itself is stopped (TERM, INT or HUP), with exit 143.
+# wait itself is stopped (TERM, INT or HUP), with exit 143. The first attempt
+# is always made, with a second at least.
 #
 # An attempt is over when its shell ends. What it left running in the
 # background (a server a check starts) is neither waited for nor killed, even
 # when it still holds the check's output, which poll and idle mode therefore
-# read from a file and never through a pipe. In once mode the output is the
+# read from a file and never through a pipe (a check that opens /dev/stdout by
+# name may empty it on Linux). In once mode the output is the
 # caller's own: what the command leaves running keeps a pipe the caller put
 # behind it open (`| tail`), though this script has ended.
 #
@@ -63,7 +65,7 @@ self_test() {
   # With perl, then with timeout alone (a PATH with no perl), where this machine has one.
   real=$PATH
   mkdir "$t/bin"
-  for c in sh date sleep tail cat grep sed rm mktemp timeout wc seq touch; do
+  for c in sh date sleep tail head cat grep sed rm mktemp timeout wc seq touch; do
     at=$(command -v "$c") && ln -s "$at" "$t/bin/$c"
   done
   for with in perl timeout; do
@@ -72,27 +74,45 @@ self_test() {
     [ "$with" = timeout ] && PATH=$t/bin
     # Each child lives 8 s: a wait that takes that long has waited for it.
     check "$with: a check that succeeds and leaves a child holding its output is ready at once" 5 0 'qa-wait: ready after [0-4] s*' 7 'sleep 8 & exit 0'
-    check "$with: one that fails and leaves a child times out at the bound" 6 124 'qa-wait: timed out after 2 s (last check exit 1)' 2 'sleep 8 & exit 1'
-    check "$with: an idle pause ends early beside a child that holds the output" 5 0 'qa-wait: ready after [0-4] s*' --idle 7 'sleep 8 & exit 0'
     check "$with: a check that hangs is killed at the bound" 5 124 'qa-wait: timed out after 1 s (last check exit 124)*' 1 "sleep 4; touch '$t/ran-on'"
-    check "$with: the last attempt's last 5 lines are printed, errors too" 5 124 'qa-wait: timed out after 1 s (last check exit 7)
+    check "$with: once passes the output and the status through" 4 3 'out
+err' --once 5 'echo out; echo err >&2; exit 3'
+  done
+  PATH=$real
+  check 'a check that fails and leaves a child times out at the bound' 6 124 'qa-wait: timed out after 2 s (last check exit 1)' 2 'sleep 8 & exit 1'
+  check 'an idle pause ends early beside a child that holds the output' 5 0 'qa-wait: ready after [0-4] s*' --idle 7 'sleep 8 & exit 0'
+  check "the last attempt's last 5 lines are printed, errors too, blank lines at the end left out" 5 124 'qa-wait: timed out after 1 s (last check exit 7)
 3
 4
 5
 6
-why' 1 'seq 1 6; echo why >&2; exit 7'
-    check "$with: a check that succeeds at its second try is ready, with that try's output alone" 9 0 'qa-wait: ready after [2-8] s
-done' 20 "echo x >> '$t/$with'; test \$(wc -l < '$t/$with') -ge 2 && echo done || { echo early; exit 1; }"
-    check "$with: once passes the output and the status through" 4 3 'out
-err' --once 5 'echo out; echo err >&2; exit 3'
-    check "$with: once ends at the bound" 6 124 '*qa-wait: timed out after 1 s' --once 1 'sleep 8'
-    check "$with: an idle pause with no check ends at its bound" 5 0 'qa-wait: idle for 1 s' --idle 1
-  done
-  PATH=$real
+why' 1 'seq 1 6; printf "why\n\n\n\n\n\n\n" >&2; exit 7'
+  check "a check that succeeds at its second try is ready, with that try's output alone" 9 0 'qa-wait: ready after [2-8] s
+done' 20 "echo x >> '$t/tries'; test \$(wc -l < '$t/tries') -ge 2 && echo done || { echo early; exit 1; }"
+  check 'once ends at the bound' 6 124 '*qa-wait: timed out after 1 s' --once 1 'sleep 8'
+  check 'an idle pause with no check ends at its bound' 5 0 'qa-wait: idle for 1 s' --idle 1
+  TMPDIR=$t/none check 'a temporary folder that cannot be written costs the output, not the wait' 5 0 'qa-wait: ready after [0-4] s' 5 'echo out'
   if command -v perl >/dev/null 2>&1; then
     check 'a killed check whose child left its process group ends at the bound' 6 124 'qa-wait: timed out after 1 s*' 1 "perl -e 'setpgrp(0, 0); sleep 8' & sleep 8"
-    TMPDIR=$t/none check 'a temporary folder that cannot be written costs the output, not the wait' 5 0 'qa-wait: ready after [0-4] s' 5 'echo out'
+    # Ctrl-C reaches the whole group. A shell ignores it in a command it puts in the background, so perl starts this one.
+    at=$(date +%s)
+    perl -e '
+      my $seen = shift; my $pid = fork;
+      if (!$pid) { setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or exit 127; }
+      for (1 .. 50) { last if -e $seen; select undef, undef, undef, 0.1; }
+      kill "INT", -$pid; waitpid $pid, 0;
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$t/tried" sh "$0" 9 "touch '$t/tried'; sleep 4; touch '$t/ran-on'" > "$t/out" 2>&1; got=$?
+    took=$(( $(date +%s) - at ))
+    if [ "$got" = 143 ] && [ "$took" -le 6 ]; then echo 'ok   Ctrl-C ends the wait'; else echo "FAIL Ctrl-C ends the wait (exit $got after $took s: $(cat "$t/out"))"; fail=1; fi
   fi
+  # A clock that moves 5 s at every reading.
+  mkdir "$t/clock"; echo 0 > "$t/now"; printf '#!/bin/sh\nn=$(( $(cat "%s") + 5 )); echo $n | tee "%s"\n' "$t/now" "$t/now" > "$t/clock/date"; chmod +x "$t/clock/date"
+  said=$(PATH=$t/clock:$PATH sh "$0" 1 'echo tried; exit 7')
+  case "$said" in *'(last check exit 7)
+tried') echo 'ok   a bound that is over before the first try still gets that try';; *) echo "FAIL a bound that is over before the first try still gets that try ($said)"; fail=1;; esac
+  n=$(sh "$0" 9 'head -c 3000000 /dev/zero | tr "\0" x' | wc -c)
+  if [ "$n" -gt 1000000 ] && [ "$n" -lt 1001000 ]; then echo 'ok   no more than 1 MB of output is read'; else echo "FAIL no more than 1 MB of output is read (got $n bytes)"; fail=1; fi
   mkdir "$t/tmp"; TMPDIR=$t/tmp sh "$0" 5 'echo out' >/dev/null
   if [ -z "$(ls -A "$t/tmp")" ]; then echo 'ok   no temporary file is left'; else echo "FAIL a temporary file is left: $(ls -A "$t/tmp")"; fail=1; fi
   sleep 4
@@ -156,13 +176,17 @@ if [ "$once" = 1 ]; then
   exit "$rc"
 fi
 
-out=""; rc=1
+out=""; rc=""
+# bounded ends with 143 when Ctrl-C stops it, which bash takes for an answer of the check and tries again.
+trap 'exit 143' INT
 while :; do
   t=$(left)
+  # The clock can turn between two reads of it: never over before the first try.
+  [ -z "$rc" ] && [ "$t" -le 0 ] && t=1
   if [ "$t" -le 0 ]; then
     if [ "$idle" = 1 ]; then echo "qa-wait: idle for $max s"; exit 0; fi
     echo "qa-wait: timed out after $max s (last check exit $rc)"
-    [ -n "$out" ] && printf '%s\n' "$out"
+    [ -n "$out" ] && printf '%s\n' "$out" | tail -n 5
     exit 124
   fi
   # The output goes to a file of this attempt's own, whose name is gone before the check starts, so a child that
@@ -173,10 +197,11 @@ while :; do
   [ "$f" = /dev/null ] || rm -f "$f"
   bounded "$t" >&3 2>&3 3>&- 4<&-
   rc=$?
-  out=$(tail -n 5 <&4)
+  # 50 lines, so blank ones at the end leave 5 to print. The cap is for a child that writes as fast as tail reads.
+  out=$(tail -n 50 <&4 | head -c 1000000)
   if [ "$rc" = 0 ]; then
     echo "qa-wait: ready after $(( $(date +%s) - start )) s"
-    [ -n "$out" ] && printf '%s\n' "$out"
+    [ -n "$out" ] && printf '%s\n' "$out" | tail -n 5
     exit 0
   fi
   [ "$rc" = 127 ] && [ -n "$out" ] && case "$out" in *"needs perl or timeout"*) printf '%s\n' "$out" >&2; exit 2;; esac
