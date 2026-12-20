@@ -914,6 +914,8 @@ async function selftest() {
   // its own address, /invite sends everyone to sign in, /staff fails for a user named viewer.
   const sessions = {};
   const enters = {};
+  // What an editor page saved as it was left, and as whom (its cookie's user): [user, text].
+  const saved = [];
   const cookieOf = (req, name) => (new RegExp(`(?:^|; )${name}=(\\w+)`).exec(req.headers.cookie || '') || [])[1] || null;
   const html = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(`<!doctype html><html><body><main>${body}</main></body></html>`); };
   const server = http.createServer((req, res) => {
@@ -995,6 +997,20 @@ async function selftest() {
         })();
       </script>`);
     }
+    // An editor that saves its draft as it is left, as autosaving editors do (a beacon on pagehide, a keepalive fetch on
+    // visibilitychange), to a save whose late answer renews the session it was sent with; /who names the cookie's user.
+    if (where === '/draft-save') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => { saved.push([inside ? who : 'nobody', body]); setTimeout(() => { res.writeHead(204, inside ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, 250); });
+      return;
+    }
+    if (where === '/draft') return html(res, 200, `<h1>Draft</h1><textarea aria-label="Draft"></textarea><script>
+        const t = document.querySelector('textarea');
+        addEventListener('pagehide', () => { if (t.value) navigator.sendBeacon('/draft-save', 'beacon ' + t.value); });
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && t.value) fetch('/draft-save', { method: 'POST', body: 'keepalive ' + t.value, keepalive: true }); });
+      </script>`);
+    if (where === '/who') return html(res, 200, `<h1>${inside ? who : 'nobody'}</h1>`);
     if (where === '/rewrites') return html(res, 500, '<h1>Internal Server Error</h1><script>history.replaceState(null, "", "/app.html")</script>');
     if (where === '/staff') return who === 'viewer' ? html(res, 500, '<h1>Internal Server Error</h1>') : html(res, 200, room);
     res.writeHead(404); res.end('not found');
@@ -1236,6 +1252,16 @@ async function selftest() {
         ['a ready page that is the same for everyone gets a plain line that says what to set', 'open1', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', '[clip] could not tell whether the sign-in of open1 held: the ready page /app.html is the same for a signed-out visitor. Set ready.path'], not: ['NOTE:'] }, 'ready: false,'],
         ...[['a public page', '/shelf', noDelete], ['a page that moves on after the script', '/later', noDelete], ['a sign-in page that does not read like one', '/sala', noDelete], ['an answer of the API', '/shelf', "await check('No rows', async () => { expect(await (await page.request.get('/rows')).json()).toEqual([]); });"]]
           .map(([what, at, body], i) => [`good news from ${what} on a lost session is NOT RUN`, `lost${i + 4}`, i % 2 ? 'pass' : 'bug', body, { code: 3, has: ['RESULT: NOT RUN', `the sign-in of lost${i + 4} did not hold`], not: ['NOTE:'] }, `start: '${at}',`]),
+        // loginAs(): the earlier user's pages go as that user, so what they save as they go is never the next user's, and the
+        // late answer that renews the earlier session lands before the switch, so the next user stays signed in.
+        ['loginAs() lets the earlier user\'s pages save as that user, never as the next one', 'saver1', 'pass', `const beside = await context.newPage();
+          await step('Write drafts', async () => { await page.goto('/draft'); await page.getByLabel('Draft').fill('note of saver1'); await beside.goto('/draft'); await beside.getByLabel('Draft').fill('tab note of saver1'); });
+          for (const [user, at] of [['saver2', '/who'], [false, '/who']]) {
+            await step('Switch', async () => { await loginAs(user, at); });
+            await step('A moment later, reloaded', async () => { await page.waitForTimeout(500); await page.reload(); });
+            await check('It is a page of ' + (user || 'nobody'), async () => { await expect(page.getByRole('heading')).toHaveText(user || 'nobody', { timeout: 500 }); });
+            if (user) await step('Back to the editor', async () => { await page.goto('/draft'); await page.getByLabel('Draft').fill('note of ' + user); });
+          }`, { has: ['RESULT: VERIFIED', '2 checks passed', 'closing 1 other tab'], not: ['NOTE:'] }, "users: ['saver2'], ready: false,"],
         // A script saved before the config dropped its user never signs in as that user, nor as any.
         ['a script that names a user the config no longer lists is refused before any sign-in', 'gone1', 'pass', noDelete, { code: 2, has: ['RESULT: SCRIPT ERROR', "gone1 is not a test user of this project's config", 'nothing was signed in'] }],
         ['...and so is one that switches to such a user', 'gone3', 'pass', `await step('Switch', async () => { await loginAs('gone2'); }); ${noDelete}`, { code: 2, has: ['RESULT: SCRIPT ERROR', "gone2 is not a test user of this project's config"] }, "users: ['gone2'],"],
@@ -1263,8 +1289,11 @@ async function selftest() {
         ['the start page loads anew when setup left the page on it', 'start1', 'pass', "await check('It is warm', async () => { await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }, "setup: async ({ page }) => { await page.goto('/warms?setup#/new'); }, start: '/warms?setup#/list', ready: false,"],
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
-      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
+      signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'seat2', 'closed2', 'start3', 'start5', 'held5', 'lost_cut', 'saver2', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1' && u !== 'gone1')] });
       await together(asks.map(([name, user, kind, body, want, extra = '']) => [name, clip(`asks-${user}`, kind, body, `user: '${user}', start: '/room', ${extra}`), want]));
+      const texts = new Set(saved.map(([, b]) => b.replace(/^\w+ /, '')));
+      if (!saved.every(([user, b]) => b.endsWith(` of ${user}`)) || texts.size !== 3) fail('what a page saves as it is left is its own user\'s', JSON.stringify(saved));
+      else ok('what a page saves as it is left is its own user\'s, from a second tab too, and as the clip signs out');
       if (enters.gone1 || enters.gone2 || enters.gone3) fail('a user the config no longer lists', `sign-ins: ${JSON.stringify(enters)}`);
       else ok('a script that names a user the config no longer lists signed nobody in');
       if (enters.held2 !== 2 || enters.held3 !== 2 || enters.held4 !== 1) fail('one more sign-in per user, at the end', `held2 signed in ${enters.held2} times, held3 ${enters.held3}, held4 ${enters.held4}`);

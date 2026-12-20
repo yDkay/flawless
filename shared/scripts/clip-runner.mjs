@@ -75,7 +75,8 @@ const EMPTY = 'flawless-empty-page';
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
-// 6: a script that names a user the config no longer lists is a SCRIPT ERROR.
+// 6: loginAs() lets the earlier user's pages go as that user and waits for what they send as they go; a script that names a
+//    user the config no longer lists is a SCRIPT ERROR.
 const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
@@ -1129,6 +1130,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one the
     // script's allowStatus lists is the claim: neither is a problem, and neither excuses another page's.
     const problemOf = (p) => {
+      // A tab loginAs() closed left for the empty page first: it is judged as closed, never by that page.
+      if (closedTabs.has(p)) return null;
       const d = docs.get(p) || {};
       // The start page of a loginAs() never opened (a download, no answer), and the script went on.
       if (onEmpty(p.url())) return { kind: 'browser', empty: true };
@@ -1565,11 +1568,73 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (!replay) await pause(tickHold);
     };
 
+    // What the earlier user's pages send as they go: an autosave from pagehide, visibilitychange or beforeunload, a
+    // sendBeacon, a keepalive fetch. Neither Playwright's request events nor the Network domain show those requests; the Fetch
+    // domain of a session of the runner's own on the page (and on each frame drawn by a process of its own) does. Only
+    // requests to this machine count: only they carry the app's cookies. watch() starts on a page before it leaves; settle()
+    // waits until every request seen has its answer (its Set-Cookie is in the jar by then) and none came for EXIT_QUIET ms,
+    // at most EXIT_LIMIT ms; after refuse(), one that still comes is never sent. No Network domain on those sessions: with it,
+    // a page that shows an unanswered alert never leaves.
+    const EXIT_QUIET = 300;
+    const EXIT_LIMIT = 10000;
+    const watchExits = () => {
+      const sessions = new Map();
+      const waiting = new Map();
+      const refused = new Set();
+      let last = Date.now();
+      let refusing = false;
+      // Its path only: a query may hold a token.
+      const pathAt = (u) => { try { return new URL(u).pathname; } catch { return '(an address)'; } };
+      const done = (id) => { if (waiting.delete(id)) last = Date.now(); };
+      // A request of the page's own that its going cancels (or the cache answers) has no answer here: Playwright sees it end.
+      const ended = (req) => { const id = [...waiting].find(([, u]) => u === req.url())?.[0]; if (id) done(id); };
+      context.on('requestfinished', ended);
+      context.on('requestfailed', ended);
+      const attach = async (target) => {
+        if (sessions.has(target)) return sessions.get(target);
+        let s;
+        // A frame its page's process draws has no session of its own: its page's covers it.
+        try { s = await context.newCDPSession(target); } catch { return null; }
+        sessions.set(target, s);
+        s.on('Fetch.requestPaused', (x) => {
+          const id = x.requestId;
+          const go = () => s.send('Fetch.continueRequest', { requestId: id }).catch(() => done(id));
+          if (!isLocalHttp(x.request.url) || onEmpty(x.request.url)) return go();
+          if (x.responseStatusCode !== undefined || x.responseErrorReason !== undefined) { done(id); return go(); }
+          if (refusing) { refused.add(pathAt(x.request.url)); return s.send('Fetch.failRequest', { requestId: id, errorReason: 'Aborted' }).catch(() => {}); }
+          waiting.set(id, x.request.url);
+          last = Date.now();
+          return go();
+        });
+        await s.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }, { urlPattern: '*', requestStage: 'Response' }] }).catch(() => {});
+        return s;
+      };
+      return {
+        watch: async (p) => { const s = await attach(p); for (const f of p.frames()) if (f !== p.mainFrame()) await attach(f); return s; },
+        settle: async () => {
+          last = Date.now();
+          const end = last + EXIT_LIMIT;
+          while (Date.now() < end && (waiting.size || Date.now() - last < EXIT_QUIET)) await new Promise((r) => setTimeout(r, 25));
+          return [...new Set([...waiting.values()].map(pathAt))];
+        },
+        refuse: () => { refusing = true; },
+        refused,
+        stop: async () => {
+          context.off('requestfinished', ended);
+          context.off('requestfailed', ended);
+          for (const s of sessions.values()) { await s.send('Fetch.disable').catch(() => {}); await s.detach().catch(() => {}); }
+        },
+      };
+    };
+
     // Switch the signed-in user mid-clip: the next user gets the browser as a clip that starts with them would, in the same
     // `page`. The order matters:
-    // - the cookies first, so a last request the old page sends as it goes cannot bring its session back;
-    // - the old documents go (the other tabs close, the page leaves), since they write their stores back, and one that
-    //   holds its IndexedDB open makes the restore wait for ever;
+    // - the earlier user's tabs go first, while that user's cookies are still in the jar: each leaves for an empty page, so
+    //   what it sends as it goes is sent as that user, as from that user's own browser, never as the next one;
+    // - the switch waits for those requests' answers (watchExits), so one that renews the earlier session lands before the
+    //   jar is replaced, and one that comes later still is refused, never sent as the next user;
+    // - the old documents are gone (the other tabs close), since they write their stores back, and one that holds its
+    //   IndexedDB open makes the restore wait for ever;
     // - the saved state replaces the rest, once, so a token that keeps coming back never masks a sign-out; it reaches
     //   neither this tab's session storage nor the caches, so an empty page of each origin clears those;
     // - `start` opens (default: the script's). false signs out: nothing is written.
@@ -1582,26 +1647,51 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
       const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
       const cdp = await context.newCDPSession(page);
+      const named = `loginAs(${JSON.stringify(user)})`;
       // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo.
       const to = async (url) => {
         const { errorText } = await cdp.send('Page.navigate', { url });
-        if (errorText) throw new ScriptError(`loginAs(${JSON.stringify(user)}): the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
+        if (errorText) throw new ScriptError(`${named}: the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
         await page.waitForURL(url);
       };
+      const exits = watchExits();
       switching = true;
       try {
-        await context.clearCookies();
-        await context.addCookies(state.cookies);
+        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
         const others = context.pages().filter((p) => p !== page);
         if (others.length) log(`closing ${others.length} other tab${others.length > 1 ? 's' : ''} of the earlier user`);
-        for (const p of others) { closedTabs.add(p); await p.close(); }
-        // A tab that still waits for its first answer is not in pages() yet.
-        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
-        const { targetInfos } = await cdp.send('Target.getTargets');
-        for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId) await cdp.send('Target.closeTarget', { targetId: t.targetId });
+        // Each other tab leaves as `page` does, watched. One that will not go (its question unanswered) closes now, as it is.
+        const kept = new Set([own.targetId]);
+        let unwatched = false;
+        await context.route(blank, empty);
+        for (const p of others) {
+          const s = await exits.watch(p);
+          try {
+            kept.add((await s.send('Target.getTargetInfo')).targetInfo.targetId);
+            const { errorText } = await withTimeout(s.send('Page.navigate', { url: blank }), 5000, 'leaving the tab');
+            if (errorText) throw new Error(errorText);
+            await p.waitForURL(blank, { timeout: 5000 });
+          } catch { unwatched = true; closedTabs.add(p); await p.close(); }
+        }
+        // A tab that still waits for its first answer is not in pages() yet, and holds no page of the app: it closes now, and so
+        // does one opened since.
+        const closeRest = async () => {
+          const { targetInfos } = await cdp.send('Target.getTargets');
+          for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && !kept.has(t.targetId)) { unwatched = true; await cdp.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {}); }
+        };
+        await closeRest();
         // As the page goes blank, since the frame draws the log a moment late.
         if (recordStart) signedIn(user === false ? false : user || project.defaultUser || null);
+        await exits.watch(page);
         await leave(to);
+        let open = await exits.settle();
+        for (const p of context.pages()) if (p !== page) { unwatched ||= !others.includes(p); closedTabs.add(p); await p.close(); }
+        await closeRest();
+        // A tab closed with a page of the app in it sends its last requests where no session sees them: they get the same
+        // quiet moment, still as the earlier user.
+        if (unwatched) open = await exits.settle();
+        if (open.length) console.log(`NOTE: ${named}: what the earlier user's page sent as it left (${open.join(', ')}) had no answer in ${EXIT_LIMIT / 1000} s; a late answer may still renew that user's session`);
+        exits.refuse();
         await cdp.send('Runtime.evaluate', { expression: "window.name = ''" });
         await context.setStorageState(state);
         await page.route('**', empty);
@@ -1612,8 +1702,11 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         }
       } finally {
         switching = false;
+        await exits.stop();
+        await context.unroute(blank, empty);
         await page.unroute('**', empty);
       }
+      if (exits.refused.size) console.log(`NOTE: ${named}: the earlier user's page sent ${[...exits.refused].join(', ')} after it had left; refused, so nothing went as the next user`);
       currentUser = user === false ? null : user;
       if (key !== null) signedInAs.add(key);
       try { await page.goto(start || spec.start || '/'); } catch (e) { noStart = firstLine(e.message); throw e; }
