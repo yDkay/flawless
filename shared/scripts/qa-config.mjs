@@ -1180,7 +1180,7 @@ async function cmdHealth(cfg, root) {
 // second copy beside a server that lives. Every check down: NOT STARTED with that group's stop command (exit 4), after a
 // minute's wait for one that was up before. Every check up: UP already, with that stop command when no line has given it
 // yet (named). The one launch beside a group that runs: something listened at app.baseURL when the app was up (listens),
-// and after that minute nothing does. Its server ended and what is left only waits (a watcher, a log follower), so the
+// and nothing does at any look of that minute. Its server ended and what is left only waits (a watcher, a log follower), so the
 // app is launched again, with a note that gives the old group's stop command; the new group's record replaces the old.
 async function cmdStart(cfg, root, logFile, asked, source) {
   const rs = cfg.app.restart;
@@ -1261,7 +1261,8 @@ async function awaitOtherStart(cfg, root, lock, owner) {
 const START_MS = 540000;
 
 // host:port of app.baseURL, and whether something accepts a connection there: 'open', 'closed' (refused, at both
-// loopback addresses for a localhost name), or 'unknown' (a connection that times out: a server too busy to answer lives).
+// loopback addresses for a localhost name), or 'unknown', when something may live there: a connection that times out (a server too busy to answer), or any other
+// error, such as no local port left at 127.0.0.1 (EADDRNOTAVAIL), which at ::1 means a machine without IPv6.
 function appAddress(cfg) {
   const u = new URL(cfg.app.baseURL);
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -1274,7 +1275,7 @@ async function listening(cfg) {
     const end = (v) => { s.destroy(); done(v); };
     s.setTimeout(2000, () => end('unknown'));
     s.once('connect', () => end('open'));
-    s.on('error', (e) => end(['ECONNREFUSED', 'EADDRNOTAVAIL', 'EAFNOSUPPORT', 'ENETUNREACH'].includes(e.code) ? 'closed' : 'unknown'));
+    s.on('error', (e) => end(e.code === 'ECONNREFUSED' || (h === '::1' && ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'ENETUNREACH'].includes(e.code)) ? 'closed' : 'unknown'));
   });
   const all = await Promise.all((/(?:^|\.)localhost$/.test(host) ? ['127.0.0.1', '::1'] : [host]).map(one));
   return all.includes('open') ? 'open' : all.every((x) => x === 'closed') ? 'closed' : 'unknown';
@@ -1282,7 +1283,8 @@ async function listening(cfg) {
 // For the record of an app that is up: the address something listened at, or null.
 const seenListening = async (cfg) => ((await listening(cfg)) === 'open' ? appAddress(cfg).name : null);
 
-// held: { lock, owner, home } of the start lock (cmdStart), and waited, the ms this call gave an app to come back.
+// held: { lock, owner, home } of the start lock (cmdStart), and, of the app this call gave time to come back: waited, the
+// ms, and lived, whether something may have listened at its address at any look.
 async function startHeld(cfg, root, logFile, source, held) {
   const rs = cfg.app.restart;
   const left = readLeft(held.home);
@@ -1311,22 +1313,26 @@ async function startHeld(cfg, root, logFile, source, held) {
     let now = before;
     let runs = true;
     const t0 = Date.now() - (held.waited || 0);
+    const look = async () => { if (left.named && !held.lived) held.lived = await listening(cfg) !== 'closed'; };
+    await look();
     while (left.named && runs && Date.now() - t0 < Math.min(timeoutMs, 60000)) {
       await new Promise((r) => setTimeout(r, 5000));
       now = await healthResults(cfg, root);
       if (now.every((r) => r.ok)) { console.log(`UP already: nothing started (it came back after ${Math.round((Date.now() - t0) / 1000)} s)`); return 0; }
       runs = recordedGroup(left);
+      await look();
     }
     held.waited = Date.now() - t0;
     // It ended meanwhile, or a part of it is back: everything is read again, with no second minute.
     if (!runs || now.some((r) => r.ok && (!starts || starts.includes(r.name)))) return startHeld(cfg, root, logFile, source, held);
     const { name } = appAddress(cfg);
-    if (!left.named || left.listens !== name || await listening(cfg) !== 'closed') {
+    if (!left.named || left.listens !== name || held.lived) {
       console.log(`NOT STARTED: a start launched ${launched(left)}, which still runs without passing its health checks (${down(now)} down); stop it with: kill -TERM -${left.pgid} (-KILL when it does not end); nothing started`);
       return 4;
     }
     console.log(`note: a start launched ${launched(left)}; its server is gone (nothing listens at ${name} any more), so the app is launched again; what still runs of the old one: stop it with: kill -TERM -${left.pgid} (-KILL when it does not end)`);
   }
+  const older = left;
   const limitMs = Math.min(timeoutMs, START_MS - (held.waited || 0));
   const log = path.resolve(logFile);
   mkdirSync(path.dirname(log), { recursive: true });
@@ -1372,7 +1378,8 @@ async function startHeld(cfg, root, logFile, source, held) {
     const secs = Math.round((Date.now() - since) / 1000);
     const failed = exited !== null && exited !== 0;
     const left = exited === null || leftRunning();
-    if (failed && !left) { dropLeft(held.home, child.pid); console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
+    // The old group it was launched beside, if any, is on record again: its watcher may bring its server back.
+    if (failed && !left) { if (older) writeLeft(held.home, older); else dropLeft(held.home, child.pid); console.log(`EXITED ${exited} after ${secs} s: ${lastLine()}`); return 2; }
     const now = await healthResults(cfg, root);
     if (now.every((r) => r.ok)) {
       // The record stays while the group runs, so no later start launches a second copy beside an app that was up and
@@ -3272,7 +3279,7 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       fresh();
       const { createServer } = net;
       const port = await new Promise((done) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
-      const start = () => spawnStart({ QA_SELFTEST_START: 'watched', QA_SELFTEST_PORT: String(port) }).done;
+      const start = (more = {}) => spawnStart({ QA_SELFTEST_START: 'watched', QA_SELFTEST_PORT: String(port), ...more }).done;
       const crash = () => { process.kill(Number(readFileSync(startServer, 'utf8')), 'SIGKILL'); for (const f of [upA, upB]) rmSync(f, { force: true }); };
       const all = [await start()];
       for (const name of ['an app whose server is gone and whose watcher runs is launched again', '   and the second time too, each time naming the group before it']) {
@@ -3286,6 +3293,18 @@ export default { project: 'start', match: { path: ${JSON.stringify(startCo)} }, 
       for (const f of [upA, upB]) rmSync(f, { force: true });
       const lives = await start();
       check('   but never beside a server that still listens', lives.code === 4 && lives.o.startsWith('NOT STARTED: ') && startRunCount() === all.length, `exit ${lives.code}; ${lives.o}`);
+      // As with no local port left: the connection to the living server fails, and not because it was refused.
+      const noPort = path.join(tmp, 'no-port.mjs');
+      put(noPort, `import net from 'node:net'; import { syncBuiltinESMExports } from 'node:module'; const c = net.connect; net.connect = (o) => { if (o.host !== '127.0.0.1') return c({ host: '127.0.0.1', port: 1 }); const s = new net.Socket(); setImmediate(() => s.emit('error', Object.assign(new Error('stub'), { code: 'EADDRNOTAVAIL' }))); return s; }; syncBuiltinESMExports();\n`);
+      const full = await start({ NODE_OPTIONS: `--import ${pathToFileURL(noPort)}` });
+      check('   nor when no local port is left to look', full.code === 4 && full.o.startsWith('NOT STARTED: ') && startRunCount() === all.length, `exit ${full.code}; ${full.o}`);
+      // It listens as the minute begins and is down at its end: a restart, not a crash.
+      const t = start();
+      await until(() => existsSync(startLock));
+      await new Promise((r) => setTimeout(r, 1500));
+      crash();
+      const late = await t;
+      check('   nor when the server listened at any look of the wait', late.code === 4 && late.o.startsWith('NOT STARTED: ') && startRunCount() === all.length, `exit ${late.code}; ${late.o}`);
       for (const r of all) stopGroup(`kill -TERM -${startedPid(r.o)}`);
     }
     for (const sig of ['SIGTERM', 'SIGKILL']) {
