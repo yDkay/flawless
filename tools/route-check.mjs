@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Keep one route for each run situation that two instruction texts once sent two ways, or to an end the run
 // does not have (the recheck of 2026-12-16: R04 and the page 9 note, and the heavy sign-in's ready status;
-// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean).
+// the audit of 2026-12-19: A05's ready page and the lead's smoke, A10's edit during a run that started clean;
+// audit 4: F03's sign-in lines, which open no page before the sign-in state is loaded).
 //
 //   node tools/route-check.mjs           check, print problems, exit 1 on any
 //
@@ -34,7 +35,6 @@ const LITE = `${PLUGIN}/skills/lite-test/SKILL.md`;
 const LITE_ST = `${PLUGIN}/skills/lite-test/references/stack.md`;
 const LITE_RT = `${PLUGIN}/skills/lite-test/references/retest.md`;
 const LITE_RB = `${PLUGIN}/skills/lite-test/references/run-brief.md`;
-const LITE_BR = `${PLUGIN}/skills/lite-test/references/browser.md`;
 const RUN_FOLDER = `${PLUGIN}/skills/lite-test/scripts/run-folder.mjs`;
 const KEPT = 'shared/scripts/kept-helpers.mjs';
 const QA = 'shared/references/local-qa.md';
@@ -168,8 +168,7 @@ const RULES = [
     must: ["performance.getEntriesByType('navigation')[0]?.responseStatus || 0", '`0` means the browser cannot tell', "except one the user's allowed statuses list", '`ALLOWED STATUSES: <user> <statuses>; ...`', 'never inside the ready path', 'an error status its allowed statuses do not list is a stack problem'],
     not: ['answers 400 or more is a stack problem', /\[0\]\.responseStatus/],
   },
-  // The sign-in lines: no page of the app opens before the state is loaded (it would stay the visitor's), so the goto,
-  // and no longer the open, tells that the app is down.
+  // The sign-in lines: no page of the app opens before the state is loaded (it would stay the visitor's).
   ...[
     ['heavy phase 2', P2, 'B=qa-<TICKET>-<name> && <loader> login', 'The sign-in line needs no step', `<pw> -s=$B open --browser=chromium && <pw> -s=$B state-load "<state file>" && <pw> -s=$B goto '<baseURL><ready path>'`],
     ['heavy phase 2, a browser opened again', P2, 'Reopen it in this order:', "the item's start line again", "`<pw> -s=<browser> open --browser=chromium`; `state-load \"<state file>\"` (the file its sign-in line saved); `goto '<baseURL><ready path>'`;"],
@@ -178,10 +177,6 @@ const RULES = [
     ["the kept helpers' check", KEPT, 'function runChecks(', "'state-load'", "'open', '--browser=chromium'], 60)"],
     ["the warm-up's visits", KEPT, 'function visitAs(', "'state-load'", "'open', '--browser=chromium'], 60)"],
   ].map(([where, file, start, end, line]) => ({ name: `${where}: the browser opens with no address, loads the state, then opens the ready page`, file, start, end, must: [line] })),
-  ...[['run brief', RB], ["lite's run brief", LITE_RB], ["lite's browser.md", LITE_BR], ['heavy phase 2', P2]].map(([where, file]) => ({
-    name: `${where}: a \`goto\` tells that the app is down, and leaves a browser to close`,
-    file, start: 'A `goto` that fails because the app does not answer', end: 'close', must: ['leaves the browser open'],
-  })),
   // A ready page whose 404 is allowed (ready.allowStatus) still works: each dispatch carries the list.
   {
     name: 'run brief: the stack check before the first item honours the allowed statuses',
