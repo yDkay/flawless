@@ -69,7 +69,9 @@ const HIDEABLE = ['address', 'user', 'errors'];
 //    and a .resolves whose promise rejected are a SCRIPT ERROR; a check is judged on the pages its expects and its
 //    reads (a count(), an isVisible()) came from, as they answered then, closed or left since or not; a clip
 //    whose user's sign-in does not hold is NOT RUN, when it met a sign-in page or its result is good news.
-// 5: a tab the app opened is judged on its own answer, whatever its address reads by then.
+// 5: loginAs() gives the next user a new document and an empty tab, whatever the start page's address, and closes the
+//    other tabs, whose use after it is a SCRIPT ERROR; the start page loads anew after setup too; a tab the app opened is
+//    judged on its own answer, whatever its address reads by then.
 const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
@@ -909,7 +911,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     let recordStart = 0;
     let recordMs = 0;
     const at = () => Date.now() - recordStart;
-    const noting = () => recordStart > 0 && recordMs === 0;
+    // While loginAs() empties the browser: the pages it opens for that are not the clip's.
+    let switching = false;
+    const noting = () => recordStart > 0 && recordMs === 0 && !switching;
     let page = null;
     if (!replay) {
       // Clicks and typing are read from the page's own events, so a script needs no call for them. Only
@@ -1077,7 +1081,12 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       opened?.add(p);
       early = early.filter(({ req, d }) => { if (mainNav(req) !== p) return true; docs.set(p, d); return false; });
     });
-    context.on('response', (r) => keep(r.request(), { status: r.status(), url: r.url() }));
+    // The origins on this machine whose documents a tab or a frame loaded: loginAs() empties each.
+    const origins = new Set();
+    context.on('response', (r) => {
+      if (r.request().isNavigationRequest() && isLocalHttp(r.url())) origins.add(new URL(r.url()).origin);
+      keep(r.request(), { status: r.status(), url: r.url() });
+    });
     // A frame's own document, when it answered an error: a page's status says nothing of what its frames show.
     const frameDocs = new WeakMap();
     context.on('response', (r) => {
@@ -1126,7 +1135,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // the plain reads outside a check (in setup, in a step, between the calls) on a page that was in error or asked for
     // a sign-in, whose values a later check may compare.
     const inFrame = (l) => /\b(frameLocator|contentFrame)\(/.test(String(l));
-    const see = (p, l) => ({ page: p, url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
+    // The tabs loginAs() closed. An expect() on one compares nothing, and fails like a real mismatch.
+    const closedTabs = new Set();
+    const tabClosed = 'loginAs() closes every tab opened before it: open the tab again after the switch';
+    const see = (p, l) => ({ page: p, gone: closedTabs.has(p), url: p.url(), user: currentUser === null ? null : keyOf(currentUser), x: problemOf(p), asks: asksNow(p), frame: l && inFrame(l) ? p.frames().map((f) => frameDocs.get(f)).find(Boolean) : undefined });
     const loose = readList(see, (r) => r.raw && (r.x || r.asks) && watched);
     // The users the clip was signed in as, and of those the ones it met a sign-in page as, with where. Whether their
     // sign-in holds is asked once the script has ended (signInHolds), so an app that allows one session per user never
@@ -1436,6 +1448,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const outcomeOf = async () => {
         let r = { outcome: 'passed' };
         try { await asserted(); } catch (e) { r = { outcome: e instanceof ScriptError || e instanceof NotRun || !isVerdict(e) ? 'broken' : 'failed', e }; }
+        if (reads.list.some((x) => x.gone)) return { outcome: 'broken', e: new ScriptError(`check "${label}" read a closed tab: ${tabClosed}`) };
         // A refused form stays refused when the check catches the refusal.
         return own.refused ? { outcome: 'broken', e: new ScriptError(`check "${label}": ${own.refused}`) } : r;
       };
@@ -1520,12 +1533,19 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (!replay) await pause(tickHold);
     };
 
-    // Switch the signed-in user mid-clip (a flow that hands over from one user to another). Replaces the
-    // whole browser state with the user's saved one (Playwright's setStorageState: the cookies, the local
-    // and session storage and the IndexedDB of every origin the clip visited are cleared, then the user's
-    // cookies, local storage and IndexedDB are written once, so a clip of a sign-out flow is not masked by
-    // a token that keeps coming back), and opens `start` (default: the script's start page). false signs
-    // out: the state is cleared and nothing is written.
+    // Switch the signed-in user mid-clip (a flow that hands over from one user to another): the next user gets the
+    // browser as a clip that starts with them would, in the same `page`, which the script and the recording hold.
+    // - The cookies change first: a page may send a last request as it goes, and the answer to one sent as the earlier
+    //   user could write their session back over the next one's.
+    // - Then the earlier user's documents go: the other tabs close, and the page opens a blank one. A `start` that
+    //   differs from the address only after its # would load nothing, a page writes its store back as it goes, and one
+    //   that holds its IndexedDB open makes the restore wait for ever.
+    // - Then what was stored: Playwright's setStorageState clears the cookies, and the local storage, the IndexedDB and
+    //   the service workers of every origin the clip visited, and writes the user's saved state, once, so a clip of a
+    //   sign-out flow is not masked by a token that keeps coming back. It empties the session storage of a page of its
+    //   own only, and no cache: an empty page of each origin, served here, does that in this tab. (The DevTools
+    //   protocol's Storage.clearDataForOrigin leaves the session storage in some Chromium versions, and says nothing.)
+    // - Last `start` opens (default: the script's start page). false signs out: nothing is written.
     const loginAs = async (user, start) => {
       if (!project.hasLogin && user !== false) throw new ScriptError('this project has no sign-in, so loginAs() has nothing to switch to');
       const key = user === false ? null : keyOf(user);
@@ -1533,13 +1553,50 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         throw new ScriptError(`loginAs(${JSON.stringify(user)}): list every user the clip switches to in users: [...], so the sign-in happens before recording`);
       }
       if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
-      await context.setStorageState(key === null ? { cookies: [], origins: [] } : states.get(key));
+      const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
+      const cdp = await context.newCDPSession(page);
+      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo.
+      const to = async (url) => {
+        const { errorText } = await cdp.send('Page.navigate', { url });
+        if (errorText) throw new ScriptError(`loginAs(${JSON.stringify(user)}): the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
+        await page.waitForURL(url);
+      };
+      const empty = (route) => route.fulfill({ contentType: 'text/html', body: '' });
+      switching = true;
+      try {
+        await context.clearCookies();
+        await context.addCookies(state.cookies);
+        const others = context.pages().filter((p) => p !== page);
+        if (others.length) log(`closing ${others.length} other tab${others.length > 1 ? 's' : ''} of the earlier user`);
+        for (const p of others) { closedTabs.add(p); await p.close(); }
+        // A tab that still waits for its first answer is not in pages() yet.
+        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId) await cdp.send('Target.closeTarget', { targetId: t.targetId });
+        // As the page goes blank, since the frame draws the log a moment late.
+        if (recordStart) signedIn(user === false ? false : user || project.defaultUser || null);
+        await to('about:blank');
+        // Not page.evaluate, which can meet the end of a page that was blank before.
+        await cdp.send('Runtime.evaluate', { expression: "window.name = ''" });
+        await context.setStorageState(state);
+        await page.route('**', empty);
+        for (const origin of origins) {
+          // At an address no app has: from `/`, a start such as /#/list would load nothing.
+          await to(`${origin}/flawless-empty-page`);
+          await page.evaluate(async () => { sessionStorage.clear(); for (const k of await caches.keys()) await caches.delete(k); });
+        }
+      } finally {
+        switching = false;
+        await page.unroute('**', empty);
+      }
       currentUser = user === false ? null : user;
       if (key !== null) signedInAs.add(key);
       await page.goto(start || spec.start || '/');
       await page.waitForLoadState('domcontentloaded');
+      // A new tab has nothing to go back to.
+      await cdp.send('Page.resetNavigationHistory').catch(() => { /* a page that moves on at that moment */ });
+      await cdp.detach();
       await doubt(see(page));
-      if (noting()) signedIn(user === false ? false : user || project.defaultUser || null);
       log(`now signed in as ${user === false ? 'nobody (signed out)' : user || 'the default user'}`);
     };
 
@@ -1577,6 +1634,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (spec.setup) { log('setup (not recorded)'); await during(loose, () => spec.setup({ page, context, request, baseURL, expect, stamp: args.stamp })); }
       if (wantTrace) await context.tracing.start({ screenshots: false, snapshots: true });
       try {
+        // setup may have left the page on the app: from there, a start such as /#/list would load nothing.
+        if (spec.setup && (spec.start || '').includes('#')) await page.goto('about:blank');
         await page.goto(spec.start || '/');
       } catch (e) {
         if (/net::ERR_/.test(e.message)) throw new NotRun(`the app is not answering at ${baseURL} (${firstLine(e.message)}). Ask the user to start it.`);
@@ -1679,6 +1738,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       } else {
         status = 'SCRIPT_ERROR';
         detail = firstLine(e?.message ?? e) || 'the script threw an error with no message';
+        if (closedTabs.size && /page, context or browser has been closed/.test(detail)) detail += ` (${tabClosed})`;
         log(`script error: ${detail}`);
         ruleBroken = e instanceof ScriptError;
         await leaveEvidence(errorTag);

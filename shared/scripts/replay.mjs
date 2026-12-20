@@ -878,9 +878,10 @@ function selftestPlaywright() {
   return !homeInRepository() && existsSync(path.join(runtime, 'node_modules')) ? runtime : null;
 }
 
-function runAsync(cmd, args, { cwd, env }) {
+// limit: ms after which a command that does not end is stopped, for the self-test.
+function runAsync(cmd, args, { cwd, env, limit }) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], ...(limit ? { timeout: limit } : {}) });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
@@ -966,6 +967,20 @@ async function selftest() {
     if (where === '/sala') return inside ? html(res, 200, room) : to('/entrar');
     if (where === '/entrar') return html(res, 200, '<h1>Entrar</h1><input name="email"><button>Continuar</button>');
     if (where === '/leave') return to('/sign_in', { 'set-cookie': 'sess=; Path=/; Max-Age=0' });
+    // What a tab can keep of the user it was opened for: its document, its session storage, its name, the store it writes
+    // back and the request it sends as it goes, whose late answer renews the session it was sent with. (?as= names the user
+    // where the cookie does not reach; ?slow answers late.)
+    if (where === '/seat-bye') { setTimeout(() => { res.writeHead(204, who ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, 250); return; }
+    if (where === '/seat') {
+      if (req.url.endsWith('?slow')) { setTimeout(() => html(res, 200, '<h1>Late</h1>'), 350); return; }
+      return html(res, 200, `<h1></h1><script>
+        const me = ${JSON.stringify((/[?&]as=(\w+)/.exec(req.url) || [])[1] || who || 'nobody')};
+        const tab = sessionStorage.getItem('seat') || me; sessionStorage.setItem('seat', tab);
+        const name = window.name || me; window.name = name;
+        const store = localStorage.getItem('seat') || me; addEventListener('pagehide', () => { localStorage.setItem('seat', store); navigator.sendBeacon('/seat-bye'); });
+        document.querySelector('h1').textContent = [me, tab, name, store].join(' ');
+      </script>`);
+    }
     if (where === '/rewrites') return html(res, 500, '<h1>Internal Server Error</h1><script>history.replaceState(null, "", "/app.html")</script>');
     if (where === '/staff') return who === 'viewer' ? html(res, 500, '<h1>Internal Server Error</h1>') : html(res, 200, room);
     res.writeHead(404); res.end('not found');
@@ -994,9 +1009,9 @@ async function selftest() {
   let good = true;
   const ok = (name) => console.log(`ok ${name}`);
   const fail = (name, why) => { good = false; console.log(`FAIL ${name}: ${why}`); };
-  const expectRun = async (name, cmd, args, { cwd = checkout, code = 0, has = [], not = [] } = {}) => {
+  const expectRun = async (name, cmd, args, { cwd = checkout, code = 0, has = [], not = [], limit } = {}) => {
     const t0 = Date.now();
-    const r = await runAsync(cmd, args, { cwd, env });
+    const r = await runAsync(cmd, args, { cwd, env, limit });
     const missing = has.filter((s) => !r.out.includes(s));
     const extra = not.filter((s) => r.out.includes(s));
     if (r.code !== code || missing.length || extra.length) {
@@ -1118,6 +1133,8 @@ async function selftest() {
       // A session kept in IndexedDB (browser.saveIndexedDB): the ready page's browser gets it too.
       signInConfig({ ready: "{ path: '/idb-home', waitFor: '#signed-in', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "await page.goto(baseURL + '/idb-login'); await page.locator('#stored').waitFor({ state: 'attached' });", browser: ', saveIndexedDB: true' });
       await expectRun('a sign-in kept in IndexedDB reaches the ready page\'s browser', process.execPath, replayOf(clip('idb', 'pass', removed)), { has: ['RESULT: VERIFIED', 'NOTE: check "The page says the task is gone" passed on a page that /removed.html answered 404'] });
+      // A page that holds its IndexedDB open does not keep the switch waiting.
+      await expectRun('loginAs() ends on a page that holds its IndexedDB open', process.execPath, replayOf(clip('idb-switch', 'pass', "await step('Sign in again', async () => { await loginAs('alpha'); }); await check('Home shows', async () => { await expect(page.locator('#signed-in')).toBeAttached({ timeout: 2000 }); });", "users: ['alpha'], start: '/idb-home',")), { has: ['RESULT: VERIFIED'], limit: 60000 });
       // A ready page that sends a signed-in user elsewhere is named as such, not as a lost sign-in.
       signInConfig({ ready: "{ path: '/to-orders', waitFor: null, goneText: null, timeoutMs: 3000, allowStatus: [] }" });
       await expectRun('a ready page that sends the user elsewhere says so', process.execPath, replayOf(clip('ready-moves', 'pass', removed)), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to /orders (set ready.path to the signed-in page)', 'could not tell whether the app is up'] });
@@ -1180,6 +1197,24 @@ async function selftest() {
         ['a ready page that is the same for everyone gets a plain line that says what to set', 'open1', 'pass', `await check('Delete shows', async () => { await expect(${del}).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', '[clip] could not tell whether the sign-in of open1 held: the ready page /app.html is the same for a signed-out visitor. Set ready.path'], not: ['NOTE:'] }, 'ready: false,'],
         ...[['a public page', '/shelf', noDelete], ['a page that moves on after the script', '/later', noDelete], ['a sign-in page that does not read like one', '/sala', noDelete], ['an answer of the API', '/shelf', "await check('No rows', async () => { expect(await (await page.request.get('/rows')).json()).toEqual([]); });"]]
           .map(([what, at, body], i) => [`good news from ${what} on a lost session is NOT RUN`, `lost${i + 4}`, i % 2 ? 'pass' : 'bug', body, { code: 3, has: ['RESULT: NOT RUN', `the sign-in of lost${i + 4} did not hold`], not: ['NOTE:'] }, `start: '${at}',`]),
+        // loginAs(): the next user's page is a new document in an empty tab, on every origin, also where the two addresses
+        // differ only after their #; no tab of the earlier user stays, not even one still waiting for its first answer.
+        ['loginAs() leaves nothing of the earlier user', 'seat1', 'pass', `const beside = await context.newPage(); const other = baseURL.replace('127.0.0.1', 'localhost') + '/seat';
+          const shows = (is) => expect(page.getByRole('heading')).toHaveText([is, is, is, is].join(' '), { timeout: 500 });
+          await step('Look around', async () => { await beside.goto('/seat'); await page.goto(other + '?as=seat1'); await page.goto('/seat#/a'); await shows('seat1'); });
+          for (const [user, at] of [['admin', '/seat#/a'], ['seat1', '/seat#/b'], [false, '/seat#/b']]) {
+            const is = user || 'nobody';
+            await step('Switch', async () => { await page.evaluate(() => { window.open('/seat?slow'); }); await loginAs(user, at); });
+            await check('It is a page of ' + is, async () => { expect(beside.isClosed()).toBe(true); await shows(is); });
+            await step('A moment later, and the reload answered', async () => { await page.waitForTimeout(500); await page.reload(); await page.waitForTimeout(400); });
+            await check('It stays one', async () => { expect(context.pages().length).toBe(1); await shows(is); });
+          }
+          await step('The other address', async () => { await page.goto(other); });
+          await check('It kept nothing either', async () => { await shows('nobody'); });
+          await step('Switch to a route of the root page', async () => { await loginAs('admin', '/#/list'); });
+          await check('It loaded', async () => { await expect(page.getByRole('heading', { name: 'New task' })).toBeVisible({ timeout: 500 }); });`, { has: ['RESULT: VERIFIED', '8 checks passed', 'closing 1 other tab'] }, "users: ['admin'], ready: false,"],
+        ['an expect() on a tab loginAs() closed is no verdict', 'closed1', 'bug', `const beside = await context.newPage(); await step('Look around', async () => { await beside.goto('/seat'); }); await step('Switch', async () => { await loginAs('admin', '/room'); }); await check('No Delete', async () => { await expect(beside.getByRole('button', { name: 'Delete' })).toBeHidden({ timeout: 500 }); });`, { code: 2, has: ['RESULT: SCRIPT ERROR', 'read a closed tab: loginAs() closes every tab opened before it'] }, "users: ['admin'],"],
+        ['the start page loads anew when setup left the page on it', 'start1', 'pass', "await check('It is warm', async () => { await expect(page.getByRole('heading')).toHaveText('Warm', { timeout: 500 }); });", { has: ['RESULT: VERIFIED'] }, "setup: async ({ page }) => { await page.goto('/warms?setup#/new'); }, start: '/warms?setup#/list', ready: false,"],
         ['the failed page of one user is not made good by another\'s at the same address', 'viewer', 'bug', `let v; let a; await step('The viewer', async () => { await page.goto('/staff'); v = await ${del}.count(); }); await step('The admin', async () => { await loginAs('admin', '/staff'); a = await ${del}.count(); }); await check('Only the admin gets Delete', async () => { expect(v).toBe(0); expect(a).toBe(1); });`, { code: 3, has: ['RESULT: NOT RUN', '/staff answered 500'] }, "users: ['admin'],"],
       ];
       signInConfig({ ready: "{ path: '/room', waitFor: 'h1', goneText: null, timeoutMs: 3000, allowStatus: [] }", login: "const r = await page.goto(baseURL + '/enter?u=' + user); if (!r.ok()) throw new Error('the link was used');", users: ['admin', 'held5', 'lost_cut', { id: 'open1', ready: { path: '/app.html', waitFor: 'h2' } }, ...asks.map((a) => a[1]).filter((u) => u !== 'open1')] });
