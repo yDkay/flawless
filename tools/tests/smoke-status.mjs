@@ -65,6 +65,8 @@ const draw = () => {
 };
 addEventListener('hashchange', draw); draw();</script></body>`);
     }
+    // A shell that shows the ready signal, then moves on.
+    if ((m = /^\/shell-(500|login)$/.exec(u.pathname))) return send(200, `${page('Shell', true)}<script>setTimeout(() => { if (${m[1] === '500' || !signed}) location.replace('${m[1] === '500' ? '/ready/500' : '/login'}'); }, 250)</script>`);
     if (u.pathname === '/dash') return signed ? dash() : to(cookie('sid') ? '/login?expired=1' : '/login');
     if (u.pathname === '/login') return send(200, form(password, u.searchParams.get('expired') ? '<p>Your session expired</p><button>Dismiss</button>' : ''));
     if (u.pathname === '/by-link') return signed ? dash() : to('/login-link');
@@ -193,7 +195,7 @@ try {
   symlinkSync(realpathSync(runtime), path.join(home2, '.runtime'));
   const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public',
     'hash-held': '/#/dashboard', 'lost-hash': '/#/dashboard', 'lost-memory': '/#/dashboard', 'bang-held': '/bang#!/dashboard', 'lost-bang': '/bang#!/dashboard', 'root-held': '/', 'lost-root': '/', 'hash-old': '/#/old', 'hash-tabs': '/#/tabs', 'hash-slash': '/#/home/', anchor: '/dash#part',
-  };
+    'shell-500': '/shell-500', 'shell-held': '/shell-login', 'lost-shell': '/shell-login' };
   writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
   project: 'signs-in',
   match: { path: ${JSON.stringify(checkout)} },
@@ -227,6 +229,7 @@ try {
     ['a session a hash router keeps only in memory gives 2', 'lost-memory', 2, lost('/#/dashboard', '/#/login')],
     ['a ready path / that a hash router moves to /#/home passes with no note', 'root-held', 0, /^ok: (?!.*note:)/m],
     ['a ready route a hash router moves to another route passes with its note', 'hash-old', 0, /note: the page ended on \/#\/home, not \/#\/old/],
+    ['a page that shows the ready signal and moves on to a 500 during the look gives 2', 'shell-500', 2, /answered 500 \(after a redirect to \/ready\/500\)/],
   ];
   const vars = { ...env, QA_HOME: home2 };
   const before = server.readies;
@@ -302,6 +305,9 @@ try {
         ['a route the app adds a query to is', 'hash-tabs', on, '/tabs?tab=1'],
         ['a trailing slash on a route is no difference', 'hash-slash', on],
         ['a plain anchor is no route', 'anchor', on, 'Dashboard'],
+        ['a lost session a shell sends to /login a moment later is not on the ready page', 'lost-shell', off],
+        ['a held one stays', 'shell-held', on],
+        ['a shell that moves on to a 500 a moment later throws', 'shell-500', /^throws: the ready page answered 500 at /],
       ]) {
         const context = await browser.newContext();
         const p = await context.newPage();

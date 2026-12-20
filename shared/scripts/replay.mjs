@@ -947,6 +947,8 @@ async function selftest() {
     if (where === '/widget') { req.socket.destroy(); return; }
     if (where === '/widgets') return html(res, 200, `<h1>Dashboard</h1><iframe src="/widget"></iframe>${cookieOf(req, 'user') ? '<div id="signed-in"></div>' : ''}`);
     if (where === '/spa') return html(res, 200, `<h1>Loading</h1><script>if (${!cookieOf(req, 'user') || cookieOf(req, 'user') === 'lost'}) location.replace('#/login'); document.querySelector('h1').textContent = location.hash.slice(2); if (location.hash === '#/home') document.querySelector('h1').id = 'signed-in';</script>`);
+    // A ready page that shows its signal, then moves on: a lost session to the sign-in page, any other to an error page.
+    if (where === '/soon') return html(res, 200, `<h1>Dashboard</h1><script>setTimeout(() => location.replace('${cookieOf(req, 'user') === 'lost' ? '/sign_in' : '/error.html'}'), 200)</script>`);
     if (where === '/warms') { const is = warm.has(req.url); warm.add(req.url); return html(res, is ? 200 : 500, `<h1>${is ? 'Warm' : 'Not yet'}</h1>`); }
     const [, who, token] = /(?:^|; )sess=(\w+)\.(\d+)/.exec(req.headers.cookie || '') || [];
     const to = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
@@ -1156,6 +1158,11 @@ async function selftest() {
       await expectRun('the hash router\'s ready route itself never getting ready is NOT RUN', process.execPath, replayOf(clip('hash-ready', 'bug', crashed, "start: '/spa#/old',")), { code: 3, has: ['RESULT: NOT RUN', 'the start page /spa#/old is the config\'s ready page'] });
       signInConfig({ ready: "{ path: '/spa#/home', waitFor: 'h1', goneText: null, timeoutMs: 1500, allowStatus: [] }", users: ['lost'] });
       await expectRun('a ready page that moves to the sign-in route of a hash router is a lost sign-in', process.execPath, replayOf(clip('hash-lost', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to the sign-in page /spa#/login'] });
+      const soon = "{ path: '/soon', waitFor: 'h1', goneText: null, timeoutMs: 1500, allowStatus: [] }";
+      signInConfig({ ready: soon, users: ['lost'] });
+      await expectRun('a ready page that moves to the sign-in page a moment after it got ready is a lost sign-in', process.execPath, replayOf(clip('soon-lost', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'sent this user to the sign-in page /sign_in'] });
+      signInConfig({ ready: soon });
+      await expectRun('one that moves to an error page a moment later is down', process.execPath, replayOf(clip('soon-error', 'bug', crashed, "start: '/error.html', ready: false,")), { code: 3, has: ['RESULT: NOT RUN', 'the ready page /soon answered 500 too'] });
       // A health check that reads the ready page itself: a server that still answers it is up.
       signInConfig({ app: `, healthChecks: [{ name: 'web', command: ${JSON.stringify(`"${process.execPath}" -e "fetch('http://127.0.0.1:${port}/dash').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"`)} }]` });
       dashDown = true;

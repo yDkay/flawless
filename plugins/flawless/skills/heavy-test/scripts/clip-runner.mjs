@@ -72,7 +72,8 @@ const HIDEABLE = ['address', 'user', 'errors'];
 // 5: loginAs() gives the next user a new document and an empty tab, whatever the start page's address, and closes the
 //    other tabs, whose use after it is a SCRIPT ERROR; the start page loads anew after setup too; a tab the app opened is
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
-//    ready page, and its sign-in route a lost sign-in; a frame of the ready page that fails says nothing of the app.
+//    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
+//    moment later, and a frame of it that fails says nothing of the app.
 const VERDICT_LOGIC = 5;
 
 const argv = process.argv.slice(2);
@@ -1187,11 +1188,16 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
           const there = demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL);
           if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
-          return there === 'away' ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
+          return there === 'away' && !settled ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };
+        // A page the app moves on a moment after it got ready: only a sign-in page or an error counts then.
+        let settled = false;
         if (bad()) return bad();
         if (r.waitFor && !(await p.locator(r.waitFor).first().waitFor({ state: 'attached', timeout: left() }).then(() => true, () => false))) return `${where} never showed "${r.waitFor}"`;
         if (r.goneText && !(await p.waitForFunction(gone, r.goneText, { timeout: left() }).then(() => true, () => false))) return `${where} still showed "${r.goneText}"`;
+        if (bad()) return bad();
+        settled = true;
+        await p.waitForLoadState('networkidle', { timeout: Math.min(left(), 1500) }).catch(() => {});
         return bad();
       } catch (e) {
         return `${where} could not be opened (${firstLine(e.message)})`;

@@ -1460,6 +1460,10 @@ async function cmdSmoke(cfg, root, userArg) {
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     const lost = await lostSession(browser, rawPage, cfg, ready);
     if (lost) { console.error(`smoke failed: ${who}: ${lost}`); return 2; }
+    // The look above takes a moment, and the page may have moved on to an error page in it. Read before the probe, which
+    // may leave the page anywhere.
+    const after = statusFailed(lastNav);
+    if (after) return after;
     // lite-test's sign-in takes only the ready path itself as the login evidence, so a page the app
     // sent on to another path, or to another route of a hash router, is named here, where setup sees it, not first in a run.
     const [landed, wanted] = [rawPage.url(), url].map((u) => shownAt(hrefOf(u), hrefOf(cfg.app.baseURL)));
