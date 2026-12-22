@@ -1548,20 +1548,21 @@ a fixed one.
   with the Bash tool's timeout at 600000. With no `repros/replay` in the
   ticket folder, or no set, no replay runs, and the final message says so in
   one line. Each `DEFECT <n>:` line it prints is that defect's replay:
-  - `REPRODUCED`: the defect still happens when the screen shows it.
-    The written Steps are still walked, for their evidence. When the walk
-    does not show the defect, neither side wins blind: read the page the
-    replay kept as its check judged it
+  - `REPRODUCED`: the defect still happens. The replay's one check is
+    the defect's Expected behavior, and the script printed REPRODUCED
+    before the fix. The written Steps are still walked, for their
+    evidence, and a walk that does not show the defect is named as
+    disagreeing with the replay. Only a check that compares what a page
+    helper collected (a pasted helper's list, such as `noticesSeen`'s)
+    needs the screen to back it then: read the page the replay kept as
+    its check judged it
     (`<ticket folder>/repros/out/defect-<n>.replay-reproduced.aria.txt`,
-    its `.png` beside it), taken after the check's wait, so it counts
-    only for what it shows (a wrong value or state; a notice gone by then
-    shows nothing), and walk the Steps once more, one action at a time,
-    reading what the check asserts with a locator, the page text or the
-    request list, never through what a page helper collected. When either
-    shows the defect, it still happens, and the walk is named as
-    disagreeing with the replay. When neither does, the replay counts for
-    nothing, as one that did not judge, and the defect's runtime line
-    and its group's `Replay:` words say
+    its `.png` beside it), which counts only for what it shows (a notice
+    gone by then shows nothing), and walk the Steps once more reading
+    what the check asserts with a locator, the page text or the request
+    list. When neither shows the defect, the replay counts for nothing,
+    as one that did not judge, and the defect's runtime line and its
+    group's `Replay:` words say
     `the replay printed REPRODUCED and the screen shows <what it shows>`.
   - `NOT REPRODUCED`: evidence, never the verdict. The written Steps are
     walked as before and decide, with the fix check.

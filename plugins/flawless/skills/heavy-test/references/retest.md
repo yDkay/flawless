@@ -1438,10 +1438,10 @@ holds. An item whose code path runs through a dirty file of the working
 tree says so on its Runtime line. A defect whose group the chain left
 `not reproduced`, `blocked` or `needs a decision`, or with no claim at
 all, is walked like the rest. The symptom persists when the walk shows it or the defect's
-replay printed REPRODUCED and the screen backs it: a REPRODUCED the walk
-does not confirm is looked at on the screen as 6.7 says, and persists
-only when that look shows the defect, the Runtime line saying that the
-walk disagrees with the replay. A NOT REPRODUCED is evidence only, and the walk decides; a
+replay printed REPRODUCED (6.7), the Runtime line then saying that the
+walk disagrees with the replay; a REPRODUCED whose check compares what a
+page helper collected persists only when the look at the screen 6.7 asks
+for shows it. A NOT REPRODUCED is evidence only, and the walk decides; a
 replay that did not judge counts for nothing either way. Then combine
 with the fix check. Rows match top to bottom; the first that fits wins:
 
