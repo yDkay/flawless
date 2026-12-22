@@ -466,7 +466,7 @@ that starts `UNKNOWN what the database holds`, or a `note:` (exit 0 too)
 that the database may hold another text than the branch's, is never
 the branch's. With `data.dbRead`, compare the branch's file with the
 database: the same, it counts as applied; run the `--settle` command the
-line gives, then `migrate` again. Otherwise its
+line gives for it (the On your behalf line names it), then `migrate` again. Otherwise its
 cases are ⬜ with the line, and To do gives the line's own step. Any other exit (64, or a
 signal's) is handled as exit 2. With exit 1 or 2, a line that ends `stop
 it with: kill -TERM -<pid>` says part of an apply still runs: that is the

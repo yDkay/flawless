@@ -204,7 +204,8 @@ here at the start. An unanswered question never holds a step (below).
   database may hold another text than the branch's, is never the
   branch's. With `data.dbRead`, compare the branch's file with the
   database: the same, it counts as applied; run the `--settle` command the
-  line gives, then `migrate` again. Otherwise its
+  line gives for it (the final message's On your behalf names it), then
+  `migrate` again. Otherwise its
   items are ⬜ with the line, and the final message's To do gives the
   line's own step. Any other exit (64, or a signal's) is not
   the branch's either: the same as exit 2. With exit 1 or 2, a line that

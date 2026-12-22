@@ -1912,7 +1912,7 @@ function textOf(root, files) {
   for (const f of [...files].sort()) {
     let b;
     try { b = readFileSync(path.join(root, f), 'utf8'); } catch { return null; }
-    h.update(f).update('\0').update(b.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n+$/, '')).update('\0');
+    h.update(f).update('\0').update(b.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/(?<![ \t])[ \t]+$/gm, '').replace(/(?<!\n)\n+$/, '')).update('\0');
   }
   return h.digest('hex');
 }
@@ -2040,13 +2040,14 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead, settles = []) {
   if (settles.length) {
     let lines = [];
     try { lines = readFileSync(logFile, 'utf8').split('\n'); } catch { /* no log yet */ }
-    let added = null;
+    let tree = null;
     const out = [];
     for (const n of settles) {
       const last = lines.filter((l) => l.split('\t')[3] === n).pop();
       if (!last) { console.log(`UNKNOWN ${logFile} has no line for ${n}, so there is nothing to settle; nothing recorded`); return 2; }
       let files = logField(last.split('\t').slice(4), 'files:');
-      if (!Array.isArray(files)) { if (!added) try { added = branchAdds(base, root); } catch { added = []; } files = filesNamed(added, n); }
+      if (!Array.isArray(files)) { if (!tree) try { tree = gitList(root, 'ls-files', '--cached', '--others', '--exclude-standard'); } catch { tree = []; } files = filesNamed(tree, n); }
+      files = files.filter((g) => existsSync(path.join(root, g)));
       const text = textOf(root, files);
       if (!text) { console.log(`UNKNOWN no file of ${n} can be read in the checkout, so there is no text to record; nothing recorded; once the database holds the branch's text, delete its lines from ${logFile}`); return 2; }
       out.push(`${new Date().toISOString()}\t${at}\tsettled\t${n}\tsha256:${text}\tfiles:${JSON.stringify(files)}`);
@@ -2115,7 +2116,13 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead, settles = []) {
   };
   // A name apply applied from a text its files no longer hold (written after its APPLIED line).
   const drifted = (n) => outcome(n) === 'applied' && !!watch.text(n) && textOf(root, watch.files(n)) !== watch.text(n);
-  const settleStep = (ns) => `compare the two, and when they agree run: node ${sh(fileURLToPath(import.meta.url))} migrate ${base} --head ${at} ${ns.map((n) => `--settle ${sh(n)}`).join(' ')}; else undo it by hand, leave it unapplied, and run migrate again`;
+  // What ends a doubt, per name: compare what the database holds of it with its file; when they agree, its own --settle
+  // command; else undo it by hand and let migrate apply it again, or, for one the base holds (migrate never applies
+  // those), put its file's text in the database by hand and then settle it.
+  const settleCmd = (n) => `node ${sh(fileURLToPath(import.meta.url))} migrate ${base} --head ${at} --settle ${sh(n)}`;
+  const settleStep = (ns, onBase = false) => (ns.length > 1
+    ? `for each of them, compare what the database holds of it with its file, and only when they agree run its own command (${ns.map((n) => `for ${n}: ${settleCmd(n)}`).join('; ')}); else undo it by hand and run migrate again`
+    : `compare what the database holds of it with its file, and when they agree run: ${settleCmd(ns[0])}; else ${onBase ? 'put its file\'s text in the database by hand (migrate never applies a migration the base holds), then run that command' : 'undo it by hand and run migrate again'}`);
   const track = (c) => {
     child = c;
     open = true;
@@ -2171,22 +2178,25 @@ async function cmdMigrate(cfg, loc, base, dryRun, runHead, settles = []) {
     const last = new Map();
     try { for (const l of readFileSync(logFile, 'utf8').split('\n')) { const [when, , st, n, ...rest] = l.split('\t'); if (n) last.set(n, { when, st, rest }); } } catch { /* no log yet */ }
     const old = [];
+    let held = null;
+    const onBase = (n, files) => { try { held ??= new Set(gitList(root, 'ls-tree', '-r', '--name-only', '--full-tree', base)); } catch { held = new Set(); } return Array.isArray(files) ? files.every((g) => held.has(g)) : filesNamed([...held], n).length > 0; };
     for (const [n, x] of last) {
       const files = logField(x.rest, 'files:');
       const text = logField(x.rest, 'sha256:');
       const doubt = x.st.endsWith(CHANGED);
       if (except.includes(n) || (!doubt && !text)) continue;
       if (Array.isArray(files) && !files.some((f) => existsSync(path.join(root, f)))) continue;
-      if (doubt) old.push([n, `${x.st === DOUBT ? 'was' : 'may have been'} applied at ${x.when} while its file was written again`]);
-      else if (textOf(root, files) !== text) old.push([n, `${{ applied: 'was applied', settled: 'was settled' }[x.st] || 'may have been applied'} at ${x.when} from another text than its file holds now`]);
+      if (doubt) old.push([n, `${x.st === DOUBT ? 'was' : 'may have been'} applied at ${x.when} while its file was written again`, files]);
+      else if (textOf(root, files) !== text) old.push([n, `${{ applied: 'was applied', settled: 'was settled' }[x.st] || 'may have been applied'} at ${x.when} from another text than its file holds now`, files]);
     }
-    for (const [n, how] of old) console.log(`note: ${n} ${how}, so the database may hold another text than the branch's: ${settleStep([n])}`);
+    for (const [n, how, files] of old) console.log(`note: ${n} ${how}, so the database may hold another text than the branch's: ${settleStep([n], onBase(n, files))}`);
     return old.map(([n]) => n);
   };
   const nonePending = () => { console.log('none pending'); oldDoubts(); return 0; };
   // Another migrate of this project that applies now logs what it found only when it ends: apply says so in the
   // owner file, that migrate runs, and so does its apply's process group, or it just ended (the log is written then).
-  // Not one that ran on another host, a dead one, or one whose process id another process took (no group for 5 s).
+  // Not one that ran on another host, a dead one, or one whose process id another process took (no group for 5 s);
+  // nor, after 5 s, one whose apply's worker left its process group: nothing here sees that worker.
   // null: none such; waited: one ended, or was none such after all; still: one still applies after 60 s.
   const othersApply = async () => {
     let quiet = 0;
@@ -4101,15 +4111,16 @@ done; exit 0
       moves('a file read from another branch is no plain success', { when: 'apply', then: 'git checkout -q red', has: unsure, applied: both });
       moves('   nor once the run\'s branch is back', { when: 'apply', then: 'git checkout -q $([ $(git branch --show-current) = red ] && echo feature || echo red)', has: unsure, applied: both });
       migCheck('   and the log says so', /applied 002_feature\.sql; \w+ applied, its file changed 003_more\.sql$/.test(state()), state());
-      run('   and so does the next migrate, beside none pending', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at '] });
+      run('   and so does the next migrate, beside none pending', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at ', ' --settle 003_more.sql; else undo it by hand and run migrate again'] });
       // The base took that migration in (the same tip, the same database): the database holds what it held.
-      run('   and one whose base took that migration in', ['migrate', two], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at '] });
+      run('   and one whose base took that migration in', ['migrate', two], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at ', " --settle 003_more.sql; else put its file's text in the database by hand (migrate never applies a migration the base holds), then run that command"] });
       {
-        // A line written before the log kept files: is judged by the checkout's files, not by what the branch adds.
+        // A doubt logged before lines named their files is said wherever migrate runs, until it is settled.
         const log = path.join(home, 'migrations.log');
         const lines = readFileSync(log, 'utf8');
         writeFileSync(log, `${new Date().toISOString()}\tabc1234\tapplied, its file changed\t003_more.sql\n`);
-        run('   and so does an older line of it, which names no file', ['migrate', two], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at '] });
+        run('   and so does an older line of it, which names no file', ['migrate', two], { cwd: co, runs: 'home', has: ['none pending', 'note: 003_more.sql was applied at ', "else put its file's text in the database by hand"] });
+        run('   which settles from the checkout\'s file, though the base holds it', ['migrate', two, '--settle', '003_more.sql'], { cwd: co, runs: 'home', has: ['SETTLED 003_more.sql: '] });
         writeFileSync(log, lines);
       }
       w('db/004_next.sql');
@@ -4140,13 +4151,16 @@ done; exit 0
         const o = run('   until the file holds the text apply read again', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending'] });
         migCheck('   and then no note names it', !String(o).includes('002_feature.sql'), o);
       }
+      // Two in doubt: each is compared and settled by its own command, never both by one.
+      moves('two files written after their APPLIED lines get one command each', { when: 'apply', then: 'echo units >> db/$f', has: ['UNKNOWN what the database holds of 002_feature.sql, 003_more.sql: ', 'for each of them, compare what the database holds of it with its file, and only when they agree run its own command (for 002_feature.sql: ', ' --settle 002_feature.sql; for 003_more.sql: ', ' --settle 003_more.sql); else undo it by hand and run migrate again'], applied: both });
+      gc('checkout', '-q', '--', 'db');
       w('db/002_feature.sql', 'x  \r\n\r\n');
       {
         const o = run('line endings and blanks at line ends written to an applied migration change no text', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending'] });
         migCheck('   so no note names it', !String(o).includes('002_feature.sql'), o);
       }
       w('db/002_feature.sql', '-- reviewed\nx\n');
-      run('a comment written to an applied migration is a doubt', ['migrate', at], { cwd: co, runs: 'home', has: ['note: 002_feature.sql was applied at ', `--settle 002_feature.sql; else undo it by hand, leave it unapplied, and run migrate again`] });
+      run('a comment written to an applied migration is a doubt', ['migrate', at], { cwd: co, runs: 'home', has: ['note: 002_feature.sql was applied at ', `--settle 002_feature.sql; else undo it by hand and run migrate again`] });
       run('   which the person who compared the two settles', ['migrate', at, '--settle', '002_feature.sql'], { cwd: co, runs: 'home', has: ['SETTLED 002_feature.sql: '] });
       {
         const o = run('   and then no note names it', ['migrate', at], { cwd: co, runs: 'home', has: ['none pending'] });

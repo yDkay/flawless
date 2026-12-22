@@ -126,8 +126,8 @@ kept their edits: the run is a dirty one from here on, whatever a
 `WORKING TREE:` line says), that is new code, never a loop on
 `BRANCH CHANGED`: before any item runs on it, it goes through the step's
 rule for moved commits (phase 2 step 2, phase 3 step 1 stale guard, the
-re-test's restart at step 0). When a file still named is a migration
-the branch adds, `migrate` runs again first (`references/step-0.md`), and
+re-test's restart at step 0). When the new commits or a file still named
+change a migration the branch adds, `migrate` runs again first (`references/step-0.md`), and
 its line decides the items that need it. Once that rule has the files `compare`
 names, the session that works the step (a full run's lead, sent again)
 records the new sha and a new identity file
