@@ -66,9 +66,11 @@ changing one.
   is all the loader can see of the app: a start command that ends is not
   an app that ended while its group runs, and while it runs the loader
   stops nothing and launches no second copy, unless nothing listens at
-  the app's address any more (a watcher whose server crashed): a run
-  left alone gets past that. It always gives the command that stops the
-  old one. An app that leaves the
+  the app's address any more and all that still runs of the group is
+  what started the server (a watcher whose server crashed): a run left
+  alone gets past that. A worker or a second service still running
+  beside it would run twice, so that stays the user's step. It always
+  gives the command that stops the old one. An app that leaves the
   group (a container, a daemon) has no stop command to name. A partly
   up stack stays the user's, since a piece still up holds its port
   (`app.restart.starts` names the pieces the command starts, for a
