@@ -318,8 +318,9 @@ user while that lead works.
 check (`references/stack.md`, The ground check). When it fails, or a
 lead returns `STATUS: stack`, that file says what to repair and what to
 ask. Before the step 2 lead, also do what step-0.md leaves for then:
-the Playwright CLI check when step 0 found it missing, and the `migrate`
-retry after an environment failure.
+the Playwright CLI check when step 0 found it missing, and `migrate` once
+more whenever step 0 ran it (an edit to a migration since then shows only
+there), not only after an environment failure.
 
 **The stack watch.** In the turn you send the step 2 or step 3 lead,
 also start the background `qa-wait: stack watch` task of

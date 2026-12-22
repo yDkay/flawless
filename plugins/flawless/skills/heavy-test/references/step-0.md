@@ -200,11 +200,12 @@ here at the start. An unanswered question never holds a step (below).
   for moved commits first. Another branch: ask for the run's branch back
   in the one question message, with `HOLD (branch changed)` only once no
   lead runs, then run `migrate` again. A line that starts
-  `UNKNOWN what the database holds`, or a `note:` (exit 0 too) that a
-  migration was applied while its file was written again, is never the
+  `UNKNOWN what the database holds`, or a `note:` (exit 0 too) that the
+  database may hold another text than the branch's, is never the
   branch's. With `data.dbRead`, compare the branch's file with the
-  database: the same, it counts as applied; delete its lines from the
-  `migrations.log` the line names and run `migrate` again. Otherwise its
+  database: the same, it counts as applied; run the `--settle` command the
+  line gives for it (the final message's On your behalf names it), then
+  `migrate` again. Otherwise its
   items are ⬜ with the line, and the final message's To do gives the
   line's own step. Any other exit (64, or a signal's) is not
   the branch's either: the same as exit 2. With exit 1 or 2, a line that
