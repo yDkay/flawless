@@ -1,7 +1,7 @@
 {
   "name": "flawless",
   "displayName": "Flawless",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "End-to-end QA for the branch you have checked out: Claude tests it in headless browsers against the app on your own machine, tells you whether the branch or the base caused each failure, and writes the bug and pass comments, bugfix prompts and screen recordings.",
   "author": {
     "name": "Caio Consoli",
