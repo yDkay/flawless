@@ -5,7 +5,9 @@
 #   prune-traces.sh <folder> <name>...        keep those traces, delete the rest
 #   prune-traces.sh <folder> --all            delete every trace (the round is closed)
 #   prune-traces.sh --dry-run <folder> ...    print what would go, delete nothing
+# sync: leave out from here
 #   prune-traces.sh --self-test
+# sync: leave out to here
 #
 # The folder's real path (links followed) must be inside the QA home, $QA_HOME
 # when set, else ~/qa, as qa-config.mjs finds it; so must the real path of its
@@ -57,6 +59,7 @@ inside_home() {
   esac
 }
 
+# sync: leave out from here
 self_test() {
   set +e  # each case reads its own exit code
   t=$(mktemp -d) || exit 2
@@ -115,8 +118,11 @@ self_test() {
   if [ "$fail" = 0 ]; then echo "prune-traces self-test passed"; else echo "prune-traces self-test FAILED"; fi
   exit "$fail"
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = "--self-test" ] && self_test
+# sync: leave out to here
 
 # --dry-run may stand anywhere: take it out and keep the other arguments in order.
 dry=0

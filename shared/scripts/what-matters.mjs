@@ -30,7 +30,9 @@
 //   what-matters.mjs size --ref <sha>
 //       Sizes the repo at that commit for the deep read's plan: files by folder, the tests,
 //       the documents, and where a year of fix commits piled up. Run it from the repo root.
+// sync: leave out from here
 //   what-matters.mjs --self-test
+// sync: leave out to here
 //
 // Reads only, except `approve`, which writes under <project home> alone. Exit 0 ok, 1 a
 // problem (lint problems, a draft that does not pass, a failed case), 2 a usage error.
@@ -735,6 +737,7 @@ function cmdSize(o) {
   return 0;
 }
 
+// sync: leave out from here
 // ---------- self-test ----------
 
 function selfTest() {
@@ -1093,6 +1096,7 @@ ${body}
   console.log(fail ? 'SELFTEST: FAILED' : 'SELFTEST: ok');
   return fail;
 }
+// sync: leave out to here
 
 // ---------- main ----------
 
@@ -1117,7 +1121,9 @@ function parseArgs(argv) {
 
 function main() {
   const argv = process.argv.slice(2);
+  // sync: leave out from here
   if (argv[0] === '--self-test') return selfTest();
+  // sync: leave out to here
   const cmd = argv[0];
   const o = parseArgs(argv.slice(1));
   if (cmd === 'match') return cmdMatch(o);
@@ -1133,7 +1139,7 @@ try {
 } catch (e) {
   if (e instanceof Usage) {
     console.error(`what-matters: ${e.message}`);
-    console.error('usage: what-matters.mjs match|lint|approve|gain --home <project home> [--range <A>...<B>] [--draft] [--ref <sha>] | size --ref <sha> | --self-test');
+    console.error('usage: what-matters.mjs match|lint|approve|gain --home <project home> [--range <A>...<B>] [--draft] [--ref <sha>] | size --ref <sha>');
     process.exitCode = 2;
   } else {
     console.error(`what-matters: ${e.message.split('\n')[0]}`);

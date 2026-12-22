@@ -3,7 +3,9 @@
 // attribution reads, by one rule, also once the branch is already merged into its base.
 //
 //   node base-sha.mjs [--repo <dir>] <base ref> [--head <rev>] [--first <sha>] [--stale | --guess]
+// sync: leave out from here
 //   node base-sha.mjs --self-test
+// sync: leave out to here
 //
 // <base ref> is what base-ref.sh printed (origin/main), or another <remote>/<branch>: it is read as the
 // remote branch even when a tag or a local branch has that same name. --head is the commit under test (default HEAD).
@@ -242,6 +244,7 @@ function usage(msg) {
   process.exit(2);
 }
 
+// sync: leave out from here
 function selfTest() {
   const tmp = mkdtempSync(path.join(tmpdir(), 'base-sha-test-'));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
@@ -489,6 +492,7 @@ function selfTest() {
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
 }
+// sync: leave out to here
 
 function isMain() {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
@@ -496,7 +500,9 @@ function isMain() {
 
 if (isMain()) {
   const args = process.argv.slice(2);
+  // sync: leave out from here
   if (args[0] === '--self-test') selfTest();
+  // sync: leave out to here
   let repo = process.cwd(), ref = null, head = 'HEAD', first = null, stale = false, guess = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

@@ -4,7 +4,9 @@
 // right: git holds the same history for both. So this only tells the user, and the base never moves.
 //
 //   node nearer-base.mjs <remote> <base ref> <base sha> [--head <rev>]
+// sync: leave out from here
 //   node nearer-base.mjs --self-test
+// sync: leave out to here
 //
 // <base ref> is what base-ref.sh printed, <base sha> what base-sha.mjs printed for it; --head is the commit under test
 // (default HEAD). With a merge in <base sha>..<head>, it fetches <remote> once (base-ref.sh --fetch, a minute at most; a
@@ -62,6 +64,7 @@ async function nearer(remote, ref, sha, head) {
   return `Base: ${base}, ${size(sha)}. Also merged into this branch: ${near.map((x) => `${x.name}, ${size(x.sha)}`).join('; ')}. If this branch was cut from ${it}, run again with ${way}.`;
 }
 
+// sync: leave out from here
 function selfTest() {
   const tmp = mkdtempSync(path.join(tmpdir(), 'nearer-base-'));
   for (const k of Object.keys(process.env)) if (/^GIT_/.test(k)) delete process.env[k];
@@ -118,9 +121,12 @@ function selfTest() {
   console.log(failed ? `${failed} FAILED` : 'all passed');
   process.exit(failed ? 1 : 0);
 }
+// sync: leave out to here
 
 const args = process.argv.slice(2);
+// sync: leave out from here
 if (args[0] === '--self-test') selfTest();
+// sync: leave out to here
 const at = args.indexOf('--head'), head = at < 0 ? 'HEAD' : args.splice(at, 2)[1];
 if (args.length !== 3 || !head) { console.error('usage: node nearer-base.mjs <remote> <base ref> <base sha> [--head <rev>]'); process.exit(2); }
 const said = await nearer(...args, head);

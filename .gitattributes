@@ -167,6 +167,7 @@ plugins/flawless/skills/lite-test/scripts/qa-config.mjs linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/qa-wait.sh linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/replay.mjs linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/returns.sh linguist-generated=true
+plugins/flawless/skills/lite-test/scripts/run-folder.mjs linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/tree-id.mjs linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/what-matters.mjs linguist-generated=true
 plugins/flawless/skills/lite-test/scripts/writing-check.py linguist-generated=true

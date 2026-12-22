@@ -5,7 +5,9 @@
 #   qa-wait.sh <max-seconds> '<check>'           poll until the check succeeds
 #   qa-wait.sh --once <max-seconds> '<command>'  run a command once, bounded
 #   qa-wait.sh --idle <max-seconds> ['<check>']  pause, ending early when the check succeeds
+# sync: leave out from here
 #   qa-wait.sh --self-test
+# sync: leave out to here
 #
 # <check> and <command> are one shell string, run with `sh -c`, so pipes,
 # `&&`, `||`, and redirections work. Poll mode runs the check every 2 seconds
@@ -50,6 +52,7 @@ set -u
 
 usage() { grep '^#   qa-wait.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   fail=0
@@ -123,8 +126,11 @@ tried') echo 'ok   a bound that is over before the first try still gets that try
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 once=0 idle=0
 if [ "${1:-}" = "--once" ]; then once=1; shift; fi
 if [ "${1:-}" = "--idle" ]; then idle=1; shift; fi

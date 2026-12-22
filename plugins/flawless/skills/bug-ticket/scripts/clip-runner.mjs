@@ -19,7 +19,7 @@
 //   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif]
 //                                                 draw a recorded clip again from its kept recording
 //   node clip-runner.mjs --check [--replay]       check that everything a clip (or a replay) needs is in place
-//   node clip-runner.mjs --selftest [bug|pass|guards] [--replay]
+//   node clip-runner.mjs --selftest [bug|pass] [--replay]
 //                                                 record (or replay) the bundled demo page; needs no app and no
 //                                                 config (only a copy that ships clip-demo/: bug-video's and pass-video's)
 //
@@ -2133,196 +2133,10 @@ async function preflight() {
   return bad ? 3 : 0;
 }
 
-// The runner's own guards, on throwaway scripts against the demo page: a check that asserts nothing, a
-// locator that does not resolve, and a failing expect() a check caught are never a verdict, a run that stops before its mp4 is made never costs the earlier clip, and a finished
-// clip keeps its recording, from which --remake draws it in the other layout. Replays only, unless
-// recording is asked for (the clip cases, which need ffmpeg).
-async function selftestGuards({ replay }) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'qa-clip-guards-'));
-  let good = true;
-  const say = (ok, name, why = '') => { if (!ok) good = false; console.log(`${ok ? 'ok  ' : 'FAIL'} guard: ${name}${ok ? '' : `: ${why}`}`); };
-  const script = (name, kind, body, extra = '') => {
-    const file = path.join(dir, `${name}.mjs`);
-    writeFileSync(file, `export default { kind: '${kind}', title: 'Guard ${name}', expected: 'The page shows its heading', actual: 'It does not', start: '/app.html', slowMo: 0, stepPause: 0, settle: 0, tickHold: 0, ${extra} async run({ page, step, check, chapter, expect }) { ${body} } };\n`);
-    return file;
-  };
-  const run = async (file, opts) => {
-    try { return await record(file, { demo: true, ...opts }); } catch (e) { return { status: e instanceof NotRun ? 'NOT_RUN' : 'SCRIPT_ERROR', detail: e.message }; }
-  };
-  const heading = "page.getByRole('heading').first()";
-  // A port on this machine that nothing answers on, as an app that stopped mid-run.
-  const net = await import('node:net');
-  const closedPort = await new Promise((resolve) => { const srv = net.createServer().listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); }); });
-  try {
-    const cases = [
-      ['empty-pass', 'pass', "await check('Nothing asserted', async () => {});", 'SCRIPT_ERROR', 'an empty pass check is a script error'],
-      ['empty-bug', 'bug', "await check('Nothing asserted', async () => {});", 'SCRIPT_ERROR', 'an empty bug check is a script error, never NOT REPRODUCED'],
-      ['branch', 'pass', `await check('Branch not taken', async () => { if (page.url() === 'never') await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check whose expect sits in a branch not taken is a script error'],
-      ['unawaited', 'bug', `await check('Not awaited', async () => { expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check that does not await its expect is a script error'],
-      ['real-pass', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); await expect(${heading}).not.toHaveText('nothing like this'); await expect.poll(async () => 1).toBe(1); });`, 'VERIFIED', 'a check with awaited assertions (not, poll) is verified'],
-      ['real-bug', 'bug', `await check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 500 }); });`, 'REPRODUCED', 'a failing expect is still a reproduction'],
-      ['broken', 'pass', "await check('Broken', async () => { throw new Error('not an assertion'); });", 'SCRIPT_ERROR', 'any other error in a check is still a script error'],
-      // A locator that does not resolve compares nothing (the demo page has two headings, h2 and h3).
-      ['malformed-bug', 'bug', "await check('Bad selector', async () => { await expect(page.locator('h2[')).toHaveText('New task', { timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse is a script error, never REPRODUCED', 'the locator did not resolve: Unexpected token'],
-      ['malformed-pass', 'pass', "await check('Bad selector', async () => { await expect(page.locator('h2[')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse is a script error, never FAILED', 'the locator did not resolve'],
-      ['malformed-not', 'bug', "await check('Bad selector', async () => { await expect(page.locator('h2[')).not.toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a selector that does not parse under .not is a script error', 'the locator did not resolve'],
-      ['engine-bug', 'bug', "await check('Unknown engine', async () => { await expect(page.locator('foo=bar')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'an unknown selector engine is a script error', 'Unknown engine'],
-      ['ambiguous-bug', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading')).toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a one-element matcher on two elements is a script error, never REPRODUCED', 'strict mode violation'],
-      ['ambiguous-text', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading')).toHaveText('New task', { timeout: 500 }); });", 'SCRIPT_ERROR', 'a strict mode violation is a script error even when the first match has the text', 'strict mode violation'],
-      ['ambiguous-not', 'pass', "await check('Two headings', async () => { await expect(page.getByRole('heading')).not.toBeVisible({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a strict mode violation under .not is a script error, never FAILED', 'strict mode violation'],
-      // A real comparison stays a verdict, and its DETAIL says what the page had.
-      ['absent', 'bug', "await check('Banner shows', async () => { await expect(page.locator('#never')).toBeVisible({ timeout: 500 }); });", 'REPRODUCED', 'an element that is not there is still a reproduction', 'Error: element(s) not found'],
-      ['mismatch', 'bug', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'REPRODUCED', 'a mismatch is still a reproduction, and DETAIL keeps the Received line', 'Received: "New task"'],
-      ['error-text', 'bug', "await check('Text reads', async () => { await expect('Saving\\nError: could not save').toContain('Saved'); });", 'REPRODUCED', 'a plain matcher on a text with an Error line is still a reproduction'],
-      ['plain-detail', 'bug', "await check('Count reads', async () => { await expect(1).toBe(2); });", 'REPRODUCED', 'a plain matcher\'s DETAIL names its Received line once', (d) => d.split('Received').length === 2],
-      // Playwright's own Error line is the last one: an expected text or a custom message may hold another.
-      ['absent-error-expected', 'bug', "await check('Banner reads', async () => { await expect(page.locator('#never')).toHaveText('Saving\\nError: could not save', { timeout: 500 }); });", 'REPRODUCED', 'an absent element is a reproduction even when the expected text has an Error line', 'Error: element(s) not found'],
-      ['absent-custom-message', 'bug', "await check('Banner shows', async () => { await expect(page.locator('#never'), 'Error: banner missing').toBeVisible({ timeout: 500 }); });", 'REPRODUCED', 'an absent element is a reproduction even when the custom message starts with Error:', 'element(s) not found'],
-      ['absent-custom-pass', 'pass', "await check('Banner shows', async () => { await expect(page.locator('#never'), 'Error: banner missing').toBeVisible({ timeout: 500 }); });", 'FAILED', 'an absent element in a pass check with such a message is FAILED', 'element(s) not found'],
-      // A matcher that cannot read the element it found compared nothing either, and says so in its own words.
-      ['not-a-checkbox', 'bug', "await check('Heading checked', async () => { await expect(page.getByRole('heading', { level: 2 })).toBeChecked({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a matcher that cannot read its element is a script error', 'the check could not run'],
-      ['mismatch-pass', 'pass', "await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 500 }); });", 'FAILED', 'a mismatch in a pass check is FAILED, and DETAIL keeps the Received line', 'Received: "New task"'],
-      // A failing expect() the check caught is hidden, so it is the script's.
-      ['caught-bug', 'bug', `await check('Caught', async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 300 }); } catch {} });`, 'SCRIPT_ERROR', 'a bug check that caught its failing expect is a script error, never NOT REPRODUCED', 'caught 1 failing expect()'],
-      ['caught-pass', 'pass', `await check('Caught', async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 300 }); } catch {} await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a pass check that caught a failing expect is a script error, never VERIFIED', 'caught 1 failing expect()'],
-      // toPass retries its callback: its failed tries are not the check's.
-      ['topass-ok', 'pass', `await check('Recovers', async () => { let n = 0; await expect(async () => { n += 1; await expect(${heading}).toHaveText(n < 2 ? 'Nothing like this' : 'New task', { timeout: 300 }); }).toPass({ timeout: 4000 }); });`, 'VERIFIED', 'a toPass whose first try fails and a later one passes is verified'],
-      ['topass-fail', 'pass', `await check('Never', async () => { await expect(async () => { await expect(${heading}).toHaveText('Nothing like this', { timeout: 200 }); }).toPass({ timeout: 1200 }); });`, 'FAILED', 'a toPass that never passes is FAILED'],
-      // A toPass counts only as what its last finished try proved.
-      ['topass-empty', 'pass', "await check('Nothing', async () => { await expect(async () => {}).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a toPass whose passing try asserted nothing is a script error, never VERIFIED', 'proves nothing'],
-      ['topass-empty-bug', 'bug', "await check('Nothing', async () => { await expect(async () => {}).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a toPass whose passing try asserted nothing is a script error, never NOT REPRODUCED', 'proves nothing'],
-      ['topass-branch', 'bug', `await check('Branch', async () => { await expect(async () => { if (await page.locator('#never').isVisible()) await expect(${heading}).toBeVisible(); }).toPass({ timeout: 1000 }); });`, 'SCRIPT_ERROR', 'a toPass whose expect sits in a branch not taken is a script error', 'proves nothing'],
-      ['topass-unawaited', 'bug', `await check('Not awaited', async () => { await expect(async () => { expect(${heading}).toBeVisible(); }).toPass({ timeout: 1000 }); });`, 'SCRIPT_ERROR', 'a toPass whose try does not await its expect is a script error', 'proves nothing'],
-      ['topass-caught', 'pass', `await check('Caught', async () => { await expect(async () => { try { await expect(${heading}).toHaveText('Nothing like this', { timeout: 200 }); } catch {} }).toPass({ timeout: 1000 }); });`, 'SCRIPT_ERROR', 'a toPass whose try caught its failing expect is a script error, never VERIFIED', 'proves nothing'],
-      ['topass-strict-action', 'bug', "await check('Two headings', async () => { await expect(async () => { expect(await page.getByRole('heading').textContent({ timeout: 200 })).toBe('New task'); }).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a strict mode violation from an action inside toPass is a script error, never REPRODUCED', 'strict mode violation'],
-      ['topass-strict-action-pass', 'pass', "await check('Two headings', async () => { await expect(async () => { expect(await page.getByRole('heading').textContent({ timeout: 200 })).toBe('New task'); }).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a strict mode violation from an action inside toPass is a script error, never FAILED', 'strict mode violation'],
-      ['topass-typo', 'bug', "await check('Typo', async () => { await expect(async () => { await page.getByRole('heading').first().textContnt(); }).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a TypeError inside toPass is a script error, never REPRODUCED', 'is not a function'],
-      ['topass-click', 'bug', `await check('After a click', async () => { await expect(async () => { await page.getByRole('button', { name: 'No such button' }).click({ timeout: 200 }); await expect(${heading}).toBeVisible(); }).toPass({ timeout: 1000 }); });`, 'SCRIPT_ERROR', 'a click that times out inside toPass is a script error, never REPRODUCED', 'locator.click'],
-      ['topass-slow', 'bug', "await check('Slow', async () => { await expect(async () => { await expect(page.locator('#never')).toBeVisible({ timeout: 3000 }); }).toPass({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a toPass no try of which finished is a script error', 'no try of expect'],
-      ['topass-mismatch-bug', 'bug', "await check('Heading reads', async () => { await expect(async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 200 }); }).toPass({ timeout: 1000 }); });", 'REPRODUCED', 'a real mismatch in a toPass\'s last try is still a reproduction', 'Received: "New task"'],
-      ['topass-ok-bug', 'bug', `await check('Heading shows', async () => { await expect(async () => { await expect(${heading}).toBeVisible({ timeout: 200 }); }).toPass({ timeout: 1000 }); });`, 'NOT_REPRODUCED', 'a toPass whose try asserted and passed is NOT REPRODUCED'],
-      // Every retry form is judged by its last finished try; .not.toPass(), which any throw makes hold, is refused.
-      ['soft-topass-empty', 'pass', "await check('Nothing', async () => { await expect.soft(async () => {}).toPass({ timeout: 500 }); });", 'SCRIPT_ERROR', 'a soft toPass whose passing try asserted nothing is a script error', 'proves nothing'],
-      ['soft-topass-strict', 'bug', "await check('Two headings', async () => { await expect.soft(async () => { expect(await page.getByRole('heading').textContent({ timeout: 200 })).toBe('New task'); }).toPass({ timeout: 800 }); });", 'SCRIPT_ERROR', 'a strict mode violation inside a soft toPass is a script error, never REPRODUCED', 'locator.textContent'],
-      ['soft-topass-ok', 'pass', `await check('Heading shows', async () => { await expect.soft(async () => { await expect(${heading}).toBeVisible({ timeout: 200 }); }).toPass({ timeout: 1000 }); });`, 'VERIFIED', 'a soft toPass whose try asserted and passed is VERIFIED'],
-      ['not-topass', 'pass', "await check('Never', async () => { await expect(async () => { throw new TypeError('fixture'); }).not.toPass({ timeout: 300 }); });", 'SCRIPT_ERROR', '.not.toPass() is refused, never VERIFIED on a callback that threw', '.not.toPass()'],
-      ['not-topass-caught', 'pass', `await check('Never', async () => { try { await expect(async () => {}).not.toPass({ timeout: 300 }); } catch {} await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a refused .not.toPass() stays refused when the check catches it', '.not.toPass()'],
-      ['poll-no-value', 'bug', "await check('Two', async () => { await expect.poll(async () => { await page.waitForTimeout(1500); return 2; }, { timeout: 300 }).toBe(2); });", 'SCRIPT_ERROR', 'an expect.poll no call of which returned in time is a script error, never REPRODUCED', 'nothing was compared'],
-      ['not-topass-nested', 'pass', "await check('Never', async () => { await expect(async () => { try { await expect(async () => {}).not.toPass({ timeout: 100 }); } catch {} expect(1).toBe(1); }).toPass({ timeout: 800 }); });", 'SCRIPT_ERROR', 'a refused .not.toPass() inside a toPass stays refused', '.not.toPass()'],
-      ['not-topass-then-failing', 'bug', `await check('Never', async () => { try { await expect(async () => {}).not.toPass({ timeout: 100 }); } catch {} await expect(${heading}).toBeHidden({ timeout: 200 }); });`, 'SCRIPT_ERROR', 'a refused .not.toPass() is no reproduction when a later expect() fails', '.not.toPass()'],
-      ['poll-inner-expect', 'bug', `await check('Two', async () => { await expect.poll(async () => { await expect(${heading}).toBeHidden({ timeout: 200 }); return 2; }, { timeout: 600 }).toBe(2); });`, 'REPRODUCED', 'an expect() that failed inside an expect.poll is still a reproduction'],
-      ['poll-throws', 'bug', "await check('Two', async () => { await expect.poll(async () => { throw new TypeError('fixture'); }, { timeout: 300 }).toBe(2); });", 'SCRIPT_ERROR', 'an expect.poll whose callback throws is a script error', 'fixture'],
-      ['poll-mismatch', 'bug', "await check('Two', async () => { await expect.poll(() => page.getByRole('heading').count(), { timeout: 400 }).toBe(99); });", 'REPRODUCED', 'an expect.poll that compared a value is still a reproduction', 'Received'],
-      ['resolves-rejected', 'bug', "await check('Two headings', async () => { await expect(page.getByRole('heading').textContent({ timeout: 200 })).resolves.toBe('New task'); });", 'SCRIPT_ERROR', 'a resolves on a call that failed is a script error, never REPRODUCED', 'strict mode violation'],
-      ['resolves-not-rejected', 'pass', "await check('Not it', async () => { await expect(page.getByRole('heading').textContent({ timeout: 200 })).resolves.not.toBe('Nothing like this'); });", 'SCRIPT_ERROR', 'a .resolves.not on a call that failed is a script error, never VERIFIED', 'strict mode violation'],
-      // What the runner raised stays raised when the script catches it.
-      ['caught-check-pass', 'pass', "try { await check('Nothing asserted', async () => {}); } catch {}", 'SCRIPT_ERROR', 'a check error the script caught is still a script error, never VERIFIED', 'ran no expect()'],
-      ['caught-check-bug', 'bug', "try { await check('Two headings', async () => { await expect(page.getByRole('heading')).toHaveText('New task', { timeout: 500 }); }); } catch {}", 'SCRIPT_ERROR', 'a check error the script caught is still a script error, never REPRODUCED', 'strict mode violation'],
-      ['caught-check-then-real', 'pass', `try { await check('Broken', async () => { throw new Error('not an assertion'); }); } catch {} await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a later passing check does not cover a check error the script caught', 'not an assertion'],
-      ['caught-failed-pass', 'pass', `try { await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 300 }); }); } catch {} await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'FAILED', 'a failed pass check the script caught stays FAILED, with its own DETAIL', (d) => d.startsWith('Heading reads:') && d.includes('Received: "New task"')],
-      ['caught-step-after-check', 'bug', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); try { await step('Too late'); } catch {}`, 'SCRIPT_ERROR', 'a step after a bug check is a script error even when the script catches it', 'no step() after it'],
-      ['caught-second-check', 'bug', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); try { await check('Again', async () => { await expect(${heading}).toBeVisible(); }); } catch {}`, 'SCRIPT_ERROR', 'a second bug check is a script error even when the script catches it', 'exactly one check()'],
-      ['caught-chapter', 'pass', `await chapter('One'); try { await chapter('Two'); } catch {} await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a chapter with no check is a script error even when the script catches it', 'ended without a check'],
-      ['caught-goto', 'pass', `try { await page.goto('https://example.com/'); } catch {} await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a refused address is a script error even when the script catches it', 'refusing to leave this machine'],
-      // An expect() left running outside a check, that fails: the run is no verdict, and it still prints one result.
-      ['unawaited-outside', 'pass', `expect(page.locator('#never')).toBeVisible({ timeout: 200 }); await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); await page.waitForTimeout(600);`, 'SCRIPT_ERROR', 'an expect() the script did not await, failing during the run, is a script error, never VERIFIED', 'did not await'],
-      ['allow-status-word', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'allowStatus takes status numbers', 'allowStatus lists', null, "allowStatus: ['500'],"],
-      // The config's ready signal: on its ready page a miss is NOT RUN, elsewhere a NOTE; its loading text left on
-      // any start page is NOT RUN; ready: false skips the wait.
-      ['ready-miss', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'NOT_RUN', 'the ready page that never shows the ready signal is NOT RUN', 'was not ready', { path: '/app.html', waitFor: '#never', goneText: null, timeoutMs: 500 }],
-      ['ready-miss-elsewhere', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'a start page other than the ready page that never shows the ready signal is still judged', null, { path: '/home.html', waitFor: '#never', goneText: null, timeoutMs: 500 }],
-      ['ready-loading', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'NOT_RUN', 'the ready page that still shows the loading text is NOT RUN', 'was still on the page', { path: '/app.html', waitFor: null, goneText: 'Saved tasks', timeoutMs: 500 }],
-      ['ready-loading-elsewhere', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'another start page that keeps a loading text is still judged', null, { path: '/home.html', waitFor: null, goneText: 'Saved tasks', timeoutMs: 500 }],
-      // Round 2: a nested toPass, a check() not awaited, the script's own promise after a verdict, an error before one.
-      ['nested-hollow-topass', 'pass', "await check('Nested', async () => { await expect(async () => { await expect(async () => {}).toPass({ timeout: 500 }); }).toPass({ timeout: 1000 }); });", 'SCRIPT_ERROR', 'a toPass around a toPass that asserted nothing is a script error', 'proves nothing'],
-      ['unawaited-check-bug', 'bug', `check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 1500 }); }); await page.waitForTimeout(0);`, 'SCRIPT_ERROR', 'a bug check() the script did not await is a script error, never a verdict it reaches later', 'did not await'],
-      ['unawaited-check-pass', 'pass', `check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a pass check() the script did not await is a script error', (d) => d.includes('did not await') && !d.includes('passed')],
-      ['failed-then-own-promise', 'pass', "const popup = page.waitForEvent('popup', { timeout: 30000 }); await check('Heading reads', async () => { await expect(page.getByRole('heading', { level: 2 })).toHaveText('Nothing like this', { timeout: 300 }); }); await popup;", 'FAILED', 'a failed check stays FAILED when a wait of the script it skipped fails as the browser closes', 'Received: "New task"'],
-      ['timer-before-verdict', 'pass', `setTimeout(() => { throw new Error('timer boom'); }, 50); await page.waitForTimeout(300); await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'an error of the script that comes before any verdict is a script error', 'timer boom'],
-      // The app stops answering mid-run (a refused connection): the browser's own error page is never judged.
-      // Round 3: every runner call awaited (one inside another is fine); the browser's own error page is never judged.
-      ['unawaited-step', 'bug', `step('Look at the list'); await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'SCRIPT_ERROR', 'a check() that starts while a step() the script did not await runs is a script error', 'started while a step()'],
-      ['check-inside-step', 'pass', `await step('Look at the form', async () => { await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); });`, 'VERIFIED', 'a check() inside a step() is not left running'],
-      ['failed-on-browser-error', 'bug', `await step('Open the report', async () => { try { await page.goto('http://127.0.0.1:${closedPort}/report'); } catch {} }); await check('Heading shows', async () => { await expect(${heading}).toBeVisible({ timeout: 500 }); });`, 'NOT_RUN', 'a check that fails on the browser\'s error page is NOT RUN, never REPRODUCED', 'the browser showed its own error page'],
-      ['refused-midrun', 'bug', `await step('Open the report', async () => { await page.goto('http://127.0.0.1:${closedPort}/report'); }); await check('Heading hidden', async () => { await expect(${heading}).toBeHidden({ timeout: 500 }); });`, 'NOT_RUN', 'a step that lands on the browser\'s error page is NOT RUN, never a verdict', 'stopped'],
-      ['ready-off', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'ready: false skips the ready signal', null, { path: '/app.html', waitFor: '#never', goneText: null, timeoutMs: 500 }, 'ready: false,'],
-      ['ready-shows', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`, 'VERIFIED', 'a start page that shows the ready signal is judged', null, { path: '/app.html', waitFor: 'h2', goneText: 'Nothing like this', timeoutMs: 2000 }],
-    ];
-    for (const [name, kind, body, want, label, inDetail, demoReady = null, extra = ''] of cases) {
-      const r = await run(script(name, kind, body, extra), { outDir: path.join(dir, 'out'), replay: true, demoReady });
-      const detailOk = !inDetail || (typeof inDetail === 'function' ? inDetail(String(r.detail)) : String(r.detail).includes(inDetail));
-      say(r.status === want && detailOk, label, `${LABEL[r.status]}: ${r.detail}`);
-    }
-    // A Playwright whose classes the runner cannot wrap: a plain value is judged on the pages opened since the last
-    // step, and the runner says so; nothing of a class built another way is touched.
-    const broken = (await import('node:http')).createServer((_, res) => { res.writeHead(500, { 'content-type': 'text/html' }); res.end('<h1>Failed</h1>'); });
-    await new Promise((resolve) => broken.listen(0, '127.0.0.1', resolve));
-    const beside = script('reads-unwatched', 'pass', `await step('Open the report', async () => { const other = await page.context().newPage(); await other.goto('http://127.0.0.1:${broken.address().port}/'); }); await check('One form', async () => { expect(await page.getByRole('heading', { level: 2 }).count()).toBe(1); });`);
-    const on = await run(beside, { outDir: path.join(dir, 'out'), replay: true });
-    const off = await run(beside, { outDir: path.join(dir, 'out'), replay: true, watch: false });
-    broken.close();
-    say(on.status === 'VERIFIED' && off.status === 'NOT_RUN' && /answered 500/.test(off.detail), 'a check on a plain value falls back to the pages opened since the last step when reads cannot be watched', `${LABEL[on.status]}: ${on.detail}; unwatched ${LABEL[off.status]}: ${off.detail}`);
-    class Odd { locator() { return new Odd(); } }
-    say(!watchReads(new Odd()) && !watchReads({ locator: () => ({}) }) && !watchReads({}) && !('count' in {}), 'a Playwright built another way is left as it is', 'it was wrapped');
-    if (replay) return good;
-    // Clip cases: the earlier clip, trace and gif stay until this run's mp4 is made.
-    const out = path.join(dir, 'clips');
-    mkdirSync(out, { recursive: true });
-    const earlier = (base) => ['mp4', 'trace.zip', 'gif', 'raw.webm', 'events.json'].map((ext) => path.join(out, `${base}.${ext}`));
-    const plant = (base) => earlier(base).forEach((f) => writeFileSync(f, 'earlier clip'));
-    const intact = (base) => earlier(base).every((f) => existsSync(f) && readFileSync(f, 'utf8') === 'earlier clip');
-    const noPartials = () => !readdirSync(out).some((f) => f.includes('.partial.'));
-    const startFails = script('start-fails', 'bug', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`,
-      "async setup({ page }) { page.screencast.start = async () => { throw new Error('the recorder did not start (planted)'); }; },");
-    plant('start-fails');
-    let r = await run(startFails, { outDir: out });
-    say(r.status === 'SCRIPT_ERROR' && intact('start-fails'), 'a recorder that does not start leaves the earlier clip and everything beside it', `${LABEL[r.status]}; intact ${intact('start-fails')}`);
-    const good1 = script('replaced', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`);
-    plant('replaced');
-    r = await run(good1, { outDir: out });
-    const replaced = existsSync(path.join(out, 'replaced.mp4')) && readFileSync(path.join(out, 'replaced.mp4')).length > 1000;
-    say(r.status === 'VERIFIED' && replaced && r.trace && !existsSync(path.join(out, 'replaced.gif')) && noPartials(), 'a finished clip replaces the earlier clip, trace and gif', `${LABEL[r.status]}; replaced ${replaced}; trace ${r.trace}; partials left ${!noPartials()}`);
-    // The clip is drawn in the layout asked for, and its recording and log stay beside it.
-    const page = { width: 1280, height: 720 };
-    const own = pickLayout(null);
-    const other = LAYOUTS.find((l) => l !== own);
-    const sized = (file, layout) => { const got = probe(file); const want = frameSize(layout, page); return got.width === want.width && got.height === want.height; };
-    const rawKept = existsSync(path.join(out, 'replaced.raw.webm')) && readFileSync(path.join(out, 'replaced.raw.webm')).length > 1000;
-    let logKept = false;
-    try { const d = JSON.parse(readFileSync(path.join(out, 'replaced.events.json'), 'utf8')); logKept = d.v === 1 && d.layout === own && d.status === 'VERIFIED' && d.rows.some((x) => x.type === 'check' && x.ok === true); } catch { logKept = false; }
-    say(replaced && sized(path.join(out, 'replaced.mp4'), own) && rawKept && logKept, `a finished clip is drawn in the ${own} layout and keeps its recording and log`, `sized ${replaced && sized(path.join(out, 'replaced.mp4'), own)}; recording ${rawKept}; log ${logKept}`);
-    // --remake draws the same take in the other layout, beside the clip, and leaves the clip alone.
-    const before = replaced ? readFileSync(path.join(out, 'replaced.mp4')) : Buffer.alloc(0);
-    const variant = path.join(out, `replaced.${other}.mp4`);
-    let remade = null;
-    flags.push(`--layout=${other}`);
-    try { remade = await remake(path.join(out, 'replaced.mp4')); } catch (e) { remade = { status: 'NOT_RUN', detail: e.message }; } finally { flags.splice(flags.indexOf(`--layout=${other}`), 1); }
-    const untouched = replaced && before.equals(readFileSync(path.join(out, 'replaced.mp4')));
-    say(remade.video === variant && existsSync(variant) && sized(variant, other) && untouched && noPartials(), `--remake draws the kept recording in the ${other} layout, beside the clip`, `${remade.video || remade.detail}; sized ${existsSync(variant) && sized(variant, other)}; clip untouched ${untouched}`);
-    let refused = null;
-    try { await remake(path.join(out, 'start-fails.mp4')); } catch (e) { refused = e; }
-    say(refused instanceof NotRun && intact('start-fails'), '--remake refuses a clip that is not a recording of this runner, and leaves it', refused ? firstLine(refused.message) : 'it was re-made');
-    const kept = script('kept', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); });`);
-    plant('kept');
-    flags.push('--keep-previous');
-    try { r = await run(kept, { outDir: out }); } finally { flags.splice(flags.indexOf('--keep-previous'), 1); }
-    const keptFiles = readdirSync(out).filter((f) => /^kept\.\d{8}-\d{6}\.(mp4|trace\.zip|raw\.webm|events\.json)$/.test(f));
-    const keptOk = keptFiles.length === 4 && keptFiles.every((f) => readFileSync(path.join(out, f), 'utf8') === 'earlier clip');
-    say(r.status === 'VERIFIED' && keptOk && readFileSync(path.join(out, 'kept.mp4')).length > 1000, 'with --keep-previous the earlier clip, trace, recording and log are kept under their time', `${LABEL[r.status]}; kept ${keptFiles.join(', ')}`);
-    // A run that ends NOT RUN after recording started makes no clip, and the earlier clip keeps its name.
-    const midrun = script('midrun-notrun', 'pass', `await check('Heading shows', async () => { await expect(${heading}).toBeVisible(); }); await step('Open the report', async () => { await page.goto('http://127.0.0.1:${closedPort}/report'); });`);
-    plant('midrun-notrun');
-    r = await run(midrun, { outDir: out });
-    say(r.status === 'NOT_RUN' && !r.video && intact('midrun-notrun') && /No clip was made/.test(r.detail), 'a run that ends NOT RUN mid-recording makes no clip and leaves the earlier one', `${LABEL[r.status]}; video ${r.video}; intact ${intact('midrun-notrun')}; ${r.detail}`);
-    return good;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 async function selftest(which) {
   const replay = has('replay');
-  const kinds = which ? [which] : ['bug', 'pass', 'guards'];
+  const kinds = which ? [which] : ['bug', 'pass'];
   const want = { bug: 'REPRODUCED', pass: 'VERIFIED' };
   const outDir = expandHome(flagValue('out')) || path.join(os.tmpdir(), 'qa-clip-selftest');
   if (!existsSync(DEMO_DIR)) {
@@ -2331,12 +2145,7 @@ async function selftest(which) {
   }
   let good = true;
   for (const kind of kinds) {
-    if (kind === 'guards') {
-      console.log(`--- selftest guards${replay ? ' replay' : ''}`);
-      if (!(await selftestGuards({ replay }))) good = false;
-      continue;
-    }
-    if (!want[kind]) { console.log(`unknown selftest "${kind}": use bug, pass or guards`); return 2; }
+    if (!want[kind]) { console.log(`unknown selftest "${kind}": use bug or pass`); return 2; }
     console.log(`--- selftest ${kind}${replay ? ' replay' : ''} (expected RESULT: ${LABEL[want[kind]]})`);
     let r;
     try {
@@ -2358,7 +2167,7 @@ const HELP = `usage:
   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif] [--playwright=<dir>]
   node clip-runner.mjs --check [--replay]
   node clip-runner.mjs --version
-  node clip-runner.mjs --selftest [bug|pass|guards] [--replay] [--layout=side|full] [--out=<dir>]
+  node clip-runner.mjs --selftest [bug|pass] [--replay] [--layout=side|full] [--out=<dir>]
 Run it from inside the checkout under test: the config loader finds the project from the current folder.
 --layout: side puts the steps in a list beside the page (the default, or the project's options.clipLayout);
 full gives the page the whole width. --remake draws a recorded clip again from the recording kept beside it.`;

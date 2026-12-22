@@ -7,7 +7,9 @@
 //   node tree-id.mjs compare <repo root> <identity file>        exit 0 when the tree still matches the identity
 //   node tree-id.mjs skip <repo root> <identity file> <path> ... leave these paths out of every later compare
 //   node tree-id.mjs renew <repo root> <identity file>          the tree as it is now is the code under test
+// sync: leave out from here
 //   node tree-id.mjs --self-test
+// sync: leave out to here
 //
 // record takes a snapshot of the working tree: every path
 // `git status --porcelain -z --untracked-files=all --no-renames` lists (never a path .gitignore covers; a
@@ -332,6 +334,7 @@ function compareTwice(repo, read, wait = () => pause(1000)) {
   return first ? second.filter((l) => l.startsWith('HEAD ') || named.has(diffPath(l))) : second;
 }
 
+// sync: leave out from here
 function selfTest() {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tree-id-test-')));
   const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${path.join(dir, 'no-hooks')}`, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -613,6 +616,7 @@ function selfTest() {
   console.log(failed ? `${failed} failed` : 'all passed');
   return failed ? 1 : 0;
 }
+// sync: leave out to here
 
 function isMain() {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
@@ -620,10 +624,9 @@ function isMain() {
 
 if (isMain()) {
   const [cmd, repo, ...rest] = process.argv.slice(2);
-  const usage = 'usage: node tree-id.mjs record <repo root> [<path> ...] | compare <repo root> <identity file> | skip <repo root> <identity file> <path> ... | renew <repo root> <identity file> | --self-test';
+  const usage = 'usage: node tree-id.mjs record <repo root> [<path> ...] | compare <repo root> <identity file> | skip <repo root> <identity file> <path> ... | renew <repo root> <identity file>';
   try {
-    if (cmd === '--self-test') process.exitCode = selfTest();
-    else if (cmd === 'record' && repo) process.stdout.write(record(repo, rest));
+    if (cmd === 'record' && repo) process.stdout.write(record(repo, rest));
     else if (cmd === 'compare' && repo && rest.length === 1) {
       if (!existsSync(rest[0])) throw new Usage(`no identity file at ${rest[0]}`);
       const read = () => readFileSync(rest[0], 'utf8');
@@ -652,6 +655,10 @@ if (isMain()) {
         while (mine.length) { put(leave(now(), mine)); pause(50); if (!missing()) break; }
       }
       console.log(`${kept ? `recorded again; the old one is ${kept}` : 'done'} ${leftOutNote(repo, readFileSync(file, 'utf8'))}`.trim());
+    // sync: leave out from here
+    } else if (cmd === '--self-test') {
+      process.exitCode = selfTest();
+    // sync: leave out to here
     } else throw new Usage(usage);
   } catch (e) {
     console.error(`tree-id: ${e.message}`);

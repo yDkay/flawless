@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LOADER = path.join(root, 'shared', 'scripts', 'qa-config.mjs');
-const RUN_FOLDER = path.join(root, 'plugins', 'flawless', 'skills', 'lite-test', 'scripts', 'run-folder.mjs');
+const RUN_FOLDER = path.join(root, 'shared', 'scripts', 'run-folder.mjs');
 
 if (process.argv[2] !== '--self-test') {
   console.error('usage: node tools/tests/smoke-status.mjs --self-test');

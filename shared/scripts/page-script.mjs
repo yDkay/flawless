@@ -5,7 +5,9 @@
 //   node page-script.mjs make <run folder> <script.js> <part> [<part> ...]   build one script; a part of - is stdin
 //   node page-script.mjs add <run folder>                                     add the helper read from stdin to lib/
 //   node page-script.mjs list <run folder>                                    one line per helper: its file and header
+// sync: leave out from here
 //   node page-script.mjs --self-test
+// sync: leave out to here
 //
 // A script is one `async page => { ... }` function, the shape the Playwright CLI's run-code takes, with only
 // `page` in scope: no require, no setTimeout. make writes `async page => {`, then each lib/ helper the parts
@@ -468,6 +470,7 @@ export function buildModule(script, opts = {}) {
   return { code: 1, line: `SYNTAX ERROR ${name}: ${msg}${line ? ` at line ${line} of ${name}` : ''}${span ? `, in the pasted ${span.file}` : ''}` };
 }
 
+// sync: leave out from here
 async function selfTest() {
   const run = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'page-script-test-')));
   let failed = 0;
@@ -702,6 +705,7 @@ async function selfTest() {
   console.log(failed ? `${failed} failed` : 'all passed');
   return failed;
 }
+// sync: leave out to here
 
 // The parts kept-helpers.mjs (the project's kept library) shares with this builder.
 export { IDENT, HEADER, FULFILL, normal, parseError, topNames, mentions, readLib, helpersFor, runsAtLoad };
@@ -730,15 +734,13 @@ function isMain() {
 
 if (isMain()) {
   const [cmd, run, ...rest] = process.argv.slice(2);
-  const usage = 'usage: node page-script.mjs make <run folder> <script.js> <part> [<part> ...] | add <run folder> (helper on stdin) | list <run folder> | module <script.mjs> [--run <run folder>] [--library <folder>] | helpers [--run <run folder>] [--library <folder>] | --self-test';
+  const usage = 'usage: node page-script.mjs make <run folder> <script.js> <part> [<part> ...] | add <run folder> (helper on stdin) | list <run folder> | module <script.mjs> [--run <run folder>] [--library <folder>] | helpers [--run <run folder>] [--library <folder>]';
   const stdin = () => {
     if (process.stdin.isTTY) throw new Usage('stdin is a terminal: pipe the text in with a heredoc');
     return fs.readFileSync(0, 'utf8');
   };
   try {
-    if (cmd === '--self-test') {
-      selfTest().then((failed) => { process.exitCode = failed ? 1 : 0; });
-    } else if (cmd === 'make') {
+    if (cmd === 'make') {
       const [out, ...parts] = rest;
       const r = make(run, out, parts, stdin);
       console.log(r.line);
@@ -757,6 +759,10 @@ if (isMain()) {
       const a = moduleArgs(process.argv.slice(3));
       if (a.rest.length) throw new Usage(usage);
       console.log(moduleHelpers({ run: a.run, library: a.library, cwd: process.cwd() }));
+    // sync: leave out from here
+    } else if (cmd === '--self-test') {
+      selfTest().then((failed) => { process.exitCode = failed ? 1 : 0; });
+    // sync: leave out to here
     } else {
       throw new Usage(usage);
     }

@@ -1,6 +1,7 @@
 {
-  "_comment": "Shared files lite-test uses (owned by the lite builder). The loader and comment-formats.md are also listed by their owners; the duplicates merge.",
+  "_comment": "Shared files lite-test uses (owned by the lite builder). run-folder.mjs is lite-test's alone: it is here so that sync leaves its self-test out of the copy. The loader and comment-formats.md are also listed by their owners; the duplicates merge.",
   "scripts/qa-config.mjs": ["lite-test"],
+  "scripts/run-folder.mjs": ["lite-test"],
   "scripts/qa-wait.sh": ["lite-test"],
   "scripts/new-folder.sh": ["lite-test"],
   "scripts/prune-traces.sh": ["lite-test"],

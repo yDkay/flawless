@@ -2,7 +2,9 @@
 # Make a run folder of this run's own, and print its path.
 #
 #   new-folder.sh <folder> <mark> [<start time> [<time> ...]]
+# sync: leave out from here
 #   new-folder.sh --self-test
+# sync: leave out to here
 #
 # <folder> is the name a first run takes (.../runs/lite-4f9c2e1). When anything
 # is there already, the run takes the first free one of <folder><mark>2,
@@ -22,6 +24,7 @@ set -u
 
 usage() { grep '^#   new-folder.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   t=$(cd "$t" && pwd -P)
@@ -57,8 +60,11 @@ self_test() {
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 [ $# -ge 2 ] && [ -n "$1" ] || usage
 folder=${1%/} mark=$2
 case "$mark" in -|-r) ;; *) usage;; esac

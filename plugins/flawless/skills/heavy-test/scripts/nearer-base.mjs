@@ -5,7 +5,6 @@
 // right: git holds the same history for both. So this only tells the user, and the base never moves.
 //
 //   node nearer-base.mjs <remote> <base ref> <base sha> [--head <rev>]
-//   node nearer-base.mjs --self-test
 //
 // <base ref> is what base-ref.sh printed, <base sha> what base-sha.mjs printed for it; --head is the commit under test
 // (default HEAD). With a merge in <base sha>..<head>, it fetches <remote> once (base-ref.sh --fetch, a minute at most; a
@@ -63,65 +62,8 @@ async function nearer(remote, ref, sha, head) {
   return `Base: ${base}, ${size(sha)}. Also merged into this branch: ${near.map((x) => `${x.name}, ${size(x.sha)}`).join('; ')}. If this branch was cut from ${it}, run again with ${way}.`;
 }
 
-function selfTest() {
-  const tmp = mkdtempSync(path.join(tmpdir(), 'nearer-base-'));
-  for (const k of Object.keys(process.env)) if (/^GIT_/.test(k)) delete process.env[k];
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' };
-  let failed = 0, n = 0;
-  const check = (name, ok, got) => { if (!ok) failed++; console.log(ok ? `ok   ${name}` : `FAIL ${name}: got "${got}"`); };
-  const g = (dir, ...a) => execFileSync('git', a, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const commit = (dir, ...files) => { for (const f of files) { writeFileSync(path.join(dir, f), `${f}\n`); g(dir, 'add', '-A'); g(dir, 'commit', '-qm', f); } };
-  const call = (dir, ref, ...more) => {
-    const sha = g(dir, 'merge-base', ref, more[1] || 'HEAD'), r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'origin', ref, sha, ...more], { cwd: dir, env, encoding: 'utf8' });
-    return `${r.stdout}${r.stderr}${r.status ? `exit ${r.status}` : ''}`.trim();
-  };
-  // Three commits on `first`, `second` cut from it, one commit on `under`, two on the other, which is then merged in.
-  const history = (first, second, under, subject) => {
-    const d = path.join(tmp, String(++n)), up = path.join(d, 'up'), dev = path.join(d, 'dev'), other = under === first ? second : first;
-    mkdirSync(d); g(d, 'init', '-q', '--bare', up); g(up, 'symbolic-ref', 'HEAD', 'refs/heads/main'); g(d, 'clone', '-q', up, dev); g(dev, 'checkout', '-q', '-B', 'main');
-    commit(dev, 'm0'); g(dev, 'push', '-q', 'origin', 'main'); g(dev, 'checkout', '-q', '-b', first); commit(dev, 'a1', 'a2', 'a3');
-    g(dev, 'checkout', '-q', '-b', second); g(dev, 'checkout', '-q', other); commit(dev, 'o1', 'o2'); g(dev, 'checkout', '-q', under); commit(dev, 't1');
-    g(dev, 'merge', '-q', '--no-ff', ...(subject ? ['-m', subject] : ['--no-edit']), other); g(dev, 'push', '-q', 'origin', first, second);
-    return { up, dev };
-  };
-  const line = (far, ...near) => `Base: main, source files ${far}, changed lines ${far}. Also merged into this branch: ${near.map(([x, k]) => `${x}, source files ${k}, changed lines ${k}`).join('; ')}. If this branch was cut from ${near.length > 1 ? 'one of these, run again with "base " and its name' : `it, run again with "base ${near[0][0]}"`}.`;
-  try {
-    let h = history('release/2.4', 'gift', 'gift'), got = call(h.dev, 'origin/main');
-    check('the branch this one was cut from, merged in again, is named with both sizes', got === line(6, ['release/2.4', 1]), got);
-    const t0 = Date.now(); g(h.dev, 'remote', 'set-url', 'origin', 'ssh://127.0.0.1/x');
-    env.GIT_SSH_COMMAND = 'sleep 30;:'; env.QA_FETCH_MS = '500'; got = call(h.dev, 'origin/main'); delete env.GIT_SSH_COMMAND; delete env.QA_FETCH_MS;
-    check('   and a remote that does not answer is given up on, with the refs as they stand', got === line(6, ['release/2.4', 1]) && Date.now() - t0 < 15000, `${Date.now() - t0} ms, ${got}`);
-    h = history('pay', 'pay-form', 'pay'); got = call(h.dev, 'origin/main');
-    check('one cut from this one and merged back is named in the same words', got === line(6, ['pay-form', 1]), got);
-    g(h.dev, 'checkout', '-q', 'main'); got = call(h.dev, 'origin/main', '--head', 'origin/pay');
-    check('   and with another branch checked out', got === line(6, ['pay-form', 1]), got);
-    g(h.dev, 'checkout', '-q', 'pay'); g(h.dev, 'tag', 'origin/main'); got = call(h.dev, 'remotes/origin/main');
-    check('   and with the base ref written out', got === line(6, ['pay-form', 1]), got);
-    g(h.up, 'branch', '-D', 'pay-form'); got = call(h.dev, 'remotes/origin/main');
-    check('   and no more once the remote deleted it', got === '', got);
-    for (const [x, subject] of [['pay-form', 'Merge pull request #7 from acme/pay-form'], ['pay-form', "Merge remote-tracking branch 'origin/pay-form' into pay"], ['pay-form', 'Merged in pay-form (pull request #7)'], ['pay-form', 'bring pay-form in'], ['fix#7+a@b-\u00e9', "Merge branches 'fix#7+a@b-\u00e9', 'x'"]]) {
-      h = history('pay', x, 'pay', subject); got = call(h.dev, 'origin/main'); check(`   and from the subject: ${subject}`, got === line(6, [x, 1]), got);
-    }
-    h = history('release/2.4', 'gift', 'gift'); g(h.dev, 'update-ref', 'refs/remotes/origin/release/2.4', 'refs/remotes/origin/main'); got = call(h.dev, 'origin/main');
-    check('a ref that is behind is fetched before it is read', got === line(6, ['release/2.4', 1]), got);
-    h = history('pay', 'pay-form', 'pay', "Merge branch 'pay' of example.test:acme/shop"); got = call(h.dev, 'origin/main');
-    check("a pull of the branch's own remote copy names nothing", got === '', got);
-    g(h.dev, 'checkout', '-q', '-b', 'mine', '--track', 'origin/pay'); commit(h.dev, 'own'); got = call(h.dev, 'origin/main');
-    check('   and one under another name is named: git cannot tell it from a parent', got === line(7, ['pay', 1]), got);
-    h = history('release/2.4', 'gift', 'gift'); g(h.dev, 'checkout', '-q', '-b', 'x', 'origin/release/2.4'); commit(h.dev, 'x1'); g(h.dev, 'checkout', '-q', 'release/2.4'); commit(h.dev, 'r9'); g(h.dev, 'push', '-q', 'origin', 'release/2.4'); g(h.dev, 'checkout', '-q', 'x'); g(h.dev, 'merge', '-q', '--no-edit', 'origin/release/2.4'); got = call(h.dev, 'origin/main');
-    check('a parent that is the upstream, as git checkout -b x origin/release/2.4 makes it, is named', got === line(7, ['release/2.4', 1]), got);
-    // Cut from release/2.4 and merged with it again, then its own child merged back: both are named, the nearest first.
-    h = history('release/2.4', 'pay', 'pay'); g(h.dev, 'checkout', '-q', '-b', 'pay-form'); commit(h.dev, 'p1'); g(h.dev, 'checkout', '-q', 'pay'); g(h.dev, 'merge', '-q', '--no-ff', '--no-edit', 'pay-form'); g(h.dev, 'push', '-q', 'origin', 'pay-form'); commit(h.dev, 'last'); got = call(h.dev, 'origin/main');
-    check('a child merged back never hides the true parent', got === line(8, ['pay-form', 1], ['release/2.4', 3]), got);
-    h = history('pay', 'tiny', 'pay'); g(h.dev, 'checkout', '-q', '-b', 'late', 'main'); commit(h.dev, 'l1'); g(h.dev, 'push', '-q', 'origin', 'late'); g(h.dev, 'checkout', '-q', '-b', 'wide', 'main'); commit(h.dev, 'w1', 'w2', 'w3'); g(h.dev, 'merge', '-q', '--no-ff', '--no-edit', 'late'); got = call(h.dev, 'origin/main');
-    check('one with more than half of the commits names nothing', got === '', got);
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
-  console.log(failed ? `${failed} FAILED` : 'all passed');
-  process.exit(failed ? 1 : 0);
-}
 
 const args = process.argv.slice(2);
-if (args[0] === '--self-test') selfTest();
 const at = args.indexOf('--head'), head = at < 0 ? 'HEAD' : args.splice(at, 2)[1];
 if (args.length !== 3 || !head) { console.error('usage: node nearer-base.mjs <remote> <base ref> <base sha> [--head <rev>]'); process.exit(2); }
 const said = await nearer(...args, head);

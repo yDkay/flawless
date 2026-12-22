@@ -3,7 +3,6 @@
 # Make a run folder of this run's own, and print its path.
 #
 #   new-folder.sh <folder> <mark> [<start time> [<time> ...]]
-#   new-folder.sh --self-test
 #
 # <folder> is the name a first run takes (.../runs/lite-4f9c2e1). When anything
 # is there already, the run takes the first free one of <folder><mark>2,
@@ -23,43 +22,7 @@ set -u
 
 usage() { grep '^#   new-folder.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
-self_test() {
-  t=$(mktemp -d) || exit 2
-  t=$(cd "$t" && pwd -P)
-  fail=0
-  is() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (got $2, want $3)"; fail=1; fi; }
-  f="$t/a ticket/runs/lite-1a2b3c4"
-  is 'the first run takes the plain name, its missing parents made' "$(sh "$0" "$f" -r 100)" "$f"
-  is '   with agents/ and its start time, and no pauses' "$(ls "$f" | tr '\n' ' ')$(cat "$f/started")" 'agents started 100'
-  is 'a second one takes -r2, though the first holds nothing yet' "$(sh "$0" "$f" -r 200 150 160)" "$f-r2"
-  is "   with its own pauses" "$(tr '\n' ' ' < "$f-r2/pauses")" '150 160 '
-  is "   and the first one's start time stays" "$(cat "$f/started")" 100
-  rm -r "$f"; : > "$f"
-  is 'a file in the way counts as taken' "$(sh "$0" "$f" -r 300)" "$f-r3"
-  ln -s "$t/nowhere" "$t/run-1"
-  is 'and so does a link to nowhere; no times, no started' "$(sh "$0" "$t/run-1" -)$(ls "$t/run-1-2")" "$t/run-1-2agents"
-  n=0; while [ $n -lt 12 ]; do n=$((n + 1)); sh "$0" "$t/many" - "$n" >> "$t/got" & done; wait
-  is 'a slash at the end is no part of the name' "$(sh "$0" "$f/" -r)" "$f-r4"
-  is 'twelve runs at once get twelve folders' "$(sort -u "$t/got" | wc -l | tr -d ' ')" 12
-  is '   each with one start time of its own' "$(cat "$t"/many*/started | sort -n | tr '\n' ' ')" '1 2 3 4 5 6 7 8 9 10 11 12 '
-  # A mkdir command that looks, waits and calls a folder made in between a success, as on Ubuntu 26.04.
-  mkdir "$t/bin"; real=$(command -v mkdir)
-  printf '#!/bin/sh\n[ "$1" != -p ] || exec "%s" "$@"\n[ ! -e "$1" ] || exit 1\nsleep 1\n"%s" "$1" 2>/dev/null || [ -d "$1" ]\n' "$real" "$real" > "$t/bin/mkdir"; chmod +x "$t/bin/mkdir"
-  n=0; while [ $n -lt 4 ]; do n=$((n + 1)); PATH="$t/bin:$PATH" sh "$0" "$t/loose" - "$n" >> "$t/got-loose" & done; wait
-  is 'four at once get four folders where the mkdir command is not one step' "$(sort -u "$t/got-loose" | wc -l | tr -d ' ')" 4
-  if [ "$(id -u)" != 0 ]; then
-    mkdir "$t/shut"; chmod 555 "$t/shut"
-    said=$(sh "$0" "$t/shut/run" - 2>/dev/null); is 'a folder that cannot be made is exit 1 at once' "$?$said" 1
-    chmod 755 "$t/shut"
-  fi
-  sh "$0" "$t/x" -r soon 2>/dev/null; is 'a time that is no number is a usage error' "$?$(ls -d "$t/x" 2>/dev/null)" 2
-  sh "$0" "$t/x" 2>/dev/null; is 'no mark is a usage error' $? 2
-  rm -rf "$t"
-  [ $fail = 0 ] && echo 'all passed'
-  exit $fail
-}
 
-[ "${1:-}" = --self-test ] && self_test
 [ $# -ge 2 ] && [ -n "$1" ] || usage
 folder=${1%/} mark=$2
 case "$mark" in -|-r) ;; *) usage;; esac

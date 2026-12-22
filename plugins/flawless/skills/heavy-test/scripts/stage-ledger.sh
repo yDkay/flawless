@@ -16,39 +16,11 @@
 #
 # Writes the header first when the file does not exist. Exit 2 on a usage error, with nothing written.
 #
-#   stage-ledger.sh --self-test
 set -u
 
 usage() { grep '^#   stage-ledger.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
-self_test() {
-  t=$(mktemp -d) || exit 2
-  fail=0
-  run() { # name, want exit, cost
-    name=$1 want=$2 c=$3
-    sh "$0" "$t" 1 inventories 1 2 "$c" 0 0 0 0 >/dev/null 2>&1; got=$?
-    if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (exit $got, want $want)"; fail=1; fi
-  }
-  run 'a dash for an unknown cost is accepted' 0 -
-  run 'whole dollars are accepted' 0 12
-  run 'dollars and cents are accepted' 0 12.40
-  run 'a tab in the cost is refused' 2 "$(printf '1\tforged-column')"
-  run 'a newline in the cost is refused' 2 "$(printf '1\nforged-row')"
-  run 'digits followed by words are refused' 2 '12abc'
-  run 'a negative cost is refused' 2 '-3'
-  run 'a dollar sign is refused' 2 '$12'
-  run 'a bare point is refused' 2 '12.'
-  run 'an empty cost is refused' 2 ''
-  cols=$(awk -F '\t' '{ print NF }' "$t/stages.tsv" | sort -u)
-  if [ "$cols" = 11 ]; then echo "ok   every line has 11 columns"; else echo "FAIL a line does not have 11 columns ($cols)"; fail=1; fi
-  rows=$(wc -l < "$t/stages.tsv" | tr -d ' ')
-  if [ "$rows" = 4 ]; then echo "ok   only the accepted lines were written"; else echo "FAIL $rows lines written, want the header and 3"; fail=1; fi
-  rm -rf "$t"
-  [ $fail = 0 ] && echo 'all passed'
-  exit $fail
-}
 
-[ "${1:-}" = --self-test ] && self_test
 [ $# -eq 10 ] || usage
 dir=$1 step=$2 stage=$3 agents=$4 minutes=$5 cost=$6 created=$7 sev=$8 blame=$9
 shift 9

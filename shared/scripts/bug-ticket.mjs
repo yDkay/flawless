@@ -50,7 +50,9 @@
 //       The layout a draft takes, as JSON: the config's tracker.bugTicket over the defaults
 //       for the tracker kind. Run it from inside the checkout; with no config that loads, the
 //       defaults for --kind (default none).
+// sync: leave out from here
 //   bug-ticket.mjs --self-test
+// sync: leave out to here
 //
 // Writes only under <project home>/bug-tickets. Exit 0 ok, 1 a refused draft or a failed
 // case, 2 a usage error. Needs Node 18 or newer.
@@ -754,6 +756,7 @@ function cmdFormat(opts) {
   return 0;
 }
 
+// sync: leave out from here
 // ---------- self-test ----------
 
 function selfTest() {
@@ -970,11 +973,14 @@ function selfTest() {
   console.log(good ? 'SELFTEST: ok' : `SELFTEST: FAILED (kept ${tmp})`);
   return good ? 0 : 1;
 }
+// sync: leave out to here
 
 // ---------- main ----------
 
 function main(argv) {
+  // sync: leave out from here
   if (argv[0] === '--self-test' || argv[0] === '--selftest') return selfTest();
+  // sync: leave out to here
   const opts = parseArgs(argv);
   const cmd = opts._[0];
   if (cmd === 'new') return cmdNew(opts);
@@ -987,7 +993,7 @@ function main(argv) {
   if (cmd === 'status') return cmdStatus(opts);
   if (cmd === 'format') return cmdFormat(opts);
   if (cmd === 'to-log') return cmdToLog(opts);
-  throw new Usage('usage: bug-ticket.mjs new | save | list | known | found | compare | mark | status | format | to-log | --self-test (see the header of this file)');
+  throw new Usage('usage: bug-ticket.mjs new | save | list | known | found | compare | mark | status | format | to-log (see the header of this file)');
 }
 
 try {

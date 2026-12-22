@@ -3,7 +3,9 @@
 # Finder's Copy does, so Cmd+V in a tracker comment or a PR attaches it.
 #
 #   copy-file.sh <absolute path of a file>
+# sync: leave out from here
 #   copy-file.sh --self-test
+# sync: leave out to here
 #
 # Only the user runs it: a skill prints the line, in a block the desktop app
 # gives a Run button, and never runs it itself. It replaces whatever the
@@ -42,6 +44,7 @@ copy() {
   exit 1
 }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   fail=0
@@ -90,7 +93,10 @@ function run(argv) {
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 [ $# -eq 1 ] || usage
 copy "$1"

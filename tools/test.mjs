@@ -64,7 +64,7 @@ const SELF_TESTS = [
   { file: 'tools/tests/retired-helpers.mjs', flag: '--self-test' },
   // pw-wrapper.sh is copied into a run folder as `pw`, where every argument is the CLI's: tested from outside.
   { file: 'tools/tests/pw-wrapper.test.sh', flag: '--self-test' },
-  { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/run-folder.mjs', flag: '--self-test' },
   // setup's survey: the values a script or a Procfile line sets inline never reach the session.
   { file: 'shared/scripts/explore.mjs', flag: '--self-test' },
 ];
@@ -80,7 +80,7 @@ const BROWSER_SELF_TESTS = [
   { file: 'tools/tests/watch-notices.mjs', flag: '--self-test', args: ['--self-test'] },
   // The clip runner's look at the ready page: a home route named session is the app up, the visitor's sign-in page a lost sign-in.
   { file: 'tools/tests/ready-probe.mjs', flag: '--self-test', args: ['--self-test'] },
-  { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
+  { file: 'shared/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
   // The off-machine guard, the loader's and the CLI's, against a loopback stand-in for another host.
   { file: 'shared/scripts/local-guard.cjs', flag: '--self-test', args: ['--self-test'] },
 ];

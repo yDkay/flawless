@@ -6,7 +6,6 @@
 #   prune-traces.sh <folder> <name>...        keep those traces, delete the rest
 #   prune-traces.sh <folder> --all            delete every trace (the round is closed)
 #   prune-traces.sh --dry-run <folder> ...    print what would go, delete nothing
-#   prune-traces.sh --self-test
 #
 # The folder's real path (links followed) must be inside the QA home, $QA_HOME
 # when set, else ~/qa, as qa-config.mjs finds it; so must the real path of its
@@ -58,66 +57,7 @@ inside_home() {
   esac
 }
 
-self_test() {
-  set +e  # each case reads its own exit code
-  t=$(mktemp -d) || exit 2
-  t=$(real "$t")
-  fail=0
-  me=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
-  QA_HOME="$t/qa"; export QA_HOME
-  run="$QA_HOME/shop/tickets/T-1/runs/run-abc"
-  # want: name, wanted exit, text wanted in the output, args...
-  want() {
-    name=$1 code=$2 text=$3; shift 3
-    got=$(sh "$me" "$@" 2>&1); c=$?
-    if [ "$c" != "$code" ]; then echo "FAIL $name (exit $c, want $code: $got)"; fail=1; return; fi
-    case "$got" in *"$text"*) echo "ok   $name";; *) echo "FAIL $name ('$got' lacks '$text')"; fail=1;; esac
-  }
-  # check: a name, then 0 when the test before it held (the script runs under set -e, so a test
-  # that fails on its own line would end the self-test unreported)
-  check() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
-  fill() { mkdir -p "$1/traces" "$1/.playwright-cli/traces"; : > "$1/traces/item-1.zip"; : > "$1/traces/item-2.zip"; : > "$1/.playwright-cli/traces/raw"; }
-  fill "$run"
-  out="$t/elsewhere/run-x"; fill "$out"
-  want "a folder outside the QA home is refused" 2 "not inside the QA home" "$out" --all
-  [ -f "$out/traces/item-1.zip" ] && [ -f "$out/.playwright-cli/traces/raw" ] && st=0 || st=1; check "  and nothing in it is deleted" "$st"
-  ln -s "$t/elsewhere/run-x" "$QA_HOME/shop/tickets/T-1/runs/linked"
-  want "a link inside the QA home to a folder outside is refused" 2 "not inside the QA home" "$QA_HOME/shop/tickets/T-1/runs/linked" --all
-  [ -f "$out/traces/item-1.zip" ] && st=0 || st=1; check "  and nothing behind it is deleted" "$st"
-  want "the QA home itself is refused" 2 "not inside the QA home" "$QA_HOME" --all
-  want "a dotted path out of the QA home is refused" 2 "not inside the QA home" "$QA_HOME/shop/../../elsewhere/run-x" --all
-  inner="$QA_HOME/shop/tickets/T-1/runs/run-def"; mkdir -p "$inner/.playwright-cli"; mkdir -p "$t/elsewhere/raw/traces"; : > "$t/elsewhere/raw/traces/keep"
-  rmdir "$inner/.playwright-cli"; ln -s "$t/elsewhere/raw" "$inner/.playwright-cli"
-  want "a .playwright-cli linked out of the QA home is refused" 2 "not inside the QA home" "$inner" --all
-  [ -f "$t/elsewhere/raw/traces/keep" ] && st=0 || st=1; check "  and the files behind it stay" "$st"
-  want "a dry run inside the QA home deletes nothing" 0 "would delete: $run/traces/item-2.zip" --dry-run "$run" item-1
-  [ -f "$run/traces/item-2.zip" ] && st=0 || st=1; check "  and both zips stay" "$st"
-  want "keeping one trace inside the QA home" 0 "deleted: $run/traces/item-2.zip" "$run" item-1
-  [ -f "$run/traces/item-1.zip" ] && [ ! -e "$run/.playwright-cli/traces" ] && st=0 || st=1; check "  keeps it, and the working copy goes" "$st"
-  want "a misspelled name deletes nothing" 2 "nothing deleted" "$run" item-9
-  other="$QA_HOME/shop/tickets/T-1/runs/run-other"; fill "$other"
-  want "a name in another letter case keeps its zip, on any disk" 0 "deleted: $other/traces/item-2.zip" "$other" ITEM-1
-  [ -f "$other/traces/item-1.zip" ] && st=0 || st=1; check "  and the zip is there" "$st"
-  : > "$other/traces/item-2.zip"
-  want "a name typed with .ZIP keeps its zip" 0 "deleted: $other/traces/item-2.zip" "$other" item-1.ZIP
-  [ -f "$other/traces/item-1.zip" ] && st=0 || st=1; check "  and that zip is there" "$st"
-  nfc=$(printf 'item-jos\303\251'); nfd=$(printf 'item-jose\314\201')
-  : > "$other/traces/$nfd.zip"; : > "$other/traces/item-2.zip"
-  if [ -f "$other/traces/$nfc.zip" ]; then  # a disk that reads both forms of an accent as one name (a Mac's)
-    want "a name with the accent in another form keeps its zip" 0 "deleted: $other/traces/item-2.zip" "$other" "$nfc"
-    [ -f "$other/traces/$nfd.zip" ] && st=0 || st=1; check "  and that zip is there" "$st"
-  fi
-  want "--all inside the QA home" 0 "deleted: $run/traces" "$run" --all
-  want "a folder that does not exist" 0 "no traces under" "$QA_HOME/shop/none"
-  QA_HOME="$t/no-such-home"
-  want "with no QA home, any folder is refused" 2 "does not exist" "$out" --all
-  QA_HOME="$t/qa"
-  rm -rf "$t"
-  if [ "$fail" = 0 ]; then echo "prune-traces self-test passed"; else echo "prune-traces self-test FAILED"; fi
-  exit "$fail"
-}
 
-[ "${1:-}" = "--self-test" ] && self_test
 
 # --dry-run may stand anywhere: take it out and keep the other arguments in order.
 dry=0

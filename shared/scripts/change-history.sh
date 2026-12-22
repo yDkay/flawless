@@ -3,7 +3,9 @@
 # blast-radius inventory of a QA digest.
 #
 # Usage: change-history.sh <base-ref> [file ...]
+# sync: leave out from here
 #        change-history.sh --self-test
+# sync: leave out to here
 #   base-ref  the base sha of the run, what base-sha.mjs prints for the
 #             base ref that base-ref.sh prints (any ref works, but a
 #             base branch tip that already holds a merged branch would count
@@ -33,6 +35,7 @@
 #   new         the file does not exist on the base (no history to read)
 set -u
 
+# sync: leave out from here
 # A branch that edits files whose names git would quote (an accent, a quote, a
 # backslash, a tab) and renames one: each row names the file as it is, the
 # renamed one is read under its old path, and no file is its own co-change.
@@ -64,6 +67,7 @@ self_test() {
 }
 case "$0" in /*) self="$0" ;; *) self="$PWD/$0" ;; esac
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 
 base="${1:-}"
 if [ -z "$base" ]; then

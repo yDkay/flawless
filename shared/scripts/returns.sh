@@ -2,7 +2,9 @@
 # Print the return block of one or more subagents from their agents files.
 #
 #   returns.sh <agents file> ...
+# sync: leave out from here
 #   returns.sh --self-test
+# sync: leave out to here
 #
 # A subagent ends its agents file with a line that reads exactly RETURN, then
 # its return lines, the last one `FILE: <that path>`; then it touches the
@@ -61,6 +63,7 @@ one() {
   printf '%s\n' "$block"
 }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   fail=0
@@ -128,9 +131,12 @@ self_test() {
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
 [ $# -ge 1 ] || usage
+# sync: leave out from here
 [ "$1" = --self-test ] && self_test
+# sync: leave out to here
 status=0
 for f in "$@"; do one "$f" || status=1; done
 exit $status

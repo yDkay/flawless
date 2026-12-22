@@ -4,7 +4,6 @@
 # blast-radius inventory of a QA digest.
 #
 # Usage: change-history.sh <base-ref> [file ...]
-#        change-history.sh --self-test
 #   base-ref  the base sha of the run, what base-sha.mjs prints for the
 #             base ref that base-ref.sh prints (any ref works, but a
 #             base branch tip that already holds a merged branch would count
@@ -34,37 +33,6 @@
 #   new         the file does not exist on the base (no history to read)
 set -u
 
-# A branch that edits files whose names git would quote (an accent, a quote, a
-# backslash, a tab) and renames one: each row names the file as it is, the
-# renamed one is read under its old path, and no file is its own co-change.
-self_test() {
-  tmp=$(mktemp -d) || exit 2
-  trap 'rm -rf "$tmp"' EXIT
-  export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
-  : > "$GIT_CONFIG_GLOBAL"
-  tab=$(printf '\t')
-  r="$tmp/repo"
-  git init -q -b main "$r" && mkdir -p "$r/src/páginas" || exit 2
-  for f in 'src/páginas/x.js' 'src/q"t".js' 'src/back\slash.js' "src/ta${tab}b.js" 'src/old"r".js'; do printf 'one\ntwo\nthree\nfour\nfive\n' > "$r/$f"; done
-  git -C "$r" add . && git -C "$r" commit -qm 'fix the base' || exit 2
-  b=$(git -C "$r" rev-parse HEAD)
-  for f in 'src/páginas/x.js' 'src/q"t".js' 'src/back\slash.js' "src/ta${tab}b.js"; do echo more >> "$r/$f"; done
-  git -C "$r" mv 'src/old"r".js' 'src/new"r".js' && git -C "$r" add . && git -C "$r" commit -qm change || exit 2
-  out=$(cd "$r" && bash "$self" "$b") || { echo "FAIL the script exited non-zero"; exit 1; }
-  failed=0
-  check() { if printf '%s\n' "$out" | grep -qxF -- "$2"; then echo "ok   $1"; else echo "FAIL $1: no line $2"; failed=1; fi; }
-  check 'a name with an accent' '| src/páginas/x.js | no | 1 | 1 | 1 | 1 | 0d |'
-  check 'a name with a quote' '| src/q"t".js | no | 1 | 1 | 1 | 1 | 0d |'
-  check 'a name with a backslash' '| src/back\slash.js | no | 1 | 1 | 1 | 1 | 0d |'
-  check 'a name with a tab' "| src/ta${tab}b.js | no | 1 | 1 | 1 | 1 | 0d |"
-  check 'a renamed file with a quote, read under its old path' '| src/new"r".js (renamed from src/old"r".js) | no | 1 | 1 | 1 | 1 | 0d |'
-  check 'a co-change named as it is' '  - src/q"t".js (1)'
-  if printf '%s\n' "$out" | grep -q '^  - "'; then echo 'FAIL a co-change name in C quotes'; failed=1; else echo 'ok   no co-change name in C quotes'; fi
-  [ "$failed" = 0 ] && echo 'all passed' || echo 'failed'
-  exit "$failed"
-}
-case "$0" in /*) self="$0" ;; *) self="$PWD/$0" ;; esac
-[ "${1:-}" = --self-test ] && self_test
 
 base="${1:-}"
 if [ -z "$base" ]; then

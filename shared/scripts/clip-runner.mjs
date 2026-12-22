@@ -18,9 +18,13 @@
 //   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif]
 //                                                 draw a recorded clip again from its kept recording
 //   node clip-runner.mjs --check [--replay]       check that everything a clip (or a replay) needs is in place
-//   node clip-runner.mjs --selftest [bug|pass|guards] [--replay]
+//   node clip-runner.mjs --selftest [bug|pass] [--replay]
 //                                                 record (or replay) the bundled demo page; needs no app and no
 //                                                 config (only a copy that ships clip-demo/: bug-video's and pass-video's)
+// sync: leave out from here
+//                                                 the source also takes `guards`, and runs it with no word: the
+//                                                 runner's own guards, on throwaway scripts against the demo page
+// sync: leave out to here
 //
 // Flags: --layout=side|full, --headed, --no-trace, --gif, --keep-previous, --slow=<ms>, --size=WxH,
 //        --out=<dir>, --playwright=<dir>, --replay (which ignores the video flags)
@@ -2132,6 +2136,7 @@ async function preflight() {
   return bad ? 3 : 0;
 }
 
+// sync: leave out from here
 // The runner's own guards, on throwaway scripts against the demo page: a check that asserts nothing, a
 // locator that does not resolve, and a failing expect() a check caught are never a verdict, a run that stops before its mp4 is made never costs the earlier clip, and a finished
 // clip keeps its recording, from which --remake draws it in the other layout. Replays only, unless
@@ -2318,10 +2323,14 @@ async function selftestGuards({ replay }) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+// sync: leave out to here
 
 async function selftest(which) {
   const replay = has('replay');
-  const kinds = which ? [which] : ['bug', 'pass', 'guards'];
+  const kinds = which ? [which] : ['bug', 'pass'];
+  // sync: leave out from here
+  if (!which) kinds.push('guards');
+  // sync: leave out to here
   const want = { bug: 'REPRODUCED', pass: 'VERIFIED' };
   const outDir = expandHome(flagValue('out')) || path.join(os.tmpdir(), 'qa-clip-selftest');
   if (!existsSync(DEMO_DIR)) {
@@ -2330,12 +2339,14 @@ async function selftest(which) {
   }
   let good = true;
   for (const kind of kinds) {
+    // sync: leave out from here
     if (kind === 'guards') {
       console.log(`--- selftest guards${replay ? ' replay' : ''}`);
       if (!(await selftestGuards({ replay }))) good = false;
       continue;
     }
-    if (!want[kind]) { console.log(`unknown selftest "${kind}": use bug, pass or guards`); return 2; }
+    // sync: leave out to here
+    if (!want[kind]) { console.log(`unknown selftest "${kind}": use bug or pass`); return 2; }
     console.log(`--- selftest ${kind}${replay ? ' replay' : ''} (expected RESULT: ${LABEL[want[kind]]})`);
     let r;
     try {
@@ -2357,7 +2368,7 @@ const HELP = `usage:
   node clip-runner.mjs --remake <clip.mp4> [--layout=side|full] [--gif] [--playwright=<dir>]
   node clip-runner.mjs --check [--replay]
   node clip-runner.mjs --version
-  node clip-runner.mjs --selftest [bug|pass|guards] [--replay] [--layout=side|full] [--out=<dir>]
+  node clip-runner.mjs --selftest [bug|pass] [--replay] [--layout=side|full] [--out=<dir>]
 Run it from inside the checkout under test: the config loader finds the project from the current folder.
 --layout: side puts the steps in a list beside the page (the default, or the project's options.clipLayout);
 full gives the page the whole width. --remake draws a recorded clip again from the recording kept beside it.`;

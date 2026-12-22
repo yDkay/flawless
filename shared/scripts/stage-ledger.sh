@@ -15,11 +15,14 @@
 #
 # Writes the header first when the file does not exist. Exit 2 on a usage error, with nothing written.
 #
+# sync: leave out from here
 #   stage-ledger.sh --self-test
+# sync: leave out to here
 set -u
 
 usage() { grep '^#   stage-ledger.sh ' "$0" | sed 's/^#  //' >&2; exit 2; }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   fail=0
@@ -46,8 +49,11 @@ self_test() {
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 [ $# -eq 10 ] || usage
 dir=$1 step=$2 stage=$3 agents=$4 minutes=$5 cost=$6 created=$7 sev=$8 blame=$9
 shift 9

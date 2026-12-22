@@ -6,7 +6,6 @@
 //   node page-script.mjs make <run folder> <script.js> <part> [<part> ...]   build one script; a part of - is stdin
 //   node page-script.mjs add <run folder>                                     add the helper read from stdin to lib/
 //   node page-script.mjs list <run folder>                                    one line per helper: its file and header
-//   node page-script.mjs --self-test
 //
 // A script is one `async page => { ... }` function, the shape the Playwright CLI's run-code takes, with only
 // `page` in scope: no require, no setTimeout. make writes `async page => {`, then each lib/ helper the parts
@@ -469,240 +468,6 @@ export function buildModule(script, opts = {}) {
   return { code: 1, line: `SYNTAX ERROR ${name}: ${msg}${line ? ` at line ${line} of ${name}` : ''}${span ? `, in the pasted ${span.file}` : ''}` };
 }
 
-async function selfTest() {
-  const run = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'page-script-test-')));
-  let failed = 0;
-  const expect = (name, got, want) => {
-    const ok = want instanceof RegExp ? want.test(String(got)) : JSON.stringify(got) === JSON.stringify(want);
-    if (!ok) failed++;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: got ${JSON.stringify(got)}, want ${want instanceof RegExp ? want : JSON.stringify(want)}`}`);
-  };
-  const tryAdd = (src) => { try { return { code: 0, line: add(run, src) }; } catch (e) { return { code: e.code || 2, line: e.message }; } };
-  const tryMake = (out, parts, stdin = '') => { try { return make(run, out, parts, () => stdin); } catch (e) { return { code: 2, line: e.message }; } };
-  const read = (f) => fs.readFileSync(path.join(run, f), 'utf8');
-  const dialog = [
-    '// dialogNamed(page, title): the open dialog whose text holds title, once it shows (10 s). Touches: any dialog.',
-    'const dialogNamed = async (page, title) => {',
-    "  const d = page.getByRole('dialog').filter({ hasText: title });",
-    '  await d.waitFor({ timeout: 10000 });',
-    '  return d;',
-    '};',
-  ].join('\n');
-  const dialogV2 = [
-    '// dialogNamedV2(page, title): the open dialog named title (15 s). Replaces dialogNamed: 10 s was too short on a cold start. Touches: any dialog.',
-    'const dialogNamedV2 = async (page, title) => {',
-    "  const d = page.getByRole('dialog', { name: title });",
-    '  await d.waitFor({ timeout: 15000 });',
-    '  return d;',
-    '};',
-  ].join('\n');
-  const title = [
-    '// pageTitle(page): the page title, read once. Touches: any page.',
-    'async function pageTitle(page) {',
-    '  const t = await page.title();',
-    '  return t;',
-    '}',
-  ].join('\n');
-  const greeting = [
-    '// greeting(page): the page title after the word hello, through pageTitle. Touches: any page.',
-    "const greeting = async (page) => 'hello ' + await pageTitle(page);",
-  ].join('\n');
-  try {
-    expect('list on a new run folder', list(run), 'lib: none');
-    expect('add a helper', tryAdd(dialog), { code: 0, line: 'added lib/dialogNamed.js: dialogNamed(page, title): the open dialog whose text holds title, once it shows (10 s). Touches: any dialog.' });
-    expect('the helper is on disk as given', read('lib/dialogNamed.js'), `${dialog}\n`);
-    expect('a second add of the same name is refused as existing', tryAdd(dialog.replace('10000', '5000')).code, 3);
-    expect('and the file stays as the first add wrote it', read('lib/dialogNamed.js'), `${dialog}\n`);
-    expect('a helper with no header is refused', tryAdd('const x = async (page) => 1;').line, /first line is the header/);
-    expect('a header without Touches is refused', tryAdd('// x(page): one.\nconst x = async (page) => 1;').line, /first line is the header/);
-    expect('a helper that declares two names is refused', tryAdd('// a(page): a. Touches: any page.\nconst a = 1;\nconst b = 2;').line, /one helper per file: this one declares a, b/);
-    expect('a header that names another helper is refused', tryAdd('// a(page): a. Touches: any page.\nconst b = async (page) => 1;').line, /declares b at its top level and its header names a/);
-    expect('a helper that acts on the page when a script loads is refused',
-      tryAdd("// watchAll(page): every response. Touches: any page.\nconst watchAll = [];\npage.on('response', (r) => watchAll.push(r));").line, /one helper per file|uses page\.on when the script loads/);
-    expect('a helper whose only name acts on the page at load is refused',
-      tryAdd("// seen(page): every response. Touches: any page.\nconst seen = page.on('response', () => {});").line, /uses page\.on when the script loads/);
-    expect('a helper that waits when a script loads is refused',
-      tryAdd('// stuck(page): never. Touches: any page.\nconst stuck = await new Promise(() => {});').line, /waits on something when the script loads/);
-    expect('a helper with a syntax error is refused', tryAdd('// broken(page): no. Touches: any page.\nconst broken = async (page) => { ;').line, /^broken: syntax error/);
-    expect('add a helper declared as a function', tryAdd(title).code, 0);
-    expect('add a helper that uses another one', tryAdd(greeting).code, 0);
-    expect('a new version under a new name is added', tryAdd(dialogV2).code, 0);
-    expect('list names every helper and marks the replaced one', list(run).split('\n'), [
-      'lib/dialogNamed.js: dialogNamed(page, title): the open dialog whose text holds title, once it shows (10 s). Touches: any dialog. (replaced by dialogNamedV2)',
-      'lib/dialogNamedV2.js: dialogNamedV2(page, title): the open dialog named title (15 s). Replaces dialogNamed: 10 s was too short on a cold start. Touches: any dialog.',
-      'lib/greeting.js: greeting(page): the page title after the word hello, through pageTitle. Touches: any page.',
-      'lib/pageTitle.js: pageTitle(page): the page title, read once. Touches: any page.',
-    ]);
-    fs.writeFileSync(path.join(run, 'g1-data.snippet'), "  const log = [];\n  const PREFIX = 'QA-G1-';\n");
-    expect('make builds a script from the helpers it uses and its parts',
-      tryMake('item-1.js', ['g1-data.snippet', '-'], "  log.push(await greeting(page));\n  log.push(PREFIX);\n  return log.join('\\n');\n"),
-      { code: 0, line: 'built item-1.js: lib greeting, pageTitle; 2 parts; syntax ok' });
-    const text = read('item-1.js');
-    expect('the script opens as run-code takes it', text.split('\n')[0], 'async page => {');
-    expect('and closes the function', text.trimEnd().split('\n').pop(), '}');
-    expect('the pieces come in order, each named', text.split('\n').filter((l) => l.startsWith('// ---- ')),
-      ['// ---- lib/greeting.js', '// ---- lib/pageTitle.js', '// ---- part: g1-data.snippet', '// ---- part: stdin']);
-    expect('a helper the parts do not use stays out', text.includes('dialogNamed'), false);
-    const fn = vm.runInNewContext(`(${text})`, {});
-    expect('the built script runs and returns what its body returns', await fn({ title: async () => 'Demo' }), 'hello Demo\nQA-G1-');
-    expect('a new version does not pull in the one it replaces',
-      tryMake('item-2.js', ['-'], "  return dialogNamedV2(page, 'Invite');\n").line, 'built item-2.js: lib dialogNamedV2; 1 part; syntax ok');
-    expect('a syntax error names the part and its line',
-      tryMake('item-3.js', ['g1-data.snippet', '-'], "  log.push(1;\n  return log.join('');\n").line,
-      /^SYNTAX ERROR item-3\.js: .* at line 1 of stdin \(line \d+ of item-3\.js\)$/);
-    expect('the script is written even then, so its lines can be read', fs.existsSync(path.join(run, 'item-3.js')), true);
-    expect("a part that declares a lib helper's name is a clash",
-      tryMake('item-4.js', ['-'], "  const pageTitle = 'mine';\n  return greeting(page);\n").line,
-      /^NAME CLASH item-4\.js: pageTitle is declared in lib\/pageTitle\.js and in stdin/);
-    expect('two parts that declare one name are a clash, a function too',
-      tryMake('item-5.js', ['g1-data.snippet', '-'], '  function PREFIX() {}\n  return 1;\n').line,
-      /^NAME CLASH item-5\.js: PREFIX is declared in g1-data\.snippet and in stdin/);
-    expect('a part that is a whole function is refused', tryMake('item-6.js', ['-'], 'async page => {\n  return 1;\n}\n').line, /is a whole function/);
-    expect('a missing part is a usage error', tryMake('item-7.js', ['nope.snippet']).code, 2);
-    expect('a script name with a folder is refused', tryMake('lib/item-8.js', ['-'], 'return 1;').code, 2);
-    expect('a script name Claude Code keeps is refused', tryMake('summary-1.js', ['-'], 'return 1;').code, 2);
-    expect('a script with no helper calls takes no lib', tryMake('item-9.js', ['-'], 'return 1;').line, 'built item-9.js: lib none; 1 part; syntax ok');
-    fs.writeFileSync(path.join(run, 'lib', 'handMade.js'), '// handMade(page): written by hand. Touches: any page.\nconst sharedName = 1;\n');
-    expect('a name a hand-written lib file declares is refused', tryAdd('// sharedName(page): x. Touches: any page.\nconst sharedName = (page) => 1;').line, /already declared in lib\/handMade\.js/);
-    fs.unlinkSync(path.join(run, 'lib', 'handMade.js'));
-    const lock = path.join(run, 'lib', '.lock');
-    fs.mkdirSync(lock);
-    const old = new Date(Date.now() - 60000);
-    fs.utimesSync(lock, old, old);
-    expect('a lock left by an add that died is taken over', tryAdd('// lateHelper(page): x. Touches: any page.\nconst lateHelper = (page) => 1;').code, 0);
-    expect('the lock is gone after an add', fs.existsSync(lock), false);
-    for (const [name, put, why] of [
-      ['a file', () => { fs.writeFileSync(lock, 'x'); fs.utimesSync(lock, old, old); }, 'ENOTDIR'],
-      ['a folder that holds a file', () => { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'mine.txt'), 'mine'); fs.utimesSync(lock, old, old); }, 'ENOTEMPTY'],
-      ['a link to nowhere', () => fs.symlinkSync(path.join(run, 'nowhere'), lock), 'ENOENT'],
-    ]) {
-      put();
-      const t0 = Date.now();
-      const cpu = process.cpuUsage();
-      let said = 'it ran';
-      try { withLock(run, () => {}, 600); } catch (e) { said = e.message; }
-      const spent = process.cpuUsage(cpu);
-      expect(`${name} in the lock's place: given up at the deadline, named, not busy, left there`, [said.startsWith(`the lock ${lock} cannot be removed (${why})`) || said, Date.now() - t0 < 5000, (spent.user + spent.system) / 1000 < 400, !!fs.lstatSync(lock, { throwIfNoEntry: false })], [true, true, true, true]);
-      // Not rmSync alone: Node 23.0 to 24.13.0 and 25.0 to 25.3 leave a link to nowhere in place (nodejs/node#61020).
-      try { fs.unlinkSync(lock); } catch { fs.rmSync(lock, { recursive: true, force: true }); }
-    }
-    fs.mkdirSync(lock);
-    {
-      const waiting = spawn(process.execPath, [fileURLToPath(import.meta.url), 'add', run], { stdio: ['pipe', 'ignore', 'ignore'] });
-      waiting.stdin.end('// waits(page): x. Touches: any page.\nconst waits = (page) => 1;\n');
-      const ended = new Promise((done) => waiting.on('exit', (code, signal) => done(signal || code)));
-      await new Promise((done) => setTimeout(done, 1500));
-      waiting.kill('SIGTERM');
-      const how = await Promise.race([ended, new Promise((done) => { setTimeout(() => done('still running'), 5000).unref(); })]);
-      waiting.kill('SIGKILL');
-      expect('SIGTERM ends an add that waits for the lock', how, 'SIGTERM');
-    }
-    fs.rmdirSync(lock);
-
-    // The module mode: clip and replay scripts.
-    const library = path.join(run, 'library');
-    fs.mkdirSync(library);
-    const kept = {
-      'toCents.js': [
-        '// toCents(text): an amount like "$1,234.50" in whole cents, or null. Touches: any amount text. Checked on 271f771 (2026-11-07).',
-        'const toCents = (t) => {',
-        '  const m = /^\\$([\\d,]+)\\.(\\d{2})$/.exec(String(t).trim());',
-        "  return m ? Number(m[1].replace(/,/g, '')) * 100 + Number(m[2]) : null;",
-        '};',
-        "// check: if (toCents('$1,234.50') !== 123450) throw new Error('wrong cents');",
-        "// check: return 'amounts read';",
-      ],
-      'readTotal.js': [
-        '// readTotal(page): the total the page shows, in whole cents, through toCents. Touches: src/total.js. Checked on 271f771 (2026-11-07).',
-        'const readTotal = async (page) => toCents(await page.total());',
-        '// check: return String(await readTotal(page));',
-      ],
-      'fakeTotal.js': [
-        '// fakeTotal(page): answers every total request with 0. Touches: any page. Not checked yet.',
-        "const fakeTotal = async (page) => page.route('**/total', (route) => route.fulfill({ status: 200, body: '0' }));",
-        "// check: return 'faked';",
-      ],
-      'offHelper.js': [
-        '// offHelper(page): the page title. Touches: any page. Checked on 271f771 (2026-11-07).',
-        'const offHelper = async (page) => page.title();',
-        '// check: return await offHelper(page);',
-      ],
-      'greeting.js': [
-        '// greeting(page): the word hi. Touches: any page. Checked on 271f771 (2026-11-07).',
-        "const greeting = async (page) => 'hi';",
-        "// check: return await greeting(page);",
-      ],
-    };
-    for (const [f, ls] of Object.entries(kept)) fs.writeFileSync(path.join(library, f), `${ls.join('\n')}\n`);
-    const repros = path.join(run, 'repros');
-    fs.mkdirSync(repros);
-    const script = (n, ls) => { const f = path.join(repros, `defect-${n}.mjs`); fs.writeFileSync(f, `${ls.join('\n')}\n`); return f; };
-    const tryModule = (f, o = {}) => { try { return buildModule(f, { library, ...o }); } catch (e) { return { code: 2, line: e.message }; } };
-    const lineOf = (f, i) => fs.readFileSync(f, 'utf8').split('\n')[i];
-    const d1 = script(1, [
-      '// T defect 1, written for replay on 271f771: the total is wrong.',
-      '// Writes nothing.',
-      "import path from 'node:path';",
-      'export const total = async (page) => readTotal(page);',
-      "export default { kind: 'bug', title: 'Defect 1: x', expected: 'a', actual: 'b', run: async ({ page }) => readTotal(page) };",
-    ]);
-    expect('module pastes the helpers a script calls, and the ones those call',
-      tryModule(d1), { code: 0, line: 'built defect-1.mjs: helpers readTotal, toCents from the kept library; syntax ok' });
-    const built = fs.readFileSync(d1, 'utf8');
-    expect('the block goes after the header comment', [lineOf(d1, 1), lineOf(d1, 2).startsWith(BLOCK_START)], ['// Writes nothing.', true]);
-    expect('the headers stay and the check lines are left out', [built.includes('Checked on 271f771 (2026-11-07).'), built.includes('// check:')], [true, false]);
-    expect('a helper the script does not reach stays out', built.includes('fakeTotal') || built.includes('offHelper'), false);
-    const mod = await import(`${pathToFileURL(d1).href}?t=1`);
-    expect('the built module loads and its helpers run', await mod.total({ total: async () => '$12.50' }), 1250);
-    expect('a rebuild of an unchanged script changes nothing', [tryModule(d1).code, fs.readFileSync(d1, 'utf8') === built], [0, true]);
-    fs.appendFileSync(d1, "export const half = (t) => toCents(t) / 2;\n");
-    expect('a rebuild after an edit keeps the edit', tryModule(d1).code, 0);
-    const again = fs.readFileSync(d1, 'utf8');
-    expect('and replaces only its own block', [again.split('\n').filter((l) => l.startsWith(BLOCK_START)).length, again.endsWith('export const half = (t) => toCents(t) / 2;\n'), again.replace('export const half = (t) => toCents(t) / 2;\n', '') === built], [1, true, true]);
-    const d2 = script(2, ['// T defect 2.', 'const toCents = (t) => 5;', "export default { run: async () => toCents('x') };"]);
-    const d2before = fs.readFileSync(d2, 'utf8');
-    expect('a helper the script declares itself is not pasted', [tryModule(d2).line, fs.readFileSync(d2, 'utf8') === d2before], ['built defect-2.mjs: helpers none; syntax ok', true]);
-    const d3 = script(3, ['// T defect 3.', 'const toCents = (t) => 5;', 'export default { run: async ({ page }) => readTotal(page) };']);
-    const d3before = fs.readFileSync(d3, 'utf8');
-    expect('a name the script declares that a pasted helper calls is a clash',
-      tryModule(d3).line, 'NAME CLASH defect-3.mjs: toCents is declared in defect-3.mjs and in helpers/page/toCents.js, which the pasted readTotal calls: rename yours');
-    expect('and the script is left as it was', fs.readFileSync(d3, 'utf8') === d3before, true);
-    const d4 = script(4, ['// T defect 4.', 'export default { run: async ({ page }) => greeting(page) };']);
-    expect("with --run, a helper comes from the run's lib/ first",
-      tryModule(d4, { run }).line, "built defect-4.mjs: helpers greeting, pageTitle from the run's lib/; syntax ok");
-    expect("and is the run's version", [fs.readFileSync(d4, 'utf8').includes("'hello ' + await pageTitle(page)"), fs.readFileSync(d4, 'utf8').includes("'hi'")], [true, false]);
-    fs.writeFileSync(path.join(run, 'lib', '.kept'), 'offHelper\tabc\tFAIL\n');
-    const d5 = script(5, ['// T defect 5.', 'export default { run: async ({ page }) => [await offHelper(page), toCents("$1.00")] };']);
-    expect("a kept helper that was off for the run is refused, not pasted",
-      tryModule(d5, { run }).line, 'OFF defect-5.mjs: offHelper was off for that run (its start check said FAIL), so it is never pasted: write that part in the script under another name, then build again');
-    fs.writeFileSync(d5, "// T defect 5.\nexport default { run: async ({ page }) => toCents('$1.00') };\n");
-    expect('with --run, a helper lib/ lacks comes from the kept library',
-      tryModule(d5, { run }).line, 'built defect-5.mjs: helpers toCents from the kept library; syntax ok');
-    const d6 = script(6, ['// T defect 6.', 'export default { run: async ({ page }) => fakeTotal(page) };']);
-    expect('a helper that answers a request itself is refused',
-      tryModule(d6).line, "FAKES AN ANSWER defect-6.mjs: helpers/page/fakeTotal.js calls route.fulfill, and a clip never fakes the app's answers: write that part in the script without it, then build again");
-    const d7 = script(7, ['// T defect 7.', 'export default { run: async ({ page }) => { readTotal(page; } };']);
-    const r7 = tryModule(d7);
-    const at7 = Number(/ at line (\d+) of defect-7\.mjs$/.exec(r7.line)?.[1]);
-    expect('a syntax error names the line of the built script', [r7.code, /^SYNTAX ERROR defect-7\.mjs: /.test(r7.line), lineOf(d7, at7 - 1)], [1, true, 'export default { run: async ({ page }) => { readTotal(page; } };']);
-    const d8 = script(8, ['// T defect 8.', `${BLOCK_START} from the kept library ----`, 'const x = 1;', 'export default {};']);
-    expect('a block with no end line is refused', tryModule(d8).line, /^BROKEN BLOCK defect-8\.mjs: /);
-    expect('a script that is not a .mjs file is a usage error', tryModule(path.join(repros, 'defect-9.js')).code, 2);
-    expect('a module\'s own names, imports and exports included',
-      moduleNames("import fs from 'node:fs';\nimport { a, b as c } from 'x';\nimport * as ns from 'y';\nexport const d = 1;\nfunction e() { const inner = 2; }\nconst u = import.meta.url;\nexport default { run() { const deeper = 1; } };").sort(),
-      ['a', 'c', 'd', 'e', 'fs', 'ns', 'u']);
-    const listing = moduleHelpers({ run, library }).split('\n');
-    expect('helpers lists the run\'s lib/ first, then the library\'s other helpers', [listing[0].startsWith('lib/dialogNamed.js: '), listing.some((l) => l.startsWith('helpers/page/greeting.js'))], [true, false]);
-    expect('and marks what is never pasted', [listing.find((l) => l.startsWith('helpers/page/offHelper.js')).endsWith('(off for that run, its start check said FAIL: never pasted)'), listing.find((l) => l.startsWith('helpers/page/fakeTotal.js')).endsWith('(calls route.fulfill: never pasted)')], [true, true]);
-  } catch (e) {
-    failed++;
-    console.log(`FAIL the self-test stopped: ${e.message}`);
-  } finally {
-    fs.rmSync(run, { recursive: true, force: true });
-  }
-  console.log(failed ? `${failed} failed` : 'all passed');
-  return failed;
-}
 
 // The parts kept-helpers.mjs (the project's kept library) shares with this builder.
 export { IDENT, HEADER, FULFILL, normal, parseError, topNames, mentions, readLib, helpersFor, runsAtLoad };
@@ -731,15 +496,13 @@ function isMain() {
 
 if (isMain()) {
   const [cmd, run, ...rest] = process.argv.slice(2);
-  const usage = 'usage: node page-script.mjs make <run folder> <script.js> <part> [<part> ...] | add <run folder> (helper on stdin) | list <run folder> | module <script.mjs> [--run <run folder>] [--library <folder>] | helpers [--run <run folder>] [--library <folder>] | --self-test';
+  const usage = 'usage: node page-script.mjs make <run folder> <script.js> <part> [<part> ...] | add <run folder> (helper on stdin) | list <run folder> | module <script.mjs> [--run <run folder>] [--library <folder>] | helpers [--run <run folder>] [--library <folder>]';
   const stdin = () => {
     if (process.stdin.isTTY) throw new Usage('stdin is a terminal: pipe the text in with a heredoc');
     return fs.readFileSync(0, 'utf8');
   };
   try {
-    if (cmd === '--self-test') {
-      selfTest().then((failed) => { process.exitCode = failed ? 1 : 0; });
-    } else if (cmd === 'make') {
+    if (cmd === 'make') {
       const [out, ...parts] = rest;
       const r = make(run, out, parts, stdin);
       console.log(r.line);
