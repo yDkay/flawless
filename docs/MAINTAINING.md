@@ -74,7 +74,9 @@ node shared/scripts/bug-ticket.mjs --self-test
 
 heavy-test's engine (the lead brief, the run and audit phases, the run, reviewer and premise briefs, the subagent rules, models, hosts, the stack and the runtime notes, with `browser.mjs` and `make-pw.sh`) lives in `shared/` too, synced into heavy-test by `shared/manifest.d/engine.json`.
 
-The team's ticket format is a config key (`tracker.bugTicket`), so the loader's self-test covers its checks: `node shared/scripts/qa-config.mjs --selftest`.
+The team's ticket format is a config key (`tracker.bugTicket`), so the loader's self-test covers its checks: `node shared/scripts/qa-config.mjs --selftest`. It runs the approval, `QA_CONFIG`, `QA_HOME`, `start` (its repairs included), `migrate`, `tidy` and bug ticket format cases against throwaway configs in a temp checkout and QA home.
+
+The replay command's self-test has two forms. `node shared/scripts/replay.mjs --selftest kit` checks the copy step and `refresh` on broken copies, with no browser. `node shared/scripts/replay.mjs --selftest` builds a throwaway QA home, project config and git checkout, serves the demo page on 127.0.0.1, installs the command into a ticket folder there, and runs it: one defect that reproduces, groups, the list, and the refusals. `--verbose` prints each command's output, and a failure keeps the temp folder. It uses the Playwright of `--playwright=<dir>`, else the loader's, else the one in `$QA_HOME/.runtime` (else `~/qa/.runtime`).
 
 The same script holds setup's warm-up (`warmup`), which fits the starter page helpers in `shared/starter-helpers/` to a new project and maps its screens (`shared/manifest.d/warmup.json` syncs both into setup). Each starter is one kept helper with its self-check, and must hold no app's names or selectors. After changing one, run the static checks on the folder, and the warm-up against the demo app with a scratch library and notes file, never the project's own:
 

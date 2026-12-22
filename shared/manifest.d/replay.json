@@ -1,5 +1,5 @@
 {
-  "_comment": "The replay command, its copy step and its self-test, beside a clip runner and the loader, and the runner's reference: heavy-test, lite-test and bugfix-prompt, which write the bugfix prompts, their replay scripts and groups.json and install the command; and bug-video, which writes the defect scripts and ships clip-demo/ for the self-test. The copy step takes replay.mjs, clip-runner.mjs, qa-config.mjs and local-guard.cjs from the installing skill's scripts/, so all four sit side by side there; the loader and its guard are listed in config.json.",
+  "_comment": "The replay command and its copy step, beside a clip runner and the loader, and the runner's reference: heavy-test, lite-test and bugfix-prompt, which write the bugfix prompts, their replay scripts and groups.json and install the command; and bug-video, which writes the defect scripts. The copy step takes replay.mjs, clip-runner.mjs, qa-config.mjs and local-guard.cjs from the installing skill's scripts/, so all four sit side by side there; the loader and its guard are listed in config.json.",
   "scripts/replay.mjs": ["heavy-test", "bug-video", "lite-test", "bugfix-prompt"],
   "scripts/clip-runner.mjs": ["heavy-test", "lite-test", "bugfix-prompt"],
   "references/clip-runner.md": ["heavy-test", "lite-test", "bugfix-prompt"]

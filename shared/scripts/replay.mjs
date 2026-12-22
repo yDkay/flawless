@@ -22,9 +22,11 @@
 //                                             sha256 of one of its files (REFRESHED); never touches the defect
 //                                             scripts or groups.json, and names each one whose pasted helpers hold
 //                                             one Flawless took back (RETIRED: its replay is a SCRIPT ERROR)
+// sync: leave out from here
 //   node replay.mjs --selftest kit            the copy step and refresh on broken copies, no browser
 //   node replay.mjs --selftest [--verbose]    install into a temp ticket folder and replay the demo page
-//                                             (only a copy that ships clip-demo/: bug-video's)
+//                                             (it serves the clip-demo/ folder beside this file)
+// sync: leave out to here
 //
 // The copy step stages the new copy in repros/.replay.new-<pid>-<random>/, checks that it loads, and only
 // then swaps it in for .replay/ (and the command for repros/replay), so a stop part way never leaves a mix:
@@ -102,8 +104,7 @@ function usage(note) {
   "<ticket folder>/repros/replay" group <N>      replay every defect of cause group N (repros/groups.json)
 from a skill's scripts/ folder:
   node replay.mjs install <ticket folder>
-  node replay.mjs refresh <ticket folder>
-  node replay.mjs --selftest`);
+  node replay.mjs refresh <ticket folder>`);
   return 64;
 }
 
@@ -540,6 +541,7 @@ function retiredScripts(repros) {
   return 0;
 }
 
+// sync: leave out from here
 // ---------------------------------------------------------------------------------------------------------
 // The kit self-test (--selftest kit, no browser): the copy step and refresh against ticket folders in a
 // throwaway QA home, each copy broken a different way. A copy "loads" when its command lists the defects and
@@ -904,7 +906,7 @@ function runAsync(cmd, args, { cwd, env, limit }) {
 async function selftest() {
   const demo = path.join(HERE, 'clip-demo');
   if (!existsSync(path.join(demo, 'app.html')) || !existsSync(path.join(demo, 'bug-demo.mjs'))) {
-    return stop('NOT RUN', "this copy ships no clip-demo/ folder; run the self-test from bug-video's copy");
+    return stop('NOT RUN', 'there is no clip-demo/ folder beside this file: run the source in shared/scripts/');
   }
   const pw = selftestPlaywright();
   if (!pw) return stop('NOT RUN', `no Playwright found (--playwright=<dir>, the loader's, or ${QA_HOME}/.runtime)`);
@@ -1362,12 +1364,15 @@ async function selftest() {
   console.log(`SELFTEST: ${good ? 'ok' : 'FAILED'}`);
   return good ? 0 : 1;
 }
+// sync: leave out to here
 
 // ---------------------------------------------------------------------------------------------------------
 
 let code;
 if (flags.includes('--help')) code = usage();
+// sync: leave out from here
 else if (flags.includes('--selftest')) code = positional[0] === 'kit' ? await selftestKit() : await selftest();
+// sync: leave out to here
 else if (positional[0] === 'install') code = install(positional[1]);
 else if (positional[0] === 'refresh') code = refresh(positional[1]);
 else if (!TICKET_DIR) code = usage(`this is a skill's copy. Replay with the ticket folder's copy, "<ticket folder>/repros/replay"; put it there with: node "${path.join(HERE, 'replay.mjs')}" install <ticket folder>`);

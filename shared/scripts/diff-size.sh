@@ -5,7 +5,9 @@
 #   diff-size.sh --list <range>                            also print each counted file with its lines
 #   diff-size.sh --commits <anchor> <base-ref> [<head>]    only the branch's own commits since <anchor>
 #   diff-size.sh --log|--patch --commits <anchor> <base-ref> [<head>]    those commits with their files, or their diffs
+# sync: leave out from here
 #   diff-size.sh --self-test
+# sync: leave out to here
 #
 # Counts the files and the changed lines (added plus deleted) of
 # `git diff --numstat <range>`, leaving out what is not source: lockfiles,
@@ -36,6 +38,7 @@
 # macOS and of common Linux systems.
 set -euo pipefail
 
+# sync: leave out from here
 if [ "${1:-}" = --self-test ]; then
   me=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
   t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0
@@ -93,6 +96,7 @@ if [ "${1:-}" = --self-test ]; then
   [ $bad = 0 ] && echo 'all passed'
   exit $bad
 fi
+# sync: leave out to here
 
 list=0
 commits=0
@@ -106,7 +110,7 @@ while :; do
   esac
 done
 range=${1:-}
-[ -n "$range" ] || { sed -n '4,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ -n "$range" ] || { grep '^#   diff-size.sh ' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 skip_re='(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|npm-shrinkwrap\.json|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|pdm\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|mix\.lock|go\.sum|packages\.lock\.json)$|\.snap$|(^|/)(__generated__|generated|dist|build|coverage|\.next|\.nuxt|\.turbo|\.svelte-kit)/|\.generated\.|\.gen\.[jt]sx?$|\.min\.(js|css)$|\.map$|\.(png|jpe?g|gif|webp|avif|ico|svg|bmp|tiff?|pdf|docx?|xlsx?|pptx?|odt|rtf|woff2?|ttf|otf|eot|mp3|mp4|mov|webm|m4v|wav|zip|gz|tgz|tar|7z|traineddata|wasm|node|so|dylib|dll|exe|bin)$'
 
@@ -124,7 +128,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/diff-size.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 if [ "$commits" -eq 1 ]; then
   base=${2:-}
-  [ -n "$base" ] || { sed -n '6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+  [ -n "$base" ] || { grep '^#   diff-size.sh --commits ' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
   head=${3:-HEAD}
   from=$(git rev-parse --verify "$range^{commit}"); to=$(git rev-parse --verify "$head^{commit}"); not=$(git rev-parse --verify "$base^{commit}")
   case $show in

@@ -20,7 +20,9 @@
 //                                                    or, when it is partly up, apply the home config's app.repairs entry whose checks are the failing ones
 //   node qa-config.mjs approve                       approve this checkout's repo config (.claude/qa/, or QA_CONFIG's), as it is now
 //   node qa-config.mjs tidy [<ticket folder>...]     move what an older version left at a ticket folder's top
+// sync: leave out from here
 //   node qa-config.mjs --selftest                    the approval, QA_CONFIG, QA_HOME, start, repair, ticket format, old bugBody name and migrate cases, in a throwaway checkout
+// sync: leave out to here
 //
 // A repo config is code that runs when it loads, so the loader never imports one the user has not
 // approved: it reads as no config (exit 3) until `approve` records that exact file's sha256 in
@@ -41,7 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import localGuard from './local-guard.cjs';
 
 const QA_HOME = path.resolve(expandHome(process.env.QA_HOME || '~/qa'));
-const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--head <sha>] [--dry-run] [--settle <name>]... | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run] | --selftest';
+const USAGE = 'usage: qa-config.mjs where | get [key.path] | check | browsers [--json] | health | smoke [user] | login [user] --state <file> | served <file> <text> | migrate <base sha> [--head <sha>] [--dry-run] [--settle <name>]... | start --log <file> [--asked] | approve | tidy [<ticket folder>...] [--dry-run]';
 const APPROVED = path.join(QA_HOME, '.approved-repo-configs');
 const PW_NAMES = ['@playwright/test', 'playwright', 'playwright-core'];
 const PW_CLI_MIN = '1.63.0';
@@ -2847,6 +2849,7 @@ async function cmdTidy(folders, dryRun) {
   return code;
 }
 
+// sync: leave out from here
 // ---------- self-test ----------
 
 // tidy's cases: a checkout's ticket-like folder by an absolute and a relative path, a ticket folder that links
@@ -4533,6 +4536,7 @@ done; exit 0
   console.log(`SELFTEST: ${good ? 'ok' : 'FAILED'}`);
   return good ? 0 : 1;
 }
+// sync: leave out to here
 
 // ---------- main ----------
 
@@ -4583,7 +4587,9 @@ async function main(argv) {
     if (a === '--settle') settles.push(rest[++i] || '');
   }
 
+  // sync: leave out from here
   if (cmd === '--selftest') return cmdSelftest();
+  // sync: leave out to here
   const unknownFlag = COMMAND_FLAGS[cmd] && flags.find((f) => !COMMAND_FLAGS[cmd].includes(f));
   if (unknownFlag) { console.error(`unknown option ${unknownFlag} for ${cmd}\n${USAGE}`); return 64; }
   if (cmd in MAX_ARGS && args.length > MAX_ARGS[cmd]) { console.error(`${cmd} takes ${MAX_ARGS[cmd] ? `at most ${MAX_ARGS[cmd]} argument` : 'no argument'}: ${args.slice(MAX_ARGS[cmd]).join(' ')}\n${USAGE}`); return 64; }

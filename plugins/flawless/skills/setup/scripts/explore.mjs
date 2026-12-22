@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Generated from shared/scripts/explore.mjs by tools/sync.mjs. Edit the source, not this copy.
 // Read-only survey of a checkout for /flawless:setup: what a project config can be built from.
 // It reads files and asks git and a few tools; it writes nothing, starts nothing, and never prints
 // a value of an env file (names only). In the scripts and Procfile lines it shows, it hides the values it
@@ -7,7 +8,6 @@
 // NODE_ENV=development), which setup needs. Run it from inside the checkout:
 //
 //   node explore.mjs            prints one JSON object
-//   node explore.mjs --self-test
 //
 // Needs Node 20 or newer, as Playwright 1.63 does. Uses the loader next to it (qa-config.mjs) for the Playwright lookup.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -202,89 +202,6 @@ async function answering(port) {
   }
 }
 
-// ---------- self-test ----------
-// The redaction on its own, then the survey of a checkout that keeps fictional secrets in every file it reads.
-function selfTest() {
-  let bad = 0;
-  const ok = (name, cond, detail = '') => { if (cond) console.log(`ok   ${name}`); else { console.log(`FAIL ${name}${detail ? `: ${detail}` : ''}`); bad = 1; } };
-  const cases = [
-    ['API_KEY=sk_live_FAKE0001 PORT=3001 next dev -p 3001', 'API_KEY=<hidden> PORT=3001 next dev -p 3001'],
-    ['DATABASE_URL=postgres://app:FAKE@localhost:5432/app node server.js', 'DATABASE_URL=postgres://<hidden>@localhost:5432/app node server.js'],
-    ['vercel --prod --token FAKE', 'vercel --prod --token <hidden>'],
-    ['vercel --api-key=FAKE deploy', 'vercel --api-key=<hidden> deploy'],
-    ['cross-env STRIPE_SECRET_KEY=sk_test_FAKE node seed.js', 'cross-env STRIPE_SECRET_KEY=<hidden> node seed.js'],
-    ['docker run -e POSTGRES_PASSWORD=FAKE -p 5432:5432 postgres', 'docker run -e POSTGRES_PASSWORD=<hidden> -p 5432:5432 postgres'],
-    ["docker run -e 'GREETING=FAKE words' img", 'docker run -e GREETING=<hidden> img'],
-    ["export JWT_SECRET='FAKE quoted' && node server.js", 'export JWT_SECRET=<hidden> && node server.js'],
-    ['sh -c "API_TOKEN=FAKE node worker.js"', 'sh -c "API_TOKEN=<hidden> node worker.js"'],
-    ['psql postgres://u:FAKE@localhost/db -f x.sql', 'psql postgres://<hidden>@localhost/db -f x.sql'],
-    ['SLACK_WEBHOOK=https://hooks.example.com/services/FAKE node notify.js', 'SLACK_WEBHOOK=https://hooks.example.com/<hidden> node notify.js'],
-    ['node seed.js sk_live_FAKE0000000 ghp_FAKE0000000000', 'node seed.js <hidden> <hidden>'],
-    ['HOST=admin:FAKE@db rails s', 'HOST=<hidden> rails s'],
-    ['sh -ec "PORT=3001 STRIPE_SECRET_KEY=FAKE node server.js"', 'sh -ec "PORT=3001 STRIPE_SECRET_KEY=<hidden> node server.js"'],
-    ['bash -lc "API_KEY=FAKE next dev"', 'bash -lc "API_KEY=<hidden> next dev"'],
-    ['DEBUG="app:* SECRET=FAKE" node x', 'DEBUG=<hidden> node x'],
-    ['node x --dbPassword=FAKE --authToken FAKE', 'node x --dbPassword=<hidden> --authToken <hidden>'],
-    ['valueOf --check', null],
-    ['docker run --env=POSTGRES_PASSWORD=FAKE --build-arg=NPM_TOKEN=FAKE img', 'docker run --env=POSTGRES_PASSWORD=<hidden> --build-arg=NPM_TOKEN=<hidden> img'],
-    ['ngrok http 3000 --authtoken FAKE --clientsecret FAKE', 'ngrok http 3000 --authtoken <hidden> --clientsecret <hidden>'],
-    ['jest --passWithNoTests && mongod --auth --port 27017', null],
-    ['DB_HOST=localhost REDIS_HOSTNAME=redis node x', null],
-    // what setup needs, word for word
-    ['NODE_ENV=development HOST=0.0.0.0 PORT=8080 DEBUG=app:* node server.js', null],
-    ['node --env-file=.env api.js --port 4000', null],
-    ['E2E_BASE_URL=http://localhost:3001 FEATURE=true PORT=${PORT:-3000} playwright test', null],
-    ['turbo run dev --ui=tui --filter=web', null],
-    ['firebase emulators:start --no-auth dist', null],
-    ['bin/rails s -p 3000 -b 0.0.0.0', null],
-    ['DATABASE_URL=sqlite:///db/dev.sqlite3 python manage.py runserver 8000', null],
-  ];
-  for (const [cmd, want] of cases) {
-    const got = redactCommand(cmd, new Set(), 'x');
-    ok(`${cmd} -> ${want === null ? 'unchanged' : want}`, got === (want ?? cmd), got);
-  }
-
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'explore-'));
-  try {
-    const co = path.join(tmp, 'co');
-    const put = (f, t) => { mkdirSync(path.dirname(path.join(co, f)), { recursive: true }); writeFileSync(path.join(co, f), t); };
-    put('package.json', JSON.stringify({ name: 'shop', scripts: { dev: 'API_KEY=sk_live_FAKE_A PORT=3001 node server.js', deploy: 'vercel --token FAKE_B', lint: 'eslint .' } }));
-    put('apps/web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'SENTRY_AUTH_TOKEN=FAKE_C next dev --port 3002', build: 'SECRET=FAKE_D next build' } }));
-    put('Procfile', 'web: SECRET_KEY_BASE=FAKE_E bundle exec rails s -p 3000\nworker: REDIS_URL=redis://:FAKE_F@localhost:6379/0 sidekiq\n');
-    put('docker-compose.yml', 'services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: FAKE_G\n    ports:\n      - "5432:5432"\n');
-    put('Makefile', 'PW := FAKE_H\ndev:\n\tTOKEN=FAKE_I node server.js\n');
-    put('.env', 'API_KEY=FAKE_J\n');
-    put('.env.example', 'DATABASE_URL=postgres://u:FAKE_K@localhost/db\nPORT=3001\n');
-    put('.env.test', 'TEST_PASSWORD=FAKE_L\n');
-    put('db/seeds.rb', 'User.create!(email: "admin@example.test", password: "FAKE_M")\n');
-    put('server.js', 'app.listen(process.env.PORT || 3001);\n');
-    const bin = path.join(tmp, 'bin');
-    mkdirSync(bin);
-    for (const t of ['gh', 'glab', 'claude', 'docker']) { writeFileSync(path.join(bin, t), '#!/bin/sh\nexit 1\n'); chmodSync(path.join(bin, t), 0o755); }
-    const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: tmp, QA_HOME: path.join(tmp, 'qa'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-    delete env.QA_CONFIG;
-    execFileSync('git', ['init', '-q'], { cwd: co, env });
-    execFileSync('git', ['-c', 'user.name=selftest', '-c', 'user.email=selftest@example.test', '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'init'], { cwd: co, env });
-    execFileSync('git', ['remote', 'add', 'origin', 'https://selftest:ghp_FAKE_N@github.com/acme/shop.git'], { cwd: co, env });
-    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { cwd: co, env, encoding: 'utf8', timeout: 120000 });
-    let j = null;
-    try { j = JSON.parse(r.stdout); } catch { /* reported below */ }
-    ok('the survey of a checkout prints its JSON', j !== null, `${r.status} ${r.stderr}`);
-    if (j) {
-      ok('no value of a script, a Procfile, compose, the Makefile, an env file, a seed or the remote is printed', !/FAKE/.test(r.stdout), (r.stdout.match(/[^"]*FAKE[^"]*/g) || []).join(' | '));
-      const scripts = Object.fromEntries(j.node.packages.map((p) => [p.file, p.scripts]));
-      ok('the scripts keep their commands, ports and names', scripts['package.json'].dev === 'API_KEY=<hidden> PORT=3001 node server.js' && scripts['package.json'].lint === 'eslint .' && scripts['apps/web/package.json'].dev === 'SENTRY_AUTH_TOKEN=<hidden> next dev --port 3002', JSON.stringify(scripts));
-      ok('the Procfile keeps its commands and the local host', JSON.stringify(j.procfiles.Procfile) === JSON.stringify(['web: SECRET_KEY_BASE=<hidden> bundle exec rails s -p 3000', 'worker: REDIS_URL=redis://<hidden>@localhost:6379/0 sidekiq']), JSON.stringify(j.procfiles));
-      ok('hiddenValues says where, by name', ['package.json dev: API_KEY', 'package.json deploy: --token', 'apps/web/package.json dev: SENTRY_AUTH_TOKEN', 'Procfile web: SECRET_KEY_BASE', 'Procfile worker: REDIS_URL'].every((h) => (j.hiddenValues || []).includes(h)), JSON.stringify(j.hiddenValues));
-      ok('the start file, env names, compose ports and seed emails still come through', JSON.stringify(j.startFilePorts) === '[{"file":"server.js","ports":[3001]}]' && JSON.stringify(j.env.templateNames['.env.example']) === '["DATABASE_URL","PORT"]' && JSON.stringify(j.compose[0].ports) === '[5432]' && JSON.stringify(j.seeds.emailsInThoseFiles) === '["admin@example.test"]' && j.git.remotes.origin === 'github.com/acme/shop', JSON.stringify([j.startFilePorts, j.env, j.compose, j.seeds.emailsInThoseFiles, j.git.remotes]));
-    }
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-  console.log(bad ? 'SELFTEST: FAILED' : 'SELFTEST: ok');
-  return bad;
-}
-if (process.argv[2] === '--self-test') process.exit(selfTest());
 
 const root = run('git', ['rev-parse', '--show-toplevel'])?.trim() || null;
 if (!root) {

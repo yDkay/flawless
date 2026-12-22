@@ -208,6 +208,7 @@ plugins/flawless/skills/setup/references/commands.md linguist-generated=true
 plugins/flawless/skills/setup/references/config.md linguist-generated=true
 plugins/flawless/skills/setup/references/rules.md linguist-generated=true
 plugins/flawless/skills/setup/scripts/base-sha.mjs linguist-generated=true
+plugins/flawless/skills/setup/scripts/explore.mjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/kept-helpers.mjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/local-guard.cjs linguist-generated=true
 plugins/flawless/skills/setup/scripts/page-script.mjs linguist-generated=true

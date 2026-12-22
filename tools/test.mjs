@@ -66,7 +66,7 @@ const SELF_TESTS = [
   { file: 'tools/tests/pw-wrapper.test.sh', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
   // setup's survey: the values a script or a Procfile line sets inline never reach the session.
-  { file: 'plugins/flawless/skills/setup/scripts/explore.mjs', flag: '--self-test' },
+  { file: 'shared/scripts/explore.mjs', flag: '--self-test' },
 ];
 
 // Self-tests that start a browser: only with --browser. The clip runner's replay form needs Playwright and

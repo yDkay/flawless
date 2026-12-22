@@ -779,6 +779,6 @@ Run `/flawless:setup` on a small project, then one `/flawless:heavy-test` run on
 small PR, and read its output against the rules above. A change to a
 shared script also needs one run of every skill that uses it (the
 manifest lists them), and its self-test when it has one
-(`node scripts/attribute.mjs --self-test`). A change to the audit is
+(`node shared/scripts/attribute.mjs --self-test`). A change to the audit is
 measured on a planted-defect branch, the old version
 against the new.

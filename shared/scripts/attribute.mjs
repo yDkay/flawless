@@ -3,7 +3,9 @@
 //
 //   node attribute.mjs [--repo <dir>] --base <sha> --head <sha> [--base-uncertain] <file>:<line>[-<line>] ...
 //   node attribute.mjs [--repo <dir>] --base <sha> --worktree [--base-uncertain] <file>:<line>[-<line>] ...
+// sync: leave out from here
 //   node attribute.mjs --self-test
+// sync: leave out to here
 //
 // <file> is repo-relative (an absolute path inside the repo is accepted), and <line> is a line
 // number in the head version (the recorded sha, or the working tree with --worktree). --base is
@@ -1146,6 +1148,7 @@ export function attribute({ repo, base, head, worktree, causes, baseUncertain = 
   return { lines: out, result, notes };
 }
 
+// sync: leave out from here
 function selfTest() {
   const scratch = mkdtempSync(path.join(tmpdir(), 'attribute-test-'));
   const dir = path.join(scratch, 'repo');
@@ -1728,6 +1731,7 @@ function selfTest() {
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
 }
+// sync: leave out to here
 
 function isMain() {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
@@ -1735,7 +1739,9 @@ function isMain() {
 
 if (isMain()) {
   const args = process.argv.slice(2);
+  // sync: leave out from here
   if (args[0] === '--self-test') selfTest();
+  // sync: leave out to here
   let repo = process.cwd(), base = null, head = null, worktree = false, baseUncertain = false;
   const causes = [];
   for (let i = 0; i < args.length; i++) {

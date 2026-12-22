@@ -326,8 +326,6 @@ The re-tests of heavy-test and lite-test run `replay group <N>` for each group w
 
 A group exits with the highest exit of its defects. A `NO REPLAY` defect adds nothing to it.
 
-`node "<this skill's folder>/scripts/replay.mjs" --selftest` checks the copy step and the command. It runs only from bug-video's copy, the one that ships both `replay.mjs` and `clip-demo/`. In a temp folder, it builds a throwaway QA home, project config and git checkout, serves the demo page on 127.0.0.1, installs the command into a ticket folder there, and runs it: one defect that reproduces, a group of one that reproduces and one that does not, a group whose one defect is `noReplay`, the list, and the refusals (no script, no such group, outside the checkout, a folder outside the QA home, a defect in two groups). It prints an `ok` or `FAIL` line per case, then `SELFTEST: ok` with exit 0, or `SELFTEST: FAILED` with exit 1 and the temp folder kept. `--verbose` prints each command's output. It uses the Playwright of `--playwright=<dir>`, else the loader's, else `~/qa/.runtime`.
-
 ## The group file
 
 `replay group <N>` reads `<ticket folder>/repros/groups.json`. The bugfix prompt writer writes it with the bugfix prompts (`comment-formats.md` 6.2, in the skills that write bugfix prompts): one file per ticket folder, replaced with each new set of bugfix prompts, the earlier one moved into the ticket folder's `superseded/`. Its `set` names the set whose files are in the ticket folder's `bugfix-prompts/`.

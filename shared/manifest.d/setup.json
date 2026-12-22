@@ -1,0 +1,4 @@
+{
+  "_comment": "setup's survey of a checkout. Only setup uses it: it is here so that sync leaves its self-test out of the copy.",
+  "scripts/explore.mjs": ["setup"]
+}

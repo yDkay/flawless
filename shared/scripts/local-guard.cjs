@@ -22,8 +22,10 @@
 // step acts on that host. While a route is set, Playwright turns the HTTP cache off.
 // NON_LOCAL and isLocalHost are copies of the loader's; tools/sync.mjs --check fails when they differ.
 //
+// sync: leave out from here
 //   node local-guard.cjs --self-test [--playwright=<dir>]   both guards against loopback servers (needs
 //                                                            Playwright: --playwright, else $QA_HOME/.runtime)
+// sync: leave out to here
 
 // Every http(s) or ws(s) URL whose host is not this machine (the loader's NON_LOCAL).
 const NON_LOCAL = /^(?:https?|wss?):\/\/(?![^/?#]*@)(?!(?:localhost|127\.0\.0\.1|\[::1\]|[^/?#:]*\.localhost)(?::\d+)?(?:[/?#]|$))|^(?:https?|wss?):\/\/[^/?#]*@/i;
@@ -130,6 +132,7 @@ module.exports.guardDocuments = guardDocuments;
 module.exports.NON_LOCAL = NON_LOCAL;
 module.exports.isLocalHost = isLocalHost;
 
+// sync: leave out from here
 // ---------------------------------------------------------------------------------------------------------
 // --self-test: both guards against two loopback servers, an app and a receiver that stands in for another
 // host. The other host is `localhost.` on the receiver's port: both guards count it off this machine, and
@@ -303,3 +306,4 @@ if (require.main === module) {
   if (process.argv.includes('--self-test')) selfTest();
   else { console.error('usage: node local-guard.cjs --self-test [--playwright=<dir>]'); process.exit(64); }
 }
+// sync: leave out to here

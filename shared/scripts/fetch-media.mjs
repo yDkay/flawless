@@ -3,7 +3,9 @@
 // folder, without a link's text ever reaching a command line.
 //
 //   fetch-media.mjs --links <file> --to <media folder> --code-host <kind> [options]
+// sync: leave out from here
 //   fetch-media.mjs --self-test
+// sync: leave out to here
 //
 // <file> holds the links, one per line, written with the Write tool (never with echo or a heredoc); `-`
 // reads them from stdin. <kind> is the config's codeHost.kind (github, gitlab, bitbucket, none).
@@ -883,6 +885,7 @@ async function main(argv) {
   }
 }
 
+// sync: leave out from here
 // ---------------------------------------------------------------------------------------------------------
 // --self-test: the checks on their own, then whole runs against a stand-in curl and gh on the PATH, which
 // log the arguments they get and never reach the network.
@@ -1572,8 +1575,11 @@ dns.promises.lookup = async (h) => {
   console.log(fail ? 'fetch-media self-test FAILED' : 'fetch-media self-test passed');
   process.exit(fail);
 }
+// sync: leave out to here
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === '--self-test') selfTest();
-  else main(process.argv.slice(2)).catch((e) => { console.error(e && e.stack ? e.stack : String(e)); process.exit(1); });
+  // sync: leave out from here
+  if (process.argv[2] === '--self-test') selfTest(); else
+  // sync: leave out to here
+  main(process.argv.slice(2)).catch((e) => { console.error(e && e.stack ? e.stack : String(e)); process.exit(1); });
 }

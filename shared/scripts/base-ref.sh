@@ -4,7 +4,9 @@
 #   base-ref.sh <remote> <base>      e.g. base-ref.sh origin main
 #   base-ref.sh --named <remote> <base>    the base the user asked for
 #   base-ref.sh --fetch <remote> [<ref>]   e.g. --fetch origin refs/heads/my-branch
+# sync: leave out from here
 #   base-ref.sh --self-test
+# sync: leave out to here
 #
 # The first of these that exists wins:
 #   1. <remote>/<base>, after one fetch of that branch;
@@ -211,6 +213,7 @@ resolve() {
   return 2
 }
 
+# sync: leave out from here
 self_test() {
   t=$(mktemp -d) || exit 2
   fail=0
@@ -385,8 +388,11 @@ self_test() {
   [ $fail = 0 ] && echo 'all passed'
   exit $fail
 }
+# sync: leave out to here
 
+# sync: leave out from here
 [ "${1:-}" = --self-test ] && self_test
+# sync: leave out to here
 if [ "${1:-}" = --fetch ]; then
   shift
   case $# in 1|2) fetch_all "$@"; exit;; *) usage;; esac

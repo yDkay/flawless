@@ -14,7 +14,9 @@
 //                                                                     setup's warm-up: a first library from
 //                                                                     the starter set, and the screen map
 //   node kept-helpers.mjs lint <file or folder> ...                   the static checks alone, no browser
+// sync: leave out from here
 //   node kept-helpers.mjs --self-test
+// sync: leave out to here
 //
 // Run it from inside the checkout under test: it reads the project config through the loader next to
 // it (where, get, login) and the branch's changed files through git. `--library <folder>` names
@@ -1852,6 +1854,7 @@ export function warmup(opts = {}) {
   return lines;
 }
 
+// sync: leave out from here
 // ---------- self-test ----------
 
 async function selfTest() {
@@ -2725,6 +2728,7 @@ m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, librar
   console.log(failed ? `${failed} failed` : 'all passed');
   return failed;
 }
+// sync: leave out to here
 
 // ---------- the command line ----------
 
@@ -2753,11 +2757,9 @@ function flags(args) {
 
 if (isMain()) {
   const [cmd, ...args] = process.argv.slice(2);
-  const usage = 'usage: node kept-helpers.mjs check <run folder> | candidates <run folder> --base <base sha> [--sha <sha>] | keep <run folder> --base <base sha> --sha <sha> | warmup [--dry-run] [--again] [--notes <file>] [--route <path>]... [--work <folder>] | lint <file or folder> ... | --self-test; check, candidates, keep and warmup take [--library <folder>], and the first three [--user <id>]';
+  const usage = 'usage: node kept-helpers.mjs check <run folder> | candidates <run folder> --base <base sha> [--sha <sha>] | keep <run folder> --base <base sha> --sha <sha> | warmup [--dry-run] [--again] [--notes <file>] [--route <path>]... [--work <folder>] | lint <file or folder> ...; check, candidates, keep and warmup take [--library <folder>], and the first three [--user <id>]';
   try {
-    if (cmd === '--self-test') {
-      selfTest().then((n) => { process.exitCode = n ? 1 : 0; });
-    } else if (cmd === 'warmup') {
+    if (cmd === 'warmup') {
       const f = flags(args);
       if (f.rest.length || f.user || f.base || f.sha) throw new Usage(usage);
       console.log(warmup({ cwd: process.cwd(), library: f.library, notes: f.notes, routes: f.routes, work: f.work, newWork: true, again: f.again, dryRun: f.dryRun }).join('\n'));
@@ -2775,6 +2777,10 @@ if (isMain()) {
       const r = lint(f.rest);
       console.log(r.lines.join('\n'));
       process.exitCode = r.bad ? 1 : 0;
+    // sync: leave out from here
+    } else if (cmd === '--self-test') {
+      selfTest().then((n) => { process.exitCode = n ? 1 : 0; });
+    // sync: leave out to here
     } else {
       throw new Usage(usage);
     }
