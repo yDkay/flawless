@@ -407,7 +407,7 @@ Exit 0. A clip with no recording beside it (one recorded before recordings were 
 ## Needs
 
 - Node 20 or newer.
-- A Playwright with the screencast API (1.63 and 1.64 are known to work; 1.64 draws the click ring and the outline, 1.63 keeps its plain pointer and a text label of each action). The runner tries `--playwright=<dir>`, then the install the loader names, then `~/qa/.runtime` (never one under a `QA_HOME` the loader refuses, `config.md`), and takes the first that can record. A repo pinned to an older Playwright is skipped, and the runner uses `~/qa/.runtime`, which `/flawless:setup` can install.
+- A Playwright with the screencast API (1.63, 1.64 and 1.66 are known to work; from 1.64 on it draws the click ring and the outline, 1.63 keeps its plain pointer and a text label of each action). The runner tries `--playwright=<dir>`, then the install the loader names, then `~/qa/.runtime` (never one under a `QA_HOME` the loader refuses, `config.md`), and takes the first that can record. A repo pinned to an older Playwright is skipped, and the runner uses `~/qa/.runtime`, which `/flawless:setup` can install.
 - Chromium for that Playwright. When Chromium is missing, the runner prints the install command.
 - `clip-frame.html` beside the runner, to record or re-make a clip (bug-video's and pass-video's `scripts/` hold it). A replay needs none.
 - ffmpeg with the libx264 encoder on the PATH or in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` (macOS: `brew install ffmpeg`; Linux: the distribution's package). Playwright's own ffmpeg only writes webm. A replay needs no ffmpeg.
