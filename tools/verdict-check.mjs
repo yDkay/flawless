@@ -5,7 +5,7 @@
 //   node tools/verdict-check.mjs --print   also print each scenario and the words it gets
 //   node tools/verdict-check.mjs --write   store the texts below as they now read (tools/verdict-texts.json)
 //
-// It reads the sources only (the sync check proves the copies equal them):
+// It reads the sources only (the sync check proves each copy is its source without the marked blocks):
 // 1. The texts that decide a verdict (PLACES): comment-formats.md 2.2, heavy-test's audit step 7 up to the
 //    rulings, its step 0 paragraph on items left `not re-checked`, its step 3 texts that classify an item
 //    (from "Two reproductions from reset" through On return, and the bullets that weigh each ❌, ⬜ and thin

@@ -9,7 +9,7 @@
 //
 // Each rule names a situation, the text that routes it (a file, and the words its part starts with and the
 // words it ends before, read with its spaces collapsed), the words that must be there and the words that
-// must not. It reads sources only (the sync check proves the copies equal them). A rule fails when its text
+// must not. It reads sources only (the sync check proves each copy is its source without the marked blocks). A rule fails when its text
 // is gone, a must is missing or a must-not is back: then read the texts it names, and when the change was
 // made on purpose and the situation still has one route, change the rule with it. A must-not may be a
 // pattern or a probe: EVERY_REMAINING, below, catches a user's account turned back into a pause or a stack

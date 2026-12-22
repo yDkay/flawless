@@ -32,7 +32,8 @@ import { PLUGIN, generatedCopies } from './manifest.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Self-tests that need no browser, run on the sources (sync proves the copies equal them).
+// Self-tests that need no browser, run on the sources: the copies carry none (sync leaves
+// out the marked blocks, and proves the rest of each copy equals its source).
 const SELF_TESTS = [
   { file: 'shared/scripts/attribute.mjs', flag: '--self-test' },
   { file: 'shared/scripts/base-ref.sh', flag: '--self-test' },

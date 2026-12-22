@@ -3,11 +3,13 @@
 // The map lives in shared/manifest.json and shared/manifest.d/*.json, merged:
 // { "<path under shared/>": ["<skill>", ...] }.
 // Each copy lands at the same relative path inside the skill folder (shared/scripts/x -> <skill>/scripts/x)
-// and carries a one-line header naming its source.
+// and carries a one-line header naming its source. A copy is its source without the marked blocks (the self-tests:
+// tools/cut.mjs has the two markers). A marker with no partner, or one block inside another, stops both modes
+// before anything is written.
 //
 //   node tools/sync.mjs           write every copy
-//   node tools/sync.mjs --check   change nothing; exit 1 when a copy is missing, differs from its source,
-//                                 or carries the header but is no longer listed in the manifest
+//   node tools/sync.mjs --check   change nothing; exit 1 when a copy is missing, differs from its source
+//                                 without the marked blocks, or carries the header but is no longer listed in the manifest
 //
 // Both modes also write (or check) each eval case's scaffold.sh from its source in tools/eval-scaffolds/,
 // with the flag values tools/eval-scaffolds/map.json gives the case, and a header line after the shebang.
@@ -28,6 +30,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSy
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cut } from './cut.mjs';
 import { PLUGIN } from './manifest.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -86,6 +89,19 @@ for (const f of manifestFiles) {
 }
 const skills = skillDirs();
 const problems = [];
+// Every source without its marked blocks, before the first write: a wrong marker writes nothing.
+const texts = {};
+for (const rel of Object.keys(manifest)) {
+  const srcPath = path.join(root, 'shared', rel);
+  if (!existsSync(srcPath)) continue; // named below
+  const c = cut(rel, readFileSync(srcPath, 'utf8'));
+  texts[rel] = c.text;
+  problems.push(...c.problems);
+}
+if (problems.length) {
+  console.error(`${check ? 'sync check failed' : 'sync wrote nothing'}, the markers of tools/cut.mjs are wrong:\n  ${problems.join('\n  ')}`);
+  process.exit(1);
+}
 const expected = new Set();
 let written = 0;
 
@@ -93,7 +109,7 @@ for (const [rel, targets] of Object.entries(manifest)) {
   if (rel.startsWith('_')) continue; // "_comment" keys
   const srcPath = path.join(root, 'shared', rel);
   if (!existsSync(srcPath)) { problems.push(`manifest lists shared/${rel}, which does not exist`); continue; }
-  const want = render(rel, readFileSync(srcPath, 'utf8'));
+  const want = render(rel, texts[rel]);
   const mode = statSync(srcPath).mode;
   for (const skill of targets) {
     const dir = skills[skill];
@@ -240,4 +256,4 @@ if (problems.length) {
   console.error((check ? 'sync check failed:\n  ' : 'sync problems:\n  ') + problems.join('\n  '));
   process.exit(1);
 }
-console.log(check ? 'sync check: every shared copy matches its source' : `sync: ${written} file(s) written`);
+console.log(check ? 'sync check: every shared copy matches its source, without the marked blocks' : `sync: ${written} file(s) written`);

@@ -7,7 +7,7 @@
 //
 //   node tools/tests/migrate-scope.mjs --self-test
 //
-// It reads the sources only (the sync check proves the copies equal them), then runs the two commands as
+// It reads the sources only (the sync check proves each copy is its source without the marked blocks), then runs the two commands as
 // config.md writes them on a scratch repo with a glob pathspec for the migration files: committed, staged and
 // untracked migrations count; an editor's swap, backup and lock files, a file in a subfolder, a migration the
 // working tree deleted, the old name of one it renumbered and a base migration the index lost do not, and a name
