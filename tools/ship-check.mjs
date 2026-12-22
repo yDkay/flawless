@@ -7,11 +7,13 @@
 // It fails when:
 // 1. a script or a JSON file of the plugin folder does not parse;
 // 2. a copy uses a name that only a cut block defines. In JavaScript, names are resolved by scope: a name that no
-//    scope of the copy declares, and that the source declares. In a shell script: a function called, or a variable
-//    read with no default (${x:-}), that only a cut block sets. Strings and comments count for neither;
+//    scope of the copy declares, and that the source declares. In a shell script: a function's name, or a variable
+//    never read with a default (${x:-}), that only a cut block sets. Strings and comments count for neither. It sees
+//    names alone: not an assignment, an object's entry or a class's method that is cut, nor a shell variable that is
+//    set in a cut block and outside it;
 // 3. a copy exports other names than its source (read as text: importing some of them runs their command);
-// 4. a script still holds a self-test: a function or variable with self-test in its name, or a line of code that
-//    compares a word with the flag. clip-runner.mjs is the one exception, by name (MAY_SHIP);
+// 4. a script still holds a self-test: a function, variable or property with self-test in its name, or code that
+//    holds the flag. clip-runner.mjs is the one exception, by name (MAY_SHIP), and its guards part is none;
 // 5. a marker of tools/cut.mjs is in the plugin folder, or in a source sits inside a string;
 // 6. a file other than an image is 256 KiB or more, the most the plugin directory's validator reads of one.
 // It ends with the largest file's size, so growth is seen early.
@@ -22,7 +24,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MARKER } from './cut.mjs';
+import { LIKE_MARKER } from './cut.mjs';
 import { PLUGIN, readManifest } from './manifest.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,9 +32,10 @@ const LIMIT = 256 * 1024;
 const IMAGE = /\.(png|jpe?g|gif|webp|ico)$/i;
 const JS = /\.[cm]?js$/;
 const SH = /\.(sh|bash)$/;
-const MAY_SHIP = ['clip-runner.mjs']; // a run uses its bug and pass self-tests (bug-video's and pass-video's troubleshooting)
+// A run uses the clip runner's bug and pass self-tests (bug-video's and pass-video's troubleshooting), never its guards.
+const MAY_SHIP = { 'clip-runner.mjs': /guards/i };
 const TEST_NAME = /self_?-?test/i;
-const TEST_FLAG = /^--self-?test$/;
+const TEST_FLAG = /^(?:--)?self-?test(?:=.*)?$/i;
 
 let acorn;
 try {
@@ -157,129 +160,194 @@ function exportsJS(ast) {
       if (s.declaration) for (const n of s.declaration.declarations ? s.declaration.declarations.flatMap((d) => bound(d.id)) : [s.declaration.id.name]) out.add(n);
     }
     const left = s.type === 'ExpressionStatement' && s.expression.type === 'AssignmentExpression' ? s.expression.left : null;
-    if (left && isExports(left)) out.add('module.exports');
-    if (left && left.type === 'MemberExpression' && isExports(left.object)) out.add(left.property.name ?? left.property.value);
+    if (left && isExports(left)) {
+      out.add('module.exports');
+      const v = s.expression.right;
+      if (v.type === 'ObjectExpression') for (const p of v.properties) if (p.key) out.add(p.key.name ?? p.key.value);
+    }
+    if (left && left.type === 'MemberExpression' && (isExports(left.object) || left.object.name === 'exports')) out.add(left.property.name ?? left.property.value);
   }
   return out;
 }
 
+// Where the code holds the self-test flag, or a property or method named after a self-test.
 function flagsJS(ast) {
-  const lines = [];
+  const found = [];
   const look = (n) => {
-    if (n.type === 'Literal' && typeof n.value === 'string' && TEST_FLAG.test(n.value)) lines.push(n.loc.start.line);
+    const text = n.type === 'Literal' ? n.value : n.type === 'TemplateElement' ? n.value.cooked : null;
+    if ((typeof text === 'string' && TEST_FLAG.test(text)) || (n.regex && /self-?\??test/i.test(n.regex.pattern))) found.push([n.loc.start.line, 'its code still reads the self-test flag']);
+    const name = n.computed ? null : (n.key || (n.type === 'MemberExpression' && n.property) || {}).name;
+    if (name && TEST_NAME.test(name)) found.push([n.loc.start.line, `it still holds a self-test: ${name}`]);
     eachChild(n, look);
   };
   look(ast);
-  return lines;
+  return found;
 }
 
 // ---------- shell ----------
 
-// A shell script's code alone, line for line: no comment, no single-quoted text, no here-document, and of a
-// double-quoted text only its expansions. comments holds the lines that are a comment.
+// A shell script's code alone, line for line: no comment, no quoted text but its expansions (and a self-test flag),
+// no here-document but its expansions. The text of a trap is code. comments holds the lines that are a comment, and
+// lost the line of a quote, an expansion or a here-document this never saw end: it then read nothing after it right.
 function codeSh(text) {
   let out = '';
   const comments = new Set();
   let line = 1;
   let i = 0;
+  let lost = 0;
   const docs = []; // the here-documents the current line opened
-  const put = (c) => { out += c; if (c === '\n') line++; };
-  const putAll = (s) => { for (const c of s) put(c); };
-  const blank = (to) => { for (; i < to && i < text.length; i++) if (text[i] === '\n') put('\n'); };
-  // From i, which is just after an opening: copies code until `end` ('' for the file's end).
+  const put = (s) => { for (const c of s) { out += c; if (c === '\n') line++; } };
+  const newlines = (s) => put(s.replace(/[^\n]/g, ''));
+  const FLAG_TEXT = /^x?--self-?test$/;
+  const afterTrap = () => /(?:^|[\s;&|({])trap\s+$/.test(out.slice(-20));
+  // A quoted text that is code of its own (a trap's): read apart, and put in place.
+  const inner = (s) => { const r = codeSh(s); put(`;${r.code};`); if (r.lost) lost ||= line; };
+  // From i, just after an opening: copies code until `end` ('' for the file's end), and stops on it.
   const code = (end) => {
+    const from = line;
     let depth = 0;
+    let cases = 0; // inside case ... esac, a ) alone ends a pattern
     let fresh = true; // a # here starts a comment
     while (i < text.length) {
       const c = text[i];
-      if (end && c === end && depth === 0) return;
+      if (end && c === end && depth === 0 && !(end === ')' && cases)) return;
       if (end === ')' && c === '(') depth++;
-      if (end === ')' && c === ')') depth--;
-      if (c === '\\') { put(' '); i++; if (text[i] === '\n') put('\n'); i++; fresh = false; continue; }
+      if (end === ')' && c === ')' && depth) depth--;
+      if (c === '\\') { put(text[i + 1] === '\n' ? ' \n' : ' '); i += 2; fresh = false; continue; }
       if (c === '#' && fresh) { comments.add(line); const nl = text.indexOf('\n', i); i = nl < 0 ? text.length : nl; continue; }
-      if (c === "'") { const to = text.indexOf("'", i + 1); put("'"); blank(to < 0 ? text.length : to); i++; put("'"); fresh = false; continue; }
-      if (c === '"') { put('"'); i++; quoted(); put('"'); i++; fresh = false; continue; }
-      if (c === '$') { expansion(); fresh = false; continue; }
-      if (c === '`') { put(';'); i++; fresh = true; continue; }
-      const doc = c === '<' && /^<<(-?)\s*(\\?)(['"]?)([A-Za-z_]\w*)\3/.exec(text.slice(i, i + 80));
-      if (doc && text[i - 1] !== '<') { docs.push({ word: doc[4], tabs: !!doc[1], plain: !!(doc[2] || doc[3]) }); i += doc[0].length; put(' '); continue; }
+      if (c === "'") { single(); fresh = false; continue; }
+      if (c === '"') { double(); fresh = false; continue; }
+      if (c === '$') { expansion(false); fresh = false; continue; }
+      if (c === '`') { ticks(); fresh = false; continue; }
+      if (fresh && text.startsWith('((', i)) { arithmetic(i + 2); fresh = false; continue; }
+      const doc = c === '<' && text[i - 1] !== '<' && /^<<(-?)[ \t]*(?:(['"])(.*?)\2|(\\?)([^\s;&|<>()'"]+))/.exec(text.slice(i, i + 120));
+      if (doc && !text.startsWith('<<<', i)) { docs.push({ word: doc[2] ? doc[3] : doc[5], tabs: !!doc[1], plain: !!(doc[2] || doc[4]) }); i += doc[0].length; put(' '); continue; }
+      const word = fresh && /^(?:case(?=\s)|esac\b)/.exec(text.slice(i, i + 8));
+      if (word) { cases = Math.max(0, cases + (word[0] === 'case' ? 1 : -1)); put(word[0]); i += word[0].length; fresh = false; continue; }
       put(c); i++;
       if (c === '\n') for (const d of docs.splice(0)) hereDoc(d);
       fresh = /[\s;&|()]/.test(c);
     }
+    if (end) lost ||= from;
+  };
+  const single = () => {
+    const to = text.indexOf("'", i + 1);
+    if (to < 0) { lost ||= line; i = text.length; return; }
+    const s = text.slice(i + 1, to);
+    if (afterTrap()) inner(s); else if (FLAG_TEXT.test(s)) put(s); else { put("'"); newlines(s); put("'"); }
+    i = to + 1;
+  };
+  const double = () => {
+    const flag = /^"(x?--self-?test)"/.exec(text.slice(i, i + 20));
+    if (flag) { put(flag[1]); i += flag[0].length; return; }
+    const trap = afterTrap() && /^"((?:[^"\\]|\\[^])*)"/.exec(text.slice(i));
+    if (trap) { inner(trap[1].replace(/\\(["$`\\])/g, '$1')); i += trap[0].length; return; }
+    put('"'); i++; quoted(); put('"');
+  };
+  // To the closing " and past it.
+  const quoted = () => {
+    const from = line;
+    while (i < text.length && text[i] !== '"') literal();
+    if (i >= text.length) lost ||= from;
+    i++;
+  };
+  // One character of a text whose expansions count: a double-quoted one's, a here-document's.
+  const literal = () => {
+    if (text[i] === '\\') { newlines(text[i + 1] || ''); i += 2; } else if (text[i] === '$') expansion(true);
+    else if (text[i] === '`') ticks();
+    else { newlines(text[i]); i++; }
+  };
+  const ticks = () => { put(' $('); i++; code('`'); put(')'); i++; };
+  const arithmetic = (start) => { // each word in it is a variable, read, or set by an =
+    const to = text.indexOf('))', start);
+    if (to < 0) { lost ||= line; i = text.length; return; }
+    for (const m of text.slice(start, to).matchAll(/\n|([A-Za-z_]\w*)\s*((?:<<|>>|[-+*/%&|^])?=(?!=))?/g)) put(!m[1] ? '\n' : m[2] === '=' ? ` ${m[1]}= ` : ` $${m[1]} `);
+    i = to + 2;
   };
   const hereDoc = ({ word, tabs, plain }) => {
+    const from = line;
     while (i < text.length) {
       const nl = text.indexOf('\n', i);
-      const to = nl < 0 ? text.length : nl;
-      const l = text.slice(i, to);
-      if ((tabs ? l.replace(/^\t+/, '') : l) === word) { i = to; return; }
-      while (i < to) {
-        if (!plain && text[i] === '\\') i += 2;
-        else if (!plain && text[i] === '$') expansion();
-        else i++;
-      }
+      const l = text.slice(i, nl < 0 ? text.length : nl);
+      if ((tabs ? l.replace(/^\t+/, '') : l) === word) { i += l.length; return; }
+      if (plain) i += l.length; else while (i < text.length && text[i] !== '\n') literal();
       if (i < text.length) { put('\n'); i++; }
     }
+    lost ||= from;
   };
-  const quoted = () => {
-    while (i < text.length && text[i] !== '"') {
-      if (text[i] === '\\') { if (text[i + 1] === '\n') put('\n'); i += 2; } else if (text[i] === '$') expansion();
-      else { if (text[i] === '\n') put('\n'); i++; }
-    }
-  };
-  const expansion = () => {
-    if (text.startsWith('$((', i)) { // arithmetic: each word in it is a variable
-      const to = text.indexOf('))', i) < 0 ? text.length : text.indexOf('))', i);
-      for (const w of text.slice(i, to).match(/\n|[A-Za-z_]\w*/g) || []) putAll(w === '\n' ? w : ` $${w} `);
-      i = to + 2;
-      return;
-    }
+  const expansion = (inQuotes) => {
+    if (text.startsWith('$((', i)) { arithmetic(i + 3); return; }
     if (text[i + 1] === '(') { put(' $('); i += 2; code(')'); put(')'); i++; return; }
-    if (text[i + 1] === "'") { i++; return; }
-    if (text[i + 1] === '{') {
-      const m = /^\$\{[#!]?([A-Za-z_]\w*)?/.exec(text.slice(i, i + 120));
-      putAll(` ${m[0]}`);
-      i += m[0].length;
-      // The rest of ${...}: a default may hold quotes and expansions of its own.
-      let first = true;
-      while (i < text.length && text[i] !== '}') {
-        if (first) { if (/^:?[-+=?]/.test(text.slice(i, i + 2))) put(text[i] === ':' ? text[i + 1] : text[i]); first = false; }
-        if (text[i] === '\\') i += 2;
-        else if (text[i] === '$') expansion();
-        else { if (text[i] === '\n') put('\n'); i++; }
-      }
-      put('}'); put(' '); i++;
+    if (text[i + 1] === "'" && !inQuotes) {
+      const m = /^\$'(?:[^'\\]|\\[^])*'/.exec(text.slice(i));
+      if (!m) { lost ||= line; i = text.length; return; }
+      newlines(m[0]); i += m[0].length;
       return;
     }
-    const m = /^\$([A-Za-z_]\w*|.)/s.exec(text.slice(i, i + 120));
-    putAll(` ${m ? m[0] : '$'} `);
-    i += m ? m[0].length : 1;
+    if (text[i + 1] === '"') { i++; return; } // $"..." is a "..."; a $ at a "..."'s end is itself
+    if (text[i + 1] === '{') {
+      const from = line;
+      const m = /^\$\{[#!]?([A-Za-z_]\w*)?(?:\[[^\]\n]*\])?(:?[-+=?])?/.exec(text.slice(i, i + 200));
+      put(` \${${m[1] || ''}${m[2] ? m[2].slice(-1) : ''}`);
+      i += m[0].length;
+      const pattern = /[%#/]/.test(text[i] || ''); // where a ' quotes, also inside "..."
+      while (i < text.length && text[i] !== '}') {
+        if (text[i] === '"') { i++; quoted(); } else if (text[i] === "'" && (!inQuotes || pattern)) {
+          const to = text.indexOf("'", i + 1);
+          if (to < 0) { lost ||= from; i = text.length; return; }
+          newlines(text.slice(i, to)); i = to + 1;
+        } else literal();
+      }
+      if (i >= text.length) lost ||= from;
+      put('} '); i++;
+      return;
+    }
+    const m = /^\$([A-Za-z_]\w*|[^])/.exec(text.slice(i, i + 120));
+    put(` ${m && m[1] !== '\n' ? m[0] : '$'} `);
+    i += m && m[1] !== '\n' ? m[0].length : 1;
   };
   code('');
-  return { code: out, comments };
+  return { code: out, comments, lost };
 }
 
 const at = (text, index) => text.slice(0, index).split('\n').length;
-// The functions and the variables a script sets, and those it calls or reads with no default, each with a line.
+// The functions (written f()) and the variables a script sets, and the variables it reads and never with a default,
+// each with the line of its first read.
 function namesSh(code) {
   const sets = new Set();
-  for (const m of code.matchAll(/(?:^|[\s;&|(){])(?:function\s+)?([A-Za-z_]\w*)\s*\(\s*\)/g)) sets.add(`${m[1]}()`);
-  for (const m of code.matchAll(/(?:^|[\s;&|(){])([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=/g)) sets.add(m[1]);
-  for (const m of code.matchAll(/\bfor\s+([A-Za-z_]\w*)/g)) sets.add(m[1]);
-  for (const m of code.matchAll(/\b(?:read|local|export|readonly|declare|typeset)\b([^\n;&|<]*)/g)) for (const w of m[1].split(/\s+/)) if (/^[A-Za-z_]\w*$/.test(w)) sets.add(w);
+  const all = (re, fn) => { for (const m of code.matchAll(re)) fn(m); };
+  all(/(?:^|[\s;&|(){])([A-Za-z_][\w-]*)\s*\(\s*\)/g, (m) => sets.add(`${m[1]}()`));
+  all(/(?:^|[\s;&|(){])function\s+([A-Za-z_][\w-]*)/g, (m) => sets.add(`${m[1]}()`));
+  all(/(?:^|[\s;&|(){])([A-Za-z_]\w*)(?:\[[^\]\n]*\])?\+?=/g, (m) => sets.add(m[1]));
+  all(/\b(?:for|select)\s+([A-Za-z_]\w*)/g, (m) => sets.add(m[1]));
+  all(/\bgetopts\s+\S+\s+([A-Za-z_]\w*)|\bprintf\s+-v\s+([A-Za-z_]\w*)/g, (m) => sets.add(m[1] || m[2]));
+  all(/\b(?:read|mapfile|readarray|local|export|readonly|declare|typeset)\b([^\n;&|<]*)/g, (m) => { for (const w of m[1].split(/\s+/)) if (/^[A-Za-z_]\w*$/.test(w)) sets.add(w); });
   const uses = new Map();
-  const use = (k, i) => { if (!uses.has(k)) uses.set(k, at(code, i)); };
-  for (const m of code.matchAll(/\$\{[#!]?([A-Za-z_]\w*)([-+=?]?)|\$([A-Za-z_]\w*)/g)) if (!m[2]) use(m[1] ?? m[3], m.index);
-  // A command's place: a line's start, or after an operator, a keyword or an assignment before the command.
-  const COMMAND = /(?:^|[;&|(){!])[ \t]*(?:(?:then|do|else|elif|if|while|until|time|!|\{)[ \t]+)*(?:[A-Za-z_]\w*=\S*[ \t]+)*([A-Za-z_][\w-]*)(?=[\s;&|)]|$)/gm;
-  for (const m of code.matchAll(COMMAND)) use(`${m[1]}()`, m.index + m[0].length - m[1].length);
+  const soft = new Set();
+  all(/\$\{([A-Za-z_]\w*)([-+=?]?)|\$([A-Za-z_]\w*)/g, (m) => {
+    const n = m[1] ?? m[3];
+    if (m[2]) soft.add(n); else if (!uses.has(n)) uses.set(n, at(code, m.index));
+  });
+  for (const n of soft) uses.delete(n);
   return { sets, uses };
+}
+// The line where a shell script's code names a function, anywhere but as the pattern of a case; 0 for none.
+function namedAt(code, f) {
+  const word = new RegExp(`(?<![\\w$./=-])${f}(?![\\w=./-])`, 'g');
+  for (const m of code.matchAll(word)) {
+    const before = code.slice(code.lastIndexOf('\n', m.index - 1) + 1, m.index);
+    const after = code.slice(m.index + f.length, m.index + f.length + 200);
+    if (/(?:^|;;|\sin)\s*\(?\s*(?:[^\s()|]+\s*\|\s*)*$/.test(before) && /^\s*(?:\|[^()\n]*)?\)/.test(after)) continue;
+    return at(code, m.index);
+  }
+  return 0;
 }
 // Set by the system or the shell, so read with no script setting them.
 const SYSTEM = new Set(['PATH', 'HOME', 'PWD', 'OLDPWD', 'TMPDIR', 'IFS', 'USER', 'LANG', 'LC_ALL', 'RANDOM', 'SECONDS', 'LINENO', 'BASH_SOURCE', 'OPTARG', 'OPTIND', 'PPID', 'SHELL', 'TERM']);
 
 // ---------- the files ----------
+
+const UNREAD = 'this check cannot read the shell script past here (a quote, an expansion or a here-document it sees no end of): write it more plainly, or teach codeSh() the form';
 
 const walk = (dir) => readdirSync(dir).sort().flatMap((e) => { const f = path.join(dir, e); return statSync(f).isDirectory() ? walk(f) : [f]; });
 const relOf = (f) => path.relative(root, f).split(path.sep).join('/');
@@ -300,7 +368,7 @@ for (const full of shipped) {
   if (size > largest.size) largest = { size, file };
   if (size >= LIMIT) say(file, `${size} bytes: a file of ${LIMIT} or more is not read whole by the plugin directory's validator`);
   const text = readFileSync(full, 'utf8');
-  if (text.includes(MARKER)) say(file, 'it holds a marker of tools/cut.mjs, which only a source under shared/ may');
+  if (LIKE_MARKER.test(text)) say(file, 'it holds a marker of tools/cut.mjs, which only a source under shared/ may');
   const name = path.basename(file);
   const source = sourceOf.get(file);
   if (seen.has(text) && seen.get(text).source === source && seen.get(text).name === name) continue;
@@ -313,7 +381,7 @@ for (const full of shipped) {
   if (file.endsWith('.py')) {
     const r = spawnSync('python3', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], { input: text, encoding: 'utf8' });
     if (!r.error && r.status !== 0) say(file, `does not parse: ${r.stderr.trim().split('\n').pop()}`);
-    if (/^\s*(def\s+\w*self_?test|.*==\s*['"]--self-?test['"])/im.test(text)) say(file, 'it still holds a self-test');
+    if (/^\s*(?:def\s+\w*self_?test|[^#\n]*['"]--self-?test['"])/im.test(text)) say(file, 'it still holds a self-test');
     continue;
   }
   if (JS.test(file)) {
@@ -322,10 +390,9 @@ for (const full of shipped) {
     const r = spawnSync(process.execPath, ['--check', full], { encoding: 'utf8' });
     if (r.status !== 0) say(file, `does not parse: ${(r.stderr || '').split('\n').find((l) => /Error/.test(l)) || r.stderr}`);
     const { free, declared } = namesJS(js.ast);
-    if (!MAY_SHIP.includes(name)) {
-      for (const [n, l] of declared) if (TEST_NAME.test(n)) say(`${file}:${l}`, `it still holds a self-test: ${n}`);
-      for (const l of flagsJS(js.ast)) say(`${file}:${l}`, 'its code still reads the self-test flag');
-    }
+    const never = MAY_SHIP[name] || TEST_NAME;
+    for (const [n, l] of declared) if (never.test(n)) say(`${file}:${l}`, `it still holds a self-test: ${n}`);
+    if (!MAY_SHIP[name]) for (const [l, what] of flagsJS(js.ast)) say(`${file}:${l}`, what);
     if (!source) continue;
     const src = once(source, () => { const p = parseJS(source, readFileSync(path.join(root, source), 'utf8')); return { ...p, ...namesJS(p.ast), exports: exportsJS(p.ast) }; });
     for (const [n, l] of free) if (!src.free.has(n)) say(`${file}:${l}`, `it uses ${n}, which only a cut block of ${source} defines`);
@@ -337,13 +404,18 @@ for (const full of shipped) {
   if (SH.test(file)) {
     const r = spawnSync(interpreter(text), ['-n', full], { encoding: 'utf8' });
     if (r.status !== 0) say(file, `does not parse: ${r.error ? r.error.message : r.stderr.trim().split('\n')[0]}`);
-    const { code } = codeSh(text);
+    const { code, lost } = codeSh(text);
+    if (lost) { say(`${file}:${lost}`, UNREAD); continue; }
     const { sets, uses } = namesSh(code);
     for (const n of sets) if (TEST_NAME.test(n)) say(file, `it still holds a self-test: ${n}`);
-    code.split('\n').forEach((l, i) => { if (/--self-?test\b/.test(l)) say(`${file}:${i + 1}`, 'its code still reads the self-test flag'); });
+    code.split('\n').forEach((l, k) => { if (/--self-?test\b/.test(l)) say(`${file}:${k + 1}`, 'its code still reads the self-test flag'); });
     if (!source) continue;
     const src = once(source, () => namesSh(codeSh(readFileSync(path.join(root, source), 'utf8')).code));
-    for (const [n, l] of uses) if (!sets.has(n) && src.sets.has(n) && !SYSTEM.has(n)) say(`${file}:${l}`, `it uses ${n}, which only a cut block of ${source} sets`);
+    for (const n of src.sets) {
+      if (sets.has(n) || SYSTEM.has(n)) continue;
+      const l = n.endsWith('()') ? namedAt(code, n.slice(0, -2)) : uses.get(n);
+      if (l) say(`${file}:${l}`, `it uses ${n}, which only a cut block of ${source} sets`);
+    }
   }
 }
 
@@ -351,12 +423,13 @@ for (const full of shipped) {
 for (const source of new Set(sourceOf.values())) {
   if (!existsSync(path.join(root, source))) continue; // sync says so
   const text = readFileSync(path.join(root, source), 'utf8');
-  if (!text.includes(MARKER)) continue;
+  if (!LIKE_MARKER.test(text)) continue;
   let comments;
+  const shell = () => { const r = codeSh(text); if (r.lost) say(`${source}:${r.lost}`, UNREAD); return r.lost ? null : r.comments; };
   try {
-    comments = JS.test(source) ? new Set(parseJS(source, text).comments.filter((c) => c.type === 'Line').map((c) => c.loc.start.line)) : SH.test(source) ? codeSh(text).comments : null;
+    comments = JS.test(source) ? new Set(parseJS(source, text).comments.filter((c) => c.type === 'Line').map((c) => c.loc.start.line)) : SH.test(source) ? shell() : null;
   } catch (e) { say(source, `does not parse: ${e.message}`); continue; }
-  if (comments) text.split('\n').forEach((l, i) => { if (l.includes(MARKER) && !comments.has(i + 1)) say(`${source}:${i + 1}`, 'a marker inside a string, or in a comment of several lines'); });
+  if (comments) text.split('\n').forEach((l, i) => { if (LIKE_MARKER.test(l) && !comments.has(i + 1)) say(`${source}:${i + 1}`, 'a marker inside a string, or in a comment of several lines'); });
 }
 
 const size = `largest file: ${largest.file}, ${largest.size} bytes, ${Math.round((largest.size / LIMIT) * 100)}% of the ${LIMIT} the plugin directory reads`;

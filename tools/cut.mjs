@@ -7,15 +7,18 @@
 //   // sync: leave out from here          # sync: leave out from here
 //   // sync: leave out to here            # sync: leave out to here
 //
-// A file may hold several blocks, never one inside another. Never write a marker inside a string.
+// A file may hold several blocks, never one inside another. Never write a marker inside a string. Only a JavaScript
+// or shell file takes one: tools/ship-check.mjs can read what is left of those.
 import path from 'node:path';
 
-export const MARKER = 'sync: leave out';
-const STYLE = { '.js': '//', '.mjs': '//', '.cjs': '//', '.ts': '//', '.sh': '#', '.bash': '#', '.py': '#' };
+const MARKER = 'sync: leave out';
+// A marker, or a line that was meant as one.
+export const LIKE_MARKER = /sync\W{0,3}leave\W{0,2}out/i;
+const STYLE = { '.js': '//', '.mjs': '//', '.cjs': '//', '.sh': '#' };
 
 // { text, problems }: the source without its blocks, and what is wrong with its markers, one line each.
 export function cut(rel, src) {
-  if (!src.includes(MARKER)) return { text: src, problems: [] };
+  if (!LIKE_MARKER.test(src)) return { text: src, problems: [] };
   const c = STYLE[path.extname(rel)];
   const problems = [];
   const kept = [];
@@ -30,7 +33,8 @@ export function cut(rel, src) {
       if (!from) problems.push(`${at}: a block ends that never started`);
       from = 0;
     } else {
-      if (line.includes(MARKER)) problems.push(`${at}: ${c ? `a marker is a line of its own, "${c} ${MARKER} from here" or "${c} ${MARKER} to here"` : 'a file of this kind takes no marker'}`);
+      if (LIKE_MARKER.test(line)) problems.push(`${at}: ${c ? `a marker is a line of its own, "${c} ${MARKER} from here" or "${c} ${MARKER} to here"` : 'a file of this kind takes no marker'}`);
+      if (from && i === 1 && line.startsWith('#!')) problems.push(`${at}: the #! line is inside a block`);
       if (!from) kept.push(line);
     }
   });
