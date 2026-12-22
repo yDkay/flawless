@@ -372,7 +372,7 @@ const headOf = (e) => String(e?.message ?? '').replace(/\x1b\[[0-9;]*m/g, '').sp
 // element the matcher cannot read, such as toBeChecked on a button). Only a locator matcher (a Locator line)
 // that received no value counts, so a plain matcher on a text that holds an "Error:" line stays a verdict.
 // Playwright prints its own Error line last, just above the call log: an expected text or a custom message
-// above it may hold "Error:" lines of its own. Playwright 1.63 and 1.64 word it the same way.
+// above it may hold "Error:" lines of its own. Playwright 1.63, 1.64 and 1.66 word it the same way.
 function locatorProblem(e) {
   if (!e || e.matcherResult === undefined || e.matcherResult.actual !== undefined) return null;
   const head = headOf(e);

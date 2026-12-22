@@ -7,7 +7,7 @@ The [README](../README.md#troubleshooting) has the two problems a first run hits
 Smoke exits 1, or a clip or replay says `NOT RUN` and names Playwright or its browser. Run `/flawless:setup`, which offers the install, or run it yourself:
 
 ```bash
-( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || printf '%s\n' '{"name":"flawless-runtime","version":"1.0.0","private":true}' > package.json; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1 && node node_modules/@playwright/test/cli.js install chromium )
+( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || printf '%s\n' '{"name":"flawless-runtime","version":"1.0.0","private":true}' > package.json; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.66.1 && node node_modules/@playwright/test/cli.js install chromium )
 ```
 
 A "Playwright requires Node.js 20" line means the Node on Claude Code's PATH is too old.

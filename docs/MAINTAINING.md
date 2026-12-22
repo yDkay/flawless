@@ -207,6 +207,11 @@ Not built yet: once 1.0.0 is out, the pre-commit hook should refuse a commit tha
 
 Bump the setup skill's Playwright pin only after the clip runner self-test and a QA run pass on the new version.
 
+- **The version**: a stable patch release whose Chromium (`packages/playwright-core/browsers.json` at its tag) holds every fix Chrome's release blog marks as exploited in the wild.
+- **The tests**: the browser group on the new version, on the old one and on 1.63, the oldest supported, since a repo brings its own Playwright; and `clip-runner.mjs --selftest` without `--replay`, the form that records.
+- **The places that state it**: setup's `SKILL.md`, in the install line and in the rule that offers an update to an older install; `docs/TROUBLESHOOTING.md`, the same install line; `docs/WHAT-IT-RUNS.md`. `shared/references/clip-runner.md` names the versions known to work.
+- **Node**: since 1.65 Playwright tests only on Node 22 and newer, though its packages still accept Node 20. The browser job in CI runs on Node 20 and shows whether it still works there.
+
 ## Moving the Python pins
 
 Setup's file tools are pinned to exact versions that install from wheels on Python 3.9 to 3.14. macOS's own `python3` is 3.9, which the newest Pillow and pip no longer support, so Pillow has one pin for 3.9 and one for 3.10 and newer. Move a pin only after `pip install --dry-run --report` on each of those Pythons resolves every package to a wheel.

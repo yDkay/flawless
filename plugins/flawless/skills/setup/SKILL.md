@@ -139,12 +139,12 @@ A config with no `notes.md` beside it (`where` prints `notes: null`) is a ⚠️
 - `null`: no Playwright in the repo or in `~/qa/.runtime`. Offer in one line to install one (the package in `~/qa/.runtime`, the Chromium build of a few hundred megabytes in Playwright's browser cache, `~/Library/Caches/ms-playwright` on macOS and `~/.cache/ms-playwright` on Linux, or the `PLAYWRIGHT_BROWSERS_PATH` folder when that is set; a few minutes). On yes, run it in the foreground with the Bash timeout at 600000:
 
   ```bash
-  ( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || printf '%s\n' '{"name":"flawless-runtime","version":"1.0.0","private":true}' > package.json; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.64.1 && node node_modules/@playwright/test/cli.js install chromium )
+  ( mkdir -p ~/qa/.runtime && cd ~/qa/.runtime && { test -f package.json || printf '%s\n' '{"name":"flawless-runtime","version":"1.0.0","private":true}' > package.json; } && npm install --no-fund --no-audit --save-exact @playwright/test@1.66.1 && node node_modules/@playwright/test/cli.js install chromium )
   ```
 
   On no, say that the smoke check and every browser step of the QA skills wait for it, and give the command.
 - Below 1.63: on a home config, offer the same pinned install into `~/qa/.runtime` and set `browser.playwright: '~/qa/.runtime'` in it. On no, or on another config, a ❌ line naming this fix.
-- At 1.63 or newer but below 1.64.1, with `where`'s `playwright` inside `~/qa/.runtime` (an install an earlier setup made): its Chromium build misses Chrome security fixes, among them one attackers have used. Offer in one line to update it to the pinned version with the same command (it replaces the package there and adds the newer Chromium build). Yes: run it in the foreground with the Bash timeout at 600000. No: a ⚠️ line naming the command. A repo's own Playwright in this range stays as it is: the repo pins it.
+- At 1.63 or newer but below 1.66.1, with `where`'s `playwright` inside `~/qa/.runtime` (an install an earlier setup made): its Chromium build misses Chrome security fixes, among them one attackers have used. Offer in one line to update it to the pinned version with the same command (it replaces the package there and adds the newer Chromium build). Yes: run it in the foreground with the Bash timeout at 600000. No: a ⚠️ line naming the command. A repo's own Playwright in this range stays as it is: the repo pins it.
 - At 1.63 or newer, the Chromium build missing (`node "<where's playwright>/cli.js" install --dry-run chromium` names a chromium `Install location:` that does not exist, or smoke exits 1 and names it): offer `node "<where's playwright>/cli.js" install chromium` (smoke's message prints it). Yes: run it in the foreground with the Bash timeout at 600000. No: give the command.
 
 ## Step 7: Prove it
