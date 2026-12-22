@@ -961,6 +961,15 @@ function readyStatus(status, asked, landed, allow = []) {
   return { code: 3, line: `${at}: the app has no page there that this user may open; check ready.path` };
 }
 
+// Why a user may not sign in, or null: a list that names users names every test user (with users.default), so an id it no
+// longer holds (dropped since a script was saved, or a typo) is refused before any sign-in. An empty list refuses none.
+// Exported (not in the list at the end) for the clip runner.
+export function offRoster(users, user) {
+  const ids = (Array.isArray(users?.list) ? users.list : []).map((u) => u?.id).filter((id) => typeof id === 'string');
+  if (!ids.length || typeof user !== 'string' || ids.includes(user) || user === users.default) return null;
+  return `${user} is not a test user of this project's config (users.list: ${ids.join(', ')})`;
+}
+
 function readyFor(cfg, user) {
   const entry = (cfg.users.list || []).find((u) => u && u.id === user);
   return merge(cfg.app.ready, entry && isPlainObject(entry.ready) ? entry.ready : {});
@@ -1487,6 +1496,8 @@ async function repairPartly(cfg, root, before, source, held) {
 
 async function cmdSmoke(cfg, root, userArg) {
   const user = userArg || cfg.users.default || null;
+  const off = offRoster(cfg.users, user);
+  if (off) { console.error(`smoke failed: ${off}; nothing was signed in`); return 2; }
   const ready = readyFor(cfg, user);
   const hard = setTimeout(() => { console.error('smoke failed: the whole check ran past its own time limit'); process.exit(3); }, ready.timeoutMs + 240000);
   hard.unref();
@@ -1581,6 +1592,8 @@ async function cmdSmoke(cfg, root, userArg) {
 
 async function cmdLogin(cfg, root, userArg, file) {
   const user = userArg || cfg.users.default || null;
+  const off = offRoster(cfg.users, user);
+  if (off) { console.error(`login failed: ${off}; nothing was signed in`); return 2; }
   let s;
   try {
     s = await signIn(cfg, root, user);
@@ -3171,6 +3184,29 @@ export default { project: ${JSON.stringify(project)}, match: { path: ${JSON.stri
       const href = new URL(at, base).href;
       said(`ready: at ${at}, sent to ${ready}${base.endsWith('/app') ? ' under /app' : ''}${signsIn ? '' : ', no sign-in'}: ${want}`, [landedOn(href, base + ready, base, signsIn), carried(href, hrefOf(base + ready), hrefOf(base), signsIn)].join(), [want, want].join());
     }
+  }
+  {
+    // A user the config does not list (dropped since a replay kit was saved) is refused before any sign-in, by smoke and login;
+    // a listed user, users.default, and any id when the list names no one still sign in.
+    const users = { default: 'alpha', list: [{ id: 'alpha' }, { id: 'robin' }] };
+    const ro = (name, got, want) => { if (got === want) console.log(`ok ${name}`); else { good = false; console.log(`FAIL ${name}: ${JSON.stringify(got)}`); } };
+    ro('roster: a listed user may sign in', offRoster(users, 'robin'), null);
+    ro('roster: users.default may sign in when the list does not hold it', offRoster({ ...users, default: 'dana' }, 'dana'), null);
+    ro('roster: no user named goes to the login', offRoster(users, null), null);
+    ro('roster: a user the list no longer holds is refused', offRoster(users, 'bob'), "bob is not a test user of this project's config (users.list: alpha, robin)");
+    ro('roster: a list that names no one refuses no one', offRoster({ default: 'alpha', list: [] }, 'bob'), null);
+    ro('roster: an id is compared as written', offRoster(users, 'Robin'), "Robin is not a test user of this project's config (users.list: alpha, robin)");
+    const rosterFile = path.join(tmp, 'roster', 'roster.mjs');
+    const signedIn = path.join(tmp, 'roster-signed-in');
+    const state = path.join(tmp, 'roster-state.json');
+    put(rosterFile, `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(ran)}, 'roster\\n');
+export default { project: 'roster', match: { path: ${JSON.stringify(checkout)} }, app: { baseURL: 'http://localhost:3000', start: 'none' }, users: ${JSON.stringify(users)},
+  async login({ user }) { appendFileSync(${JSON.stringify(signedIn)}, user); return user; } };
+`);
+    run('login: a user the config no longer lists is refused before any sign-in', ['login', 'bob', '--state', state], { qaConfig: rosterFile, code: 2, has: ["login failed: bob is not a test user of this project's config (users.list: alpha, robin); nothing was signed in"], runs: 'roster' });
+    run('smoke: the same, before any browser starts', ['smoke', 'bob'], { qaConfig: rosterFile, code: 2, has: ["smoke failed: bob is not a test user of this project's config"], runs: 'roster' });
+    ro('roster: the login never ran and no state was saved', existsSync(signedIn) || existsSync(state), false);
   }
   run('an unapproved repo config does not load', ['where'], { code: 3, has: [`unapproved repo config: ${repoFile}`] });
   run('QA_CONFIG naming it does not load it either', ['where'], { qaConfig: repoFile, code: 3, has: [`unapproved repo config: ${repoFile}`, 'QA_CONFIG names this file'] });

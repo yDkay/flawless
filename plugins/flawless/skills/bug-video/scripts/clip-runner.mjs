@@ -44,7 +44,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, offRoster, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -76,7 +76,9 @@ const EMPTY = 'flawless-empty-page';
 //    judged on its own answer, whatever its address reads by then; a hash router's route is a page of its own beside the
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
-const VERDICT_LOGIC = 5;
+// 6: loginAs() lets the earlier user's pages go as that user and waits for what they send as they go, and a page that asks
+//    before it is left, unanswered, is a SCRIPT ERROR; a script that names a user the config no longer lists is a SCRIPT ERROR.
+const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
 const flags = argv.filter((a) => a.startsWith('--'));
@@ -868,6 +870,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     if (!project.hasLogin && (typeof spec.user === 'string' || (spec.users || []).length)) {
       throw new ScriptError('this project has no sign-in (login: null in the config), so the clip cannot name users');
     }
+    // A script saved before the config dropped a user (a replay kit, a clip made again) never signs in as that user, nor as any.
+    const dropped = project.hasLogin && [...new Set(wanted)].map((u) => offRoster({ default: project.defaultUser, list: project.users }, u)).find(Boolean);
+    if (dropped) throw new ScriptError(`${dropped}, and nothing was signed in: write the script again for a listed user, or ask the user to list that one again`);
     if (project.hasLogin) {
       for (const u of wanted) {
         const key = keyOf(u);
@@ -1086,9 +1091,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       early = early.filter(({ req, d }) => { if (mainNav(req) !== p) return true; docs.set(p, d); return false; });
     });
     // The page leaves the app for an empty one, served here, on a host of its own. Not about:blank: there, an init script
-    // that uses the storage throws, and a script that listens for page errors would count it.
+    // that uses the storage throws, and a script that listens for page errors would count it. Dark, so a recording of a dark
+    // app does not flash white.
     const blank = `http://${EMPTY}.localhost/`;
-    const empty = (route) => route.fulfill({ contentType: 'text/html', body: '' });
+    const empty = (route) => route.fulfill({ contentType: 'text/html', body: '<html style="background:#202020"></html>' });
     const onEmpty = (u) => u === blank || u.endsWith(`/${EMPTY}`);
     // Why loginAs() did not get its start page, when it did not.
     let noStart = '';
@@ -1126,6 +1132,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // config's ready.allowStatus lists (a 404 fallback that serves the app) is the working app's own; one the
     // script's allowStatus lists is the claim: neither is a problem, and neither excuses another page's.
     const problemOf = (p) => {
+      // A tab loginAs() closed left for the empty page first: it is judged as closed, never by that page.
+      if (closedTabs.has(p)) return null;
       const d = docs.get(p) || {};
       // The start page of a loginAs() never opened (a download, no answer), and the script went on.
       if (onEmpty(p.url())) return { kind: 'browser', empty: true };
@@ -1562,11 +1570,75 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (!replay) await pause(tickHold);
     };
 
+    // What the earlier user's pages send as they go: an autosave from pagehide, visibilitychange or beforeunload, a
+    // sendBeacon, a keepalive fetch. Neither Playwright's request events nor the Network domain show those requests; the Fetch
+    // domain of a session of the runner's own on the page (and on each frame drawn by a process of its own) does, and
+    // Playwright shows what a service worker sends for them. Only requests to this machine count: only they carry the app's
+    // cookies. watch() starts on a page before it leaves; settle() waits until every request seen has its answer (its
+    // Set-Cookie is in the jar by then) or is gone, and none came for EXIT_QUIET ms, at most EXIT_LIMIT ms in all. A request
+    // ends only by its own id: another one at the same address (an autosave, any call of a GraphQL app) says nothing of it. No
+    // Network domain on those sessions: with it, a page that shows an unanswered alert never leaves.
+    const EXIT_QUIET = 300;
+    const EXIT_LIMIT = 10000;
+    const watchExits = () => {
+      const sessions = new Map();
+      const waiting = new Map();
+      let last = Date.now();
+      let end = 0;
+      const done = (id) => { if (waiting.delete(id)) last = Date.now(); };
+      const seen = (id, url, s) => { waiting.set(id, { url, s }); last = Date.now(); };
+      // What a service worker sends for a page (its fetch handler passes the save on) no session of the page sees: it is kept
+      // by its Playwright request, which Playwright sees end.
+      const sent = (req) => { if (req.serviceWorker() && isLocalHttp(req.url()) && !onEmpty(req.url())) seen(req, req.url()); };
+      const ended = (req) => done(req);
+      // A request its page's going cancelled gets no answer and no event, but the browser no longer knows its id. Only the
+      // words of that error count: if a Chrome words it otherwise, such a request costs the whole wait and a NOTE, never a
+      // request let go before its answer, since a request still under way gets another error.
+      const dropCancelled = () => { for (const [id, { s }] of waiting) s?.send('Fetch.getResponseBody', { requestId: id }).catch((e) => { if (/Invalid InterceptionId/.test(e.message)) done(id); }); };
+      context.on('request', sent);
+      context.on('requestfinished', ended);
+      context.on('requestfailed', ended);
+      const attach = async (target) => {
+        if (sessions.has(target)) return sessions.get(target);
+        let s;
+        // A frame its page's process draws has no session of its own: its page's covers it.
+        try { s = await context.newCDPSession(target); } catch { return null; }
+        sessions.set(target, s);
+        s.on('Fetch.requestPaused', (x) => {
+          if (x.responseStatusCode !== undefined || x.responseErrorReason !== undefined) done(x.requestId);
+          // A preflight carries no cookie, and one a page sends as it goes may never be answered.
+          else if (x.request.method !== 'OPTIONS' && isLocalHttp(x.request.url) && !onEmpty(x.request.url)) seen(x.requestId, x.request.url, s);
+          s.send('Fetch.continueRequest', { requestId: x.requestId }).catch(() => done(x.requestId));
+        });
+        await s.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }, { urlPattern: '*', requestStage: 'Response' }] }).catch(() => {});
+        return s;
+      };
+      return {
+        watch: async (p) => { const s = await attach(p); for (const f of p.frames()) if (f !== p.mainFrame()) await attach(f); return s; },
+        settle: async () => {
+          last = Date.now();
+          end ||= last + EXIT_LIMIT;
+          while (Date.now() < end && (waiting.size || Date.now() - last < EXIT_QUIET)) { dropCancelled(); await new Promise((r) => setTimeout(r, 25)); }
+          // Its path only: a query may hold a token.
+          return [...new Set([...waiting.values()].map((w) => { try { return new URL(w.url).pathname; } catch { return '(an address)'; } }))];
+        },
+        stop: async () => {
+          context.off('request', sent);
+          context.off('requestfinished', ended);
+          context.off('requestfailed', ended);
+          for (const s of sessions.values()) { await s.send('Fetch.disable').catch(() => {}); await s.detach().catch(() => {}); }
+        },
+      };
+    };
+
     // Switch the signed-in user mid-clip: the next user gets the browser as a clip that starts with them would, in the same
     // `page`. The order matters:
-    // - the cookies first, so a last request the old page sends as it goes cannot bring its session back;
-    // - the old documents go (the other tabs close, the page leaves), since they write their stores back, and one that
-    //   holds its IndexedDB open makes the restore wait for ever;
+    // - the earlier user's tabs go first, while that user's cookies are still in the jar: each leaves for an empty page, so
+    //   what it sends as it goes is sent as that user, as from that user's own browser, never as the next one;
+    // - the switch waits for those requests' answers (watchExits), so one that renews the earlier session lands before the
+    //   jar is replaced;
+    // - the old documents are gone (the other tabs close), since they write their stores back, and one that holds its
+    //   IndexedDB open makes the restore wait for ever;
     // - the saved state replaces the rest, once, so a token that keeps coming back never masks a sign-out; it reaches
     //   neither this tab's session storage nor the caches, so an empty page of each origin clears those;
     // - `start` opens (default: the script's). false signs out: nothing is written.
@@ -1579,26 +1651,56 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       if (typeof context.setStorageState !== 'function') throw new NotRun(`Playwright ${pw.version} has no context.setStorageState, which loginAs() needs; use 1.63 or newer`);
       const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
       const cdp = await context.newCDPSession(page);
-      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo.
+      const named = `loginAs(${JSON.stringify(user)})`;
+      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo. A page busy as it goes gets
+      // 30 s. One that asks before it is left waits for the script's dialog handler (with none, Playwright accepts): a question
+      // still open after 10 s gets "stay", through a handler of the runner's own beside the script's.
+      let stayed = false;
+      let asking;
+      const ask = (d) => { if (d.type() === 'beforeunload') asking = setTimeout(() => { stayed = true; d.dismiss().catch(() => { stayed = false; }); }, 10000); };
+      if (page.listenerCount('dialog') || context.listenerCount('dialog')) page.on('dialog', ask);
       const to = async (url) => {
-        const { errorText } = await cdp.send('Page.navigate', { url });
-        if (errorText) throw new ScriptError(`loginAs(${JSON.stringify(user)}): the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
+        const { errorText } = await withTimeout(cdp.send('Page.navigate', { url }), 30000, 'leaving the page').catch((e) => ({ errorText: e.message }));
+        if (errorText) throw new ScriptError(`${named}: the page could not be left (${stayed ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
         await page.waitForURL(url);
       };
+      const exits = watchExits();
       switching = true;
       try {
-        await context.clearCookies();
-        await context.addCookies(state.cookies);
+        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
         const others = context.pages().filter((p) => p !== page);
         if (others.length) log(`closing ${others.length} other tab${others.length > 1 ? 's' : ''} of the earlier user`);
-        for (const p of others) { closedTabs.add(p); await p.close(); }
-        // A tab that still waits for its first answer is not in pages() yet.
-        const { targetInfo: own } = await cdp.send('Target.getTargetInfo');
-        const { targetInfos } = await cdp.send('Target.getTargets');
-        for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && t.targetId !== own.targetId) await cdp.send('Target.closeTarget', { targetId: t.targetId });
+        // Each other tab leaves as `page` does, watched. One that will not go (its question unanswered) closes now, as it is.
+        const kept = new Set([own.targetId]);
+        let unwatched = false;
+        await context.route(blank, empty);
+        for (const p of others) {
+          const s = await exits.watch(p);
+          try {
+            kept.add((await s.send('Target.getTargetInfo')).targetInfo.targetId);
+            const { errorText } = await withTimeout(s.send('Page.navigate', { url: blank }), 5000, 'leaving the tab');
+            if (errorText) throw new Error(errorText);
+            await p.waitForURL(blank, { timeout: 5000 });
+          } catch { unwatched = true; closedTabs.add(p); await p.close(); }
+        }
+        // A tab that still waits for its first answer is not in pages() yet, and holds no page of the app: it closes now, and so
+        // does one opened since.
+        const closeRest = async () => {
+          const { targetInfos } = await cdp.send('Target.getTargets');
+          for (const t of targetInfos) if (t.type === 'page' && t.browserContextId === own.browserContextId && !kept.has(t.targetId)) { unwatched = true; await cdp.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {}); }
+        };
+        await closeRest();
         // As the page goes blank, since the frame draws the log a moment late.
         if (recordStart) signedIn(user === false ? false : user || project.defaultUser || null);
+        await exits.watch(page);
         await leave(to);
+        let open = await exits.settle();
+        for (const p of context.pages()) if (p !== page) { unwatched ||= !others.includes(p); closedTabs.add(p); await p.close(); }
+        await closeRest();
+        // A tab closed with a page of the app in it sends its last requests where no session sees them: they get the same
+        // quiet moment, still as the earlier user.
+        if (unwatched) open = await exits.settle();
+        if (open.length) console.log(`NOTE: ${named}: what the earlier user's page sent as it left (${open.join(', ')}) had no answer in ${EXIT_LIMIT / 1000} s; a late answer may still renew that user's session`);
         await cdp.send('Runtime.evaluate', { expression: "window.name = ''" });
         await context.setStorageState(state);
         await page.route('**', empty);
@@ -1609,6 +1711,10 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         }
       } finally {
         switching = false;
+        page.off('dialog', ask);
+        clearTimeout(asking);
+        await exits.stop();
+        await context.unroute(blank, empty);
         await page.unroute('**', empty);
       }
       currentUser = user === false ? null : user;
