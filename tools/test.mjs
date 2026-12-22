@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Run the plugin's own checks in order, and print one line per check: its name, then pass, fail or
-// skipped (with why), and its seconds. Exit 1 when any check failed, 2 on a usage error.
+// skipped (with why), its seconds, and for the ship check the largest file's size. Exit 1 when any check
+// failed, 2 on a usage error.
 //
 //   node tools/test.mjs                  the quick group
 //   node tools/test.mjs --browser        the quick group, then the browser group
@@ -118,6 +119,8 @@ function scriptCommand(file, args) {
 
 const CHECKS = [
   { name: 'sync', group: 'quick', ...node('tools/sync.mjs', '--check') },
+  // What ships: the copies parse without their cut blocks, export the same and hold no self-test, and no file nears 256 KiB.
+  { name: 'ship', group: 'quick', note: /^largest file: .*$/m, ...node('--expose-internals', 'tools/ship-check.mjs') },
   { name: 'leak-all', group: 'quick', leak: true, ...node('tools/leak-check.mjs', '--all') },
   { name: 'leak-history', group: 'quick', leak: true, ...node('tools/leak-check.mjs', '--history') },
   { name: 'self-test-list', group: 'quick', show: 'the lists of self-tests in tools/test.mjs against the tree', fn: selfTestList },
@@ -311,7 +314,7 @@ function runCheck(check, ctx) {
     return why ? { status: 'fail', output: `${output.trim()}\n(${why})` } : { status: 'pass' };
   }
   if (r.status !== 0) return { status: 'fail', output: `${output.trim()}\n(exit ${r.status === null ? `by signal ${r.signal}` : r.status})` };
-  return { status: 'pass' };
+  return { status: 'pass', note: check.note && (check.note.exec(output) || [])[0] };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -379,7 +382,7 @@ try {
     }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     tally[r.status]++;
-    console.log(`${r.status === 'skipped' ? `skipped: ${r.why}` : r.status}  ${secs} s`);
+    console.log(`${r.status === 'skipped' ? `skipped: ${r.why}` : r.status}  ${secs} s${r.note ? `  (${r.note})` : ''}`);
     if (r.status === 'fail') {
       failed.push(check.name);
       if (r.output) console.log(r.output.split('\n').map((l) => `    ${l}`).join('\n'));
