@@ -57,7 +57,8 @@ const LAYOUTS = ['side', 'full'];
 // What a script's `hide` may leave out of the frame, when it would put something private on screen: the
 // page address past the host, the signed-in user's id, the texts of the console and network errors.
 const HIDEABLE = ['address', 'user', 'errors'];
-// The runner's own empty page, which loginAs() leaves the app for: a host of its own, and this path on each origin.
+// The runner's own empty page, which loginAs() leaves the app for: a host of its own (blank, below), and this path on
+// each origin.
 const EMPTY = 'flawless-empty-page';
 // The version of the rules that turn a check's outcome into a verdict. Every RESULT ends with a RUNNER line
 // that names it, and replay.mjs reads it from this file, so a ticket folder's copy older than the skill's is
@@ -1101,7 +1102,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // The page leaves the app for an empty one, served here, on a host of its own. Not about:blank: there, an init script
     // that uses the storage throws, and a script that listens for page errors would count it. Dark, so a recording of a dark
     // app does not flash white.
-    const blank = `http://${EMPTY}.localhost/`;
+    const blank = 'http://flawless-empty-page.localhost/';
     const empty = (route) => route.fulfill({ contentType: 'text/html', body: '<html style="background:#202020"></html>' });
     const onEmpty = (u) => u === blank || u.endsWith(`/${EMPTY}`);
     // Why loginAs() did not get its start page, when it did not.

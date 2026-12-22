@@ -63,8 +63,8 @@ user sees comes from you.
 The user who typed the command, in one of two roles (`audience.md`):
 `dev`, the developer checking their own branch before code review, or
 `qa`, a QA engineer checking someone else's branch who will send the
-results on. A false defect wastes a developer's afternoon and a false
-pass ships a bug: precision in both directions is the success
+results on. A false defect wastes a developer's afternoon and a
+false pass ships a bug: precision in both directions is the success
 criterion, and time is a constraint too (Sizes and time).
 
 A session started from a `/flawless:test` card the user clicked counts
