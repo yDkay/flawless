@@ -65,7 +65,7 @@ command.
 - **Never touch the repo, and do not fix the bugs.** Do not edit,
   create, or delete a file in it, and do not change git state.
   Read-only git (`git show`, `git log`, `git diff`, `git merge-base`,
-  `git fetch`) is fine. A file this skill writes goes only into the
+  a fetch through `base-ref.sh` alone) is fine. A file this skill writes goes only into the
   ticket folder under `~/qa/` (`$QA_HOME` when it is set and the loader
   does not refuse it): the replay
   scripts, `groups.json` and the replay command in `repros/`, the

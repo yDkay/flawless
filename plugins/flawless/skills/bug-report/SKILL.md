@@ -46,7 +46,7 @@ your first command.
 - **Never touch the repo, and do not fix the bug.** Do not edit,
   create, or delete a file in it, and do not change git state.
   Read-only git (`git log`, `git show`, `git diff`, `git merge-base`,
-  `git fetch`) is fine. A file this skill writes goes only under
+  a fetch through `base-ref.sh` alone) is fine. A file this skill writes goes only under
   `~/qa/` (`$QA_HOME` when it is set and the loader does not refuse
   it), plus the writing check's draft
   (comment-formats.md 8).

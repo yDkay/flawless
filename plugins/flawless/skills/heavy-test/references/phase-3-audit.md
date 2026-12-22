@@ -67,7 +67,7 @@ never implied.
 - Do not edit, create, or delete any file in the repo. Do not change git
   state: no commit, push, pull, checkout, stash, branch. Reading code and
   read-only git commands (`git diff`, `git show <base sha>:<file>`, the
-  stale guard's `git fetch`) are fine (`references/rules.md`).
+  stale guard's `base-ref.sh --fetch`) are fine (`references/rules.md`).
 - Never write to the ticket or the PR. Read-only lookups only, done as
   `references/hosts.md` says for the config's tracker and code host.
 - **Never grade your own work.** Every code-side check runs in a
