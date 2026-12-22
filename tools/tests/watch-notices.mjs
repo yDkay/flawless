@@ -5,7 +5,8 @@
 // recorded again; hidden text (display none, visibility hidden, the hidden attribute, no height) is not, until it shows;
 // a notice a modal dialog marked aria-hidden, a screen-reader-only live region, a display: contents notice, a notice
 // that shows by a style alone, a new or replaced node and react-toastify's nested markup are recorded, and a re-render
-// with the same text is not. Its own self-check, the one setup's warm-up and every run's start check run, passes on the
+// with the same text is not. A toast placed fixed, absolute or float in a live region with no height is on the screen and
+// recorded; one that region clips away is not. Its own self-check, the one setup's warm-up and every run's start check run, passes on the
 // page, and fails on the 1.0.0 helper (tools/tests/fixtures/watchNotices-1.0.0.js), which missed the change of text and
 // recorded the hidden one.
 //
@@ -58,6 +59,7 @@ const PAGE = `<!doctype html><html><head><style>.sr{position:absolute;width:1px;
 <div id="dc" role="status" style="display:contents"></div>
 <div id="behind" aria-hidden="true"></div>
 <div id="slot"></div><div class="Toastify"></div>
+<div id="shapes"></div>
 <a id="away" href="/other">Other</a></main></body></html>`;
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -108,6 +110,27 @@ try {
   const n3a = (await texts()).length;
   const dc = await after(() => { document.getElementById('dc').textContent = 'Contents only'; }, n3a);
   report('a display: contents notice whose only child is text is recorded', same(dc, ['Contents only']), JSON.stringify(dc));
+  // Live regions with no height of their own, as toast libraries build them: what is on the screen is recorded, what the
+  // region clips away is not.
+  const shapes = [
+    ['a fixed toast in a role=status region with no height', '<div role="status"><div style="position:fixed;bottom:8px;right:8px">Shape one</div></div>', true],
+    ['an absolute toast in a role=alert region with no height', '<div style="position:relative"><div role="alert"><p style="position:absolute;top:0;right:0;margin:0">Shape two</p></div></div>', true],
+    ['a fixed region of 0 x 0 whose toasts are absolute', '<div role="status" style="position:fixed;top:0;right:0;width:0;height:0"><div style="position:absolute;top:8px;right:8px;width:120px">Shape three</div></div>', true],
+    ['a floated toast in a role=status region', '<div role="status"><div style="float:right">Shape four</div></div>', true],
+    ['an inline role=alert span holding a fixed toast', '<span role="alert"><div style="position:fixed;top:0">Shape five</div></span>', true],
+    ['a fixed toast in a region of height 0 that hides its overflow, not positioned', '<div role="status" style="height:0;overflow:hidden"><div style="position:fixed;bottom:0;left:0">Shape six</div></div>', true],
+    ['not: an absolute toast that a positioned region of height 0 clips away', '<div role="status" style="position:relative;height:0;overflow:hidden"><div style="position:absolute;top:0">Shape seven</div></div>', false],
+    ['not: a toast of display none in a region with no height', '<div role="status"><div style="position:fixed;display:none">Shape eight</div></div>', false],
+    ['not: text that a region of height 0 clips away', '<div role="status" style="height:0;overflow:hidden"><div>Shape nine</div></div>', false],
+  ];
+  for (const [name, html, onScreen] of shapes) {
+    const n = (await texts()).length;
+    await page.evaluate((h) => { document.getElementById('shapes').innerHTML = h; }, html);
+    await page.waitForTimeout(400);
+    const got = (await texts()).slice(n);
+    report(name, same(got, onScreen ? [/Shape \w+/.exec(html)[0]] : []), JSON.stringify(got));
+  }
+  await page.evaluate(() => { document.getElementById('shapes').innerHTML = ''; });
   const n4 = (await texts()).length;
   const behind = await after(() => { const d = document.createElement('div'); d.setAttribute('role', 'status'); d.textContent = 'Saved behind a dialog'; document.getElementById('behind').appendChild(d); }, n4);
   report('a notice on the screen under aria-hidden (a modal dialog hides the rest from screen readers) is recorded', same(behind, ['Saved behind a dialog']), JSON.stringify(behind));
