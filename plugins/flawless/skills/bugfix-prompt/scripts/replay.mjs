@@ -1000,22 +1000,26 @@ async function selftest() {
     }
     // An editor that saves its draft as it is left, as autosaving editors do (a beacon on pagehide, a keepalive fetch on
     // visibilitychange), to a save whose late answer renews the session it was sent with (later still with ?sw, where a
-    // service worker passes every request on, as MSW and Workbox do); /who names the cookie's user; /asks asks before it is
-    // left once Change is clicked, and Alert shows an alert.
+    // service worker passes every request on, as MSW and Workbox do, and its Save button sends the same save, answered sooner),
+    // and, without ?sw, a plain fetch on beforeunload, which the leave cuts, to /draft-slow; /who names the cookie's user; /asks asks before
+    // it is left once Change is clicked, and Alert shows an alert.
     if (where === '/draft-save') {
       let body = '';
       req.on('data', (c) => { body += c; });
-      req.on('end', () => { saved.push([inside ? who : 'nobody', body]); setTimeout(() => { res.writeHead(204, inside ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, req.url.endsWith('?late') ? 1200 : 250); });
+      req.on('end', () => { saved.push([inside ? who : 'nobody', body]); setTimeout(() => { res.writeHead(204, inside ? { 'set-cookie': `sess=${who}.${token}; Path=/` } : {}); res.end(); }, body.startsWith('button') ? 400 : req.url.endsWith('?late') ? 1200 : 250); });
       return;
     }
+    if (where === '/draft-slow') { setTimeout(() => { res.writeHead(204); res.end(); }, 4000); return; }
     if (where === '/sw.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end("addEventListener('install', () => skipWaiting()); addEventListener('activate', (e) => e.waitUntil(clients.claim())); addEventListener('fetch', (e) => e.respondWith(fetch(e.request)));"); return; }
-    if (where === '/draft') return html(res, 200, `<h1>Draft</h1><p id="sw"></p><textarea aria-label="Draft"></textarea><script>
+    if (where === '/draft') return html(res, 200, `<h1>Draft</h1><p id="sw"></p><textarea aria-label="Draft"></textarea><button>Save</button><script>
         const t = document.querySelector('textarea');
         const to = location.search === '?sw' ? '/draft-save?late' : '/draft-save';
+        document.querySelector('button').onclick = () => fetch(to, { method: 'POST', body: 'button ' + t.value });
         if (location.search === '?sw') navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => {
           const shown = () => { document.getElementById('sw').textContent = navigator.serviceWorker.controller ? 'controlled' : ''; };
           if (navigator.serviceWorker.controller) shown(); else navigator.serviceWorker.addEventListener('controllerchange', shown);
         });
+        addEventListener('beforeunload', () => { if (t.value && !location.search) fetch('/draft-slow', { method: 'POST', body: t.value }).catch(() => {}); });
         addEventListener('pagehide', () => { if (t.value) navigator.sendBeacon(to, 'beacon ' + t.value); });
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && t.value) fetch(to, { method: 'POST', body: 'keepalive ' + t.value, keepalive: true }); });
       </script>`);
@@ -1272,7 +1276,7 @@ async function selftest() {
             await check('It is a page of ' + (user || 'nobody'), async () => { await expect(page.getByRole('heading')).toHaveText(user || 'nobody', { timeout: 500 }); });
             if (user) await step('Back to the editor', async () => { await page.goto('/draft'); await page.getByLabel('Draft').fill('note of ' + user); });
           }`, { has: ['RESULT: VERIFIED', '2 checks passed', 'closing 1 other tab'], not: ['NOTE:'] }, "users: ['saver2'], ready: false,"],
-        ['...and waits for what a service worker sends for it, so its late answer never signs the earlier user in again', 'saver3', 'pass', `await step('Write a draft under a service worker', async () => { await page.goto('/draft?sw'); await expect(page.locator('#sw')).toHaveText('controlled', { timeout: 5000 }); await page.getByLabel('Draft').fill('note of saver3'); });
+        ['...and waits for what a service worker sends for it, so its late answer never signs the earlier user in again', 'saver3', 'pass', `await step('Write a draft under a service worker', async () => { await page.goto('/draft?sw'); await expect(page.locator('#sw')).toHaveText('controlled', { timeout: 5000 }); await page.getByLabel('Draft').fill('note of saver3'); for (const n of [1, 2]) await page.getByRole('button', { name: 'Save' }).click(); });
           await step('Switch', async () => { await loginAs('saver4', '/who'); });
           await step('A moment later, reloaded', async () => { await page.waitForTimeout(1500); await page.reload(); });
           await check('It is a page of saver4', async () => { await expect(page.getByRole('heading')).toHaveText('saver4', { timeout: 500 }); });`, { has: ['RESULT: VERIFIED'], not: ['NOTE:'] }, "users: ['saver4'], ready: false,"],

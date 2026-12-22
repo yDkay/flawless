@@ -1575,21 +1575,26 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     // domain of a session of the runner's own on the page (and on each frame drawn by a process of its own) does, and
     // Playwright shows what a service worker sends for them. Only requests to this machine count: only they carry the app's
     // cookies. watch() starts on a page before it leaves; settle() waits until every request seen has its answer (its
-    // Set-Cookie is in the jar by then) and none came for EXIT_QUIET ms, at most EXIT_LIMIT ms. No Network domain on those
-    // sessions: with it, a page that shows an unanswered alert never leaves.
+    // Set-Cookie is in the jar by then) or is gone, and none came for EXIT_QUIET ms, at most EXIT_LIMIT ms in all. A request
+    // ends only by its own id: another one at the same address (an autosave, any call of a GraphQL app) says nothing of it. No
+    // Network domain on those sessions: with it, a page that shows an unanswered alert never leaves.
     const EXIT_QUIET = 300;
     const EXIT_LIMIT = 10000;
     const watchExits = () => {
       const sessions = new Map();
       const waiting = new Map();
       let last = Date.now();
+      let end = 0;
       const done = (id) => { if (waiting.delete(id)) last = Date.now(); };
-      const seen = (id, url, method) => { waiting.set(id, { url, method }); last = Date.now(); };
-      // A request of the page's own that its going cancels (or the cache answers) has no answer here: Playwright sees it end,
-      // and names it only by its address and method.
-      const ended = (req) => done(waiting.has(req) ? req : [...waiting].find(([, w]) => w.url === req.url() && w.method === req.method())?.[0]);
-      // What a service worker sends for a page (its fetch handler passes the save on) no session of the page sees.
-      const sent = (req) => { if (req.serviceWorker() && isLocalHttp(req.url()) && !onEmpty(req.url())) seen(req, req.url(), req.method()); };
+      const seen = (id, url, s) => { waiting.set(id, { url, s }); last = Date.now(); };
+      // What a service worker sends for a page (its fetch handler passes the save on) no session of the page sees: it is kept
+      // by its Playwright request, which Playwright sees end.
+      const sent = (req) => { if (req.serviceWorker() && isLocalHttp(req.url()) && !onEmpty(req.url())) seen(req, req.url()); };
+      const ended = (req) => done(req);
+      // A request its page's going cancelled gets no answer and no event, but the browser no longer knows its id. Only the
+      // words of that error count: if a Chrome words it otherwise, such a request costs the whole wait and a NOTE, never a
+      // request let go before its answer, since a request still under way gets another error.
+      const dropCancelled = () => { for (const [id, { s }] of waiting) s?.send('Fetch.getResponseBody', { requestId: id }).catch((e) => { if (/Invalid InterceptionId/.test(e.message)) done(id); }); };
       context.on('request', sent);
       context.on('requestfinished', ended);
       context.on('requestfailed', ended);
@@ -1601,7 +1606,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         sessions.set(target, s);
         s.on('Fetch.requestPaused', (x) => {
           if (x.responseStatusCode !== undefined || x.responseErrorReason !== undefined) done(x.requestId);
-          else if (isLocalHttp(x.request.url) && !onEmpty(x.request.url)) seen(x.requestId, x.request.url, x.request.method);
+          // A preflight carries no cookie, and one a page sends as it goes may never be answered.
+          else if (x.request.method !== 'OPTIONS' && isLocalHttp(x.request.url) && !onEmpty(x.request.url)) seen(x.requestId, x.request.url, s);
           s.send('Fetch.continueRequest', { requestId: x.requestId }).catch(() => done(x.requestId));
         });
         await s.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }, { urlPattern: '*', requestStage: 'Response' }] }).catch(() => {});
@@ -1611,8 +1617,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         watch: async (p) => { const s = await attach(p); for (const f of p.frames()) if (f !== p.mainFrame()) await attach(f); return s; },
         settle: async () => {
           last = Date.now();
-          const end = last + EXIT_LIMIT;
-          while (Date.now() < end && (waiting.size || Date.now() - last < EXIT_QUIET)) await new Promise((r) => setTimeout(r, 25));
+          end ||= last + EXIT_LIMIT;
+          while (Date.now() < end && (waiting.size || Date.now() - last < EXIT_QUIET)) { dropCancelled(); await new Promise((r) => setTimeout(r, 25)); }
           // Its path only: a query may hold a token.
           return [...new Set([...waiting.values()].map((w) => { try { return new URL(w.url).pathname; } catch { return '(an address)'; } }))];
         },
@@ -1646,18 +1652,16 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       const state = key === null ? { cookies: [], origins: [] } : JSON.parse(readFileSync(states.get(key), 'utf8'));
       const cdp = await context.newCDPSession(page);
       const named = `loginAs(${JSON.stringify(user)})`;
-      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo. A page that asks before it
-      // is left waits for the script's dialog handler (with none, Playwright accepts): one that has not answered in 10 s gets
-      // "stay", through a handler of the runner's own beside the script's.
-      const asked = [];
-      const ask = (d) => { if (d.type() === 'beforeunload') asked.push(d); };
+      // Through the DevTools protocol: page.goto would hold each empty page on screen for slowMo. A page busy as it goes gets
+      // 30 s. One that asks before it is left waits for the script's dialog handler (with none, Playwright accepts): a question
+      // still open after 10 s gets "stay", through a handler of the runner's own beside the script's.
+      let stayed = false;
+      let asking;
+      const ask = (d) => { if (d.type() === 'beforeunload') asking = setTimeout(() => { stayed = true; d.dismiss().catch(() => { stayed = false; }); }, 10000); };
       if (page.listenerCount('dialog') || context.listenerCount('dialog')) page.on('dialog', ask);
       const to = async (url) => {
-        const { errorText } = await withTimeout(cdp.send('Page.navigate', { url }), 10000, 'leaving the page').catch(async (e) => {
-          const open = await asked.at(-1)?.dismiss().then(() => true, () => false);
-          return { errorText: open ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : e.message };
-        });
-        if (errorText) throw new ScriptError(`${named}: the page could not be left (${errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
+        const { errorText } = await withTimeout(cdp.send('Page.navigate', { url }), 30000, 'leaving the page').catch((e) => ({ errorText: e.message }));
+        if (errorText) throw new ScriptError(`${named}: the page could not be left (${stayed ? "it asked before it was left, and the script's dialog handler did not answer in 10 s" : errorText}): when the script handles dialogs, accept the one that asks before the page is left`);
         await page.waitForURL(url);
       };
       const exits = watchExits();
@@ -1708,6 +1712,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       } finally {
         switching = false;
         page.off('dialog', ask);
+        clearTimeout(asking);
         await exits.stop();
         await context.unroute(blank, empty);
         await page.unroute('**', empty);
