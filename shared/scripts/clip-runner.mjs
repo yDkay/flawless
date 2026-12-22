@@ -43,7 +43,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, types } from 'node:util';
 // QA_HOME as the loader resolves it, so the two never read a different folder (a bare ~, say).
-import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, offRoster, PASSWORD_FIELD, QA_HOME, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
+import { besideVisitor, guardRequest, homeInRepository, hrefOf, isLocalHost, keepLocal, landedOn, offRoster, PASSWORD_FIELD, QA_HOME, retiredInScript, routeOf, SANDBOX, signInAddress, withTimeout } from './qa-config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(HERE, 'qa-config.mjs');
@@ -76,7 +76,10 @@ const EMPTY = 'flawless-empty-page';
 //    ready page, and its sign-in route a lost sign-in; the look at the ready page waits for a page that moves on a
 //    moment later, and a frame of it that fails says nothing of the app.
 // 6: loginAs() lets the earlier user's pages go as that user and waits for what they send as they go, and a page that asks
-//    before it is left, unanswered, is a SCRIPT ERROR; a script that names a user the config no longer lists is a SCRIPT ERROR.
+//    before it is left, unanswered, is a SCRIPT ERROR; a script that names a user the config no longer lists is a SCRIPT ERROR;
+//    a script whose pasted helpers hold one Flawless took back (the 1.0.0 watchNotices) is a SCRIPT ERROR until it is
+//    built again; a replay that reproduces keeps the page its check judged; a ready page at an address that only reads
+//    like a sign-in page is a lost sign-in when a signed-out visitor gets the same page, as smoke asks it.
 const VERDICT_LOGIC = 6;
 
 const argv = process.argv.slice(2);
@@ -755,6 +758,9 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     throw new ScriptError(`the script does not load: ${firstLine(e.message)}`);
   }
   validateSpec(spec, demo);
+  // A helper Flawless took back, pasted by an older build, would judge with its fault (refresh never touches a script).
+  const taken = retiredInScript(readFileSync(scriptPath, 'utf8'));
+  if (taken.length) throw new ScriptError(`its pasted ${taken[0].name} is a helper Flawless took back, ${taken[0].why}: once setup's warm-up (kept-helpers.mjs warmup --again) has put the new one in the kept library, build the script again with page-script.mjs module, then run it again`);
   const passMode = spec.kind === 'pass';
   const base = path.basename(scriptPath).replace(/\.[cm]?js$/, '');
   const ticket = spec.ticket || ticketFromPath(scriptPath);
@@ -802,6 +808,8 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
   const evidence = (tag) => [path.join(outDir, `${base}.${tag}.png`), path.join(outDir, `${base}.${tag}.aria.txt`)];
   const errorTag = replay ? 'replay-error' : 'error';
   const failedTag = replay ? 'replay-failed' : 'failed';
+  // A replay that reproduces keeps the page its check judged, so a re-test can see what the check read.
+  const reproducedTag = 'replay-reproduced';
   // This run's clip, trace, gif, recording and log are made under hidden names first, and take the clip's
   // names only once the mp4 is made: a run that stops before then (the recorder or the trace does not
   // start, the script breaks before recording, the frame or ffmpeg fails, or the run is cut short) leaves
@@ -814,7 +822,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
     events: path.join(outDir, `.${base}.partial.events.json`),
   };
   // Where an earlier run stopped is stale now.
-  for (const f of [...(replay ? [] : Object.values(partial)), ...evidence(errorTag), ...evidence(failedTag)]) removeIfExists(f);
+  for (const f of [...(replay ? evidence(reproducedTag) : Object.values(partial)), ...evidence(errorTag), ...evidence(failedTag)]) removeIfExists(f);
   // Puts this run's finished files in place of the earlier ones. --keep-previous: the earlier clip, its
   // trace, its recording and log, and a clip re-made from it are renamed with the time the clip was made,
   // never deleted, so a re-run on the fix keeps the first take next to the new one, and --remake still
@@ -1204,6 +1212,19 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         const left = () => Math.max(1000, timeout - (Date.now() - t0));
         try { await p.goto(target, { waitUntil: 'domcontentloaded', timeout }); } catch (e) { return `${where} did not open (${firstLine(e.message)})`; }
         const place = () => (demo || !project.hasLogin ? 'on' : landedOn(p.url(), target, baseURL));
+        // An address that only reads like a sign-in page (a home route named session) is one when a signed-out visitor
+        // gets the same page, as smoke asks it; else it is judged as any other route. A look that fails leaves it one.
+        const signInSeen = new Map();
+        const placed = async () => {
+          const there = place();
+          if (there !== 'signin') return there;
+          const u = p.url();
+          if (!signInSeen.has(u)) {
+            const look = besideVisitor(browser, async () => p, { baseURL, ready: { ...r, path: typeof r.path === 'string' ? r.path : '/', timeoutMs: timeout }, contextOptions: project.contextOptions, helpers: spec.helpers === false ? [] : project.helpers.filter((h) => existsSync(h)) });
+            signInSeen.set(u, await withTimeout(look, 45000, 'the look at the ready page').then((said) => said === 'lost', () => true));
+          }
+          return signInSeen.get(u) ? 'signin' : landedOn(u, target, baseURL, false);
+        };
         const quiet = (ms = 1500) => p.waitForLoadState('networkidle', { timeout: Math.min(left(), ms) }).catch(() => {});
         const bad = async () => {
           // An app may show its sign-in page, or a loading one, while it restores the session: where it is counts once the
@@ -1212,7 +1233,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
           if (failed) return `${where} did not answer (${String(failed).replace(/^net::/, '')})`;
           const st = last ? last.status() : null;
           if (st >= 400 && !configAllowed(currentUser, st)) return `${where} answered ${st} too`;
-          const there = place();
+          const there = await placed();
           if (there === 'signin') return `${where} sent this user to the sign-in page ${pathOfURL(p.url())} (the sign-in did not hold)`;
           return there === 'away' && !settled ? `${where} sent this user to ${pathOfURL(p.url())} (set ready.path to the signed-in page)` : null;
         };
@@ -1546,6 +1567,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
         } else {
           status = 'REPRODUCED';
           detail = `${label}: ${firstLine(e.message)}${keyLines(e)}${extra}`;
+          if (replay) await leaveEvidence(reproducedTag);
         }
         await judge(status === 'NOT_REPRODUCED');
         return;
@@ -1934,6 +1956,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
       console.log(`NOTE: a promise the script left running failed after a check reached its verdict, and is not the result: ${msgOf(lateErrors[0].e)}`);
     }
     if (!detail) detail = `${LABEL[status]} with no detail`;
+    if (replay && status !== 'REPRODUCED') for (const f of evidence(reproducedTag)) removeIfExists(f);
 
     let video = null;
     let newTrace = false;

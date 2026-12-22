@@ -1555,7 +1555,10 @@ async function cmdSmoke(cfg, root, userArg) {
     const late = statusFailed(lastNav);
     if (late) return late;
     if (notReady) {
+      // A lost session's sign-in page never shows a signed-in signal: it is named as a sign-in, not as a page never ready.
       const why = failedRequests.length ? `; first failed requests: ${failedRequests.join(', ')}` : '';
+      const signedOut = await lostSession(browser, rawPage, cfg, ready);
+      if (signedOut) { console.error(`smoke failed: ${who}: ${signedOut}; after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`); return 2; }
       console.error(`smoke failed: ${who}: the page at ${rawPage.url()} was not ready after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`);
       return 3;
     }
@@ -2418,6 +2421,41 @@ export function ticketFolder(p) {
     return { why: `not a ticket folder: ${given} leads into the git work tree ${diskPath(top)} (${dir}). ${want}, outside any checkout.` };
   }
   return { dir };
+}
+
+// ---------- page helpers Flawless took back ----------
+
+// A starter helper whose shipped version had a fault that can turn a verdict, known by its code: no comment line, no white
+// space, its default selector blanked (setup fits it), the first <size> characters from its declaration. The kept library's
+// checks (kept-helpers.mjs lint, check, keep), the builder that pastes helpers into clip and replay scripts (page-script.mjs
+// module), the clip runner and replay.mjs refresh refuse it or name it: a library gets the new version from setup's warm-up,
+// a script from its next build. This loader is in every copy of the runner, a ticket folder's included.
+const RETIRED_HELPERS = {
+  watchNotices: {
+    why: 'the 1.0.0 version, which recorded a notice that stays on the page only with its first text (a status going from "Saving…" to "Saved" gave "Saving…" alone), and recorded hidden text',
+    size: 660,
+    sha256: 'f1eb72b8d5f084e5995a246de0cf72a94e6ba49144279296b618ed250c52e527',
+  },
+};
+const helperCode = (text) => String(text).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('').replace(/\s+/g, '').replace(/sel='(?:[^'\\]|\\.)*'/g, "sel=''");
+// Why the helper <name> that <text> holds (its kept file, or a script's pasted block) is one Flawless took back, or null.
+export function retiredHelper(name, text) {
+  const r = Object.hasOwn(RETIRED_HELPERS, name) ? RETIRED_HELPERS[name] : null;
+  if (!r) return null;
+  const code = helperCode(text);
+  for (let at = code.indexOf(`const${name}=`); at >= 0; at = code.indexOf(`const${name}=`, at + 1)) {
+    if (createHash('sha256').update(code.slice(at, at + r.size)).digest('hex') === r.sha256) return r.why;
+  }
+  return null;
+}
+// The helpers Flawless took back that a clip or replay script's pasted block holds: [{ name, why }].
+export function retiredInScript(src) {
+  const lines = String(src).replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((l) => l.startsWith('// ---- helpers pasted by page-script.mjs'));
+  const end = lines.findIndex((l, i) => i > start && l.trimEnd() === '// ---- end of pasted helpers ----');
+  if (start < 0 || end < 0) return [];
+  const block = lines.slice(start + 1, end).join('\n');
+  return Object.keys(RETIRED_HELPERS).map((name) => ({ name, why: retiredHelper(name, block) })).filter((x) => x.why);
 }
 
 // ---------- the replay command's kit ----------

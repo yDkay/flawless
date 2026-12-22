@@ -77,7 +77,10 @@
 // (from package.json, or seen on the ready page), byTestId to the test id attribute (the repo's
 // Playwright config, or the one the pages use most). It runs each starter's self-check as the default
 // user, as check does, and writes each one that passes to the library, stamped `Checked on <sha>`,
-// never over a file there and within 600 lines; one that fails is left out with one line. Then it writes
+// never over a file there and within 600 lines; one that fails is left out with one line. A library
+// helper Flawless took back (qa-config.mjs retiredHelper: the 1.0.0 watchNotices), which lint, check and
+// keep refuse as they refuse test data, is not the library's own: the fitted starter replaces it, and the
+// old file moves to helpers/page-dropped/ (a `replaced` line). Then it writes
 // the Screens heading of notes.md (--notes, else the loader's notes): one line per screen a role reached,
 // with its route, the roles that reach it, the nav link to it, and what ready looks like, from labels
 // and headings only (a heading with a digit, an email, or that differs by role is left out). A route is
@@ -109,6 +112,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { IDENT, HEADER, FULFILL, normal, parseError, topNames, mentions, helpersFor, runsAtLoad } from './page-script.mjs';
+import { retiredHelper } from './qa-config.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const LOADER = path.join(here, 'qa-config.mjs');
@@ -254,6 +258,8 @@ function readFolder(dir, stamp = true) {
 function problemsOf(k, known, ids) {
   const out = [...k.problems];
   if (out.length) return out;
+  const retired = retiredHelper(k.name, k.decl);
+  if (retired) return [`Flawless took this helper back, ${retired}: setup's warm-up fits the new one (kept-helpers.mjs warmup --again)`];
   const deps = helpersFor(known.filter((h) => h.name !== k.name), [k.decl.split('\n').slice(1).join('\n'), k.check]);
   const why = runsAtLoad([...deps.map((d) => d.text), k.decl].join('\n'));
   if (why) out.push(`it runs code when a script loads (${why})`);
@@ -1733,7 +1739,8 @@ export function warmup(opts = {}) {
     say(`notices: ${facts.libs.length ? `role alert and role status, and ${facts.libs.map((l) => `${l.name} (${l.from})`).join(', ')}` : 'role alert and role status; no UI library notifications found in the repo or on the ready page'}`);
     say(`test ids: ${facts.testId ? `${facts.testId.attr} (${facts.testId.from})` : 'none found'}`);
     const fitted = fitStarters(starters, facts);
-    const mine = new Set(have.map((k) => k.name));
+    // A starter Flawless took back is not the library's own: the warm-up replaces it with the one it fits now.
+    const mine = new Set(have.filter((k) => !retiredHelper(k.name, k.decl)).map((k) => k.name));
     const result = new Map();
     for (const k of fitted) {
       if (mine.has(k.name)) { result.set(k.name, { skip: true }); continue; }
@@ -1769,7 +1776,20 @@ export function warmup(opts = {}) {
         if (r.skip) { out.push(`left as it is ${k.name}: the library has its own`); continue; }
         if (!r.ok) { out.push(`left out ${k.name}: ${r.notChecked ? `not checked: ${r.why}` : r.why}`); continue; }
         const text = sha ? keptText(k, stamped(k.header, sha)) : k.raw;
-        if (total + lineCount(text) > MAX_LINES) { out.push(`left out ${k.name}: the library would pass ${MAX_LINES} lines`); continue; }
+        // Read again under the lock: a helper Flawless took back moves aside, never deleted and never over a file there.
+        const file = path.join(library, `${k.name}.js`);
+        const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        const retired = old !== null && retiredHelper(k.name, old);
+        if (total - (retired ? lineCount(old) : 0) + lineCount(text) > MAX_LINES) { out.push(`left out ${k.name}: the library would pass ${MAX_LINES} lines`); continue; }
+        if (retired) {
+          const dropped = path.join(path.dirname(library), 'page-dropped');
+          fs.mkdirSync(dropped, { recursive: true });
+          let to = path.join(dropped, `${k.name}-retired.js`);
+          for (let n = 2; fs.existsSync(to); n++) to = path.join(dropped, `${k.name}-retired-${n}.js`);
+          fs.renameSync(file, to);
+          total -= lineCount(old);
+          out.push(`replaced ${k.name}: Flawless took back ${retired}; the old file is ${to}`);
+        }
         try {
           fs.writeFileSync(path.join(library, `${k.name}.js`), text, { flag: 'wx' });
           total += lineCount(text);
@@ -2409,6 +2429,41 @@ m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, librar
     fs.writeFileSync(path.join(wlib, 'pageTitle.js'), fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').replace('for the test', 'as the project keeps it'));
     const w2 = warmup({ ...wopts, again: true });
     expect('warm-up: --again leaves the library its own helpers', [w2.includes('left as it is pageTitle: the library has its own'), fs.readFileSync(path.join(wlib, 'pageTitle.js'), 'utf8').includes('as the project keeps it')], [true, true]);
+    // The 1.0.0 watchNotices as setup's warm-up kept it, a helper Flawless took back: lint names it, and --again puts the
+    // starter it fits now in its place, the old file moved aside.
+    const retiredText = `${[
+      "// watchNotices(page, sel = <this app's notification selector>): starts recording every notification the page shows until it navigates, as { t, text, bg } with bg its background color. Fitted at setup to react-toastify (in package.json). Touches: any page. Checked on 271f771 (2026-11-07).",
+      "const watchNotices = async (page, sel = '[role=alert], [role=status], .Toastify__toast') => page.evaluate((SEL) => {",
+      '  window.__qaNotices = [];',
+      '  if (window.__qaNoticeObs) window.__qaNoticeObs.disconnect();',
+      '  const seen = new WeakSet();',
+      '  const scan = () => {',
+      '    for (const el of document.querySelectorAll(SEL)) {',
+      '      if (seen.has(el) || (el.parentElement && el.parentElement.closest(SEL))) continue;',
+      "      const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();",
+      '      if (!text) continue;',
+      '      seen.add(el);',
+      '      window.__qaNotices.push({ t: Date.now(), text, bg: getComputedStyle(el).backgroundColor });',
+      '    }',
+      '  };',
+      '  window.__qaNoticeObs = new MutationObserver(scan);',
+      '  window.__qaNoticeObs.observe(document.body, { childList: true, subtree: true, characterData: true });',
+      '  scan();',
+      "  return 'watching';",
+      '}, sel);',
+      "// check: return await watchNotices(page);",
+    ].join('\n')}\n`;
+    write(path.join(tmp, 'seed-retired', 'watchNotices.js'), retiredText);
+    expect('lint: a helper Flawless took back is bad, and says how to get the new one', lint([path.join(tmp, 'seed-retired')]).lines[0], /^BAD watchNotices\.js: Flawless took this helper back, the 1\.0\.0 version, .*\(kept-helpers\.mjs warmup --again\)$/);
+    write(path.join(wlib, 'watchNotices.js'), retiredText);
+    const wRetired = warmup({ ...wopts, again: true });
+    const droppedOld = path.join(whome, 'helpers', 'page-dropped', 'watchNotices-retired.js');
+    expect('warm-up --again: a helper Flawless took back is replaced, the old file moved aside', [wRetired.find((l) => l.startsWith('replaced watchNotices: ')), fs.existsSync(droppedOld) && fs.readFileSync(droppedOld, 'utf8') === retiredText], [`replaced watchNotices: Flawless took back the 1.0.0 version, which recorded a notice that stays on the page only with its first text (a status going from "Saving…" to "Saved" gave "Saving…" alone), and recorded hidden text; the old file is ${droppedOld}`, true]);
+    expect('warm-up --again: by the starter it fits now, the library\'s own helpers left as they are', [wRetired.find((l) => /^ok watchNotices: /.test(l)), fs.readFileSync(path.join(wlib, 'watchNotices.js'), 'utf8').includes('new WeakSet'), wRetired.includes('left as it is pageTitle: the library has its own')], ['ok watchNotices: [role=alert], [role=status], .Toastify__toast', false, true]);
+    // Once a run's keep dropped it instead (moved to page-dropped/), --again puts the starter back all the same.
+    fs.renameSync(path.join(wlib, 'watchNotices.js'), path.join(whome, 'helpers', 'page-dropped', 'watchNotices-0000000.js'));
+    const wDropped = warmup({ ...wopts, again: true });
+    expect('warm-up --again: after keep dropped it, the library gets the new one', [wDropped.find((l) => /^ok watchNotices: /.test(l)), fs.existsSync(path.join(wlib, 'watchNotices.js'))], ['ok watchNotices: [role=alert], [role=status], .Toastify__toast', true]);
 
     // The map's text rules: a text is kept only when two users saw the same one, and passes the checks.
     const blankLook = { title: '', heading: null, tables: 0, forms: 0, tabs: 0, signIn: false, links: [] };

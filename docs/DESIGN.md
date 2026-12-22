@@ -328,8 +328,9 @@ changing one.
   by name or by what they change, and outcome lines a thread comment quotes) as notes,
   never as verdicts, runs the replays first, and says per group what
   the chain claimed and what it found. A `REPRODUCED` replay means not
-  fixed; a `NOT REPRODUCED` one is evidence, and the written steps still
-  decide (`comment-formats.md` 6.7).
+  fixed, but one whose check compares what a page helper collected only
+  when the screen backs it; a `NOT REPRODUCED` one is evidence, and the
+  written steps still decide (`comment-formats.md` 6.7).
 - **A Scope line** in the report: what was tested, and that a clean run
   is not proof of no defect.
 - **A short final message; the record holds the rest.** Long final

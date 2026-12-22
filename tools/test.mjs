@@ -59,6 +59,8 @@ const SELF_TESTS = [
   { file: 'tools/tests/retest-git.mjs', flag: '--self-test' },
   // One scope for the migrations a branch adds, in setup, config.md, the heavy audit and lite-test.
   { file: 'tools/tests/migrate-scope.mjs', flag: '--self-test' },
+  // A helper Flawless took back, refused by the builder, the clip runner and refresh wherever a saved copy holds it.
+  { file: 'tools/tests/retired-helpers.mjs', flag: '--self-test' },
   // pw-wrapper.sh is copied into a run folder as `pw`, where every argument is the CLI's: tested from outside.
   { file: 'tools/tests/pw-wrapper.test.sh', flag: '--self-test' },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test' },
@@ -73,6 +75,10 @@ const BROWSER_SELF_TESTS = [
   { file: 'shared/scripts/replay.mjs', flag: '--selftest', args: ['--selftest'] },
   // smoke and lite-test's ready scripts against a test app on 127.0.0.1: an error ready page fails.
   { file: 'tools/tests/smoke-status.mjs', flag: '--self-test', args: ['--self-test'] },
+  // The notifications watcher setup ships: each text a notice shows is recorded, hidden text never.
+  { file: 'tools/tests/watch-notices.mjs', flag: '--self-test', args: ['--self-test'] },
+  // The clip runner's look at the ready page: a home route named session is the app up, the visitor's sign-in page a lost sign-in.
+  { file: 'tools/tests/ready-probe.mjs', flag: '--self-test', args: ['--self-test'] },
   { file: 'plugins/flawless/skills/lite-test/scripts/run-folder.mjs', flag: '--self-test', args: ['--self-test', '--browser'] },
   // The off-machine guard, the loader's and the CLI's, against a loopback stand-in for another host.
   { file: 'shared/scripts/local-guard.cjs', flag: '--self-test', args: ['--self-test'] },

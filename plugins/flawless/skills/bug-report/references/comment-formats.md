@@ -1550,10 +1550,20 @@ a fixed one.
   one line. Each `DEFECT <n>:` line it prints is that defect's replay:
   - `REPRODUCED`: the defect still happens. The replay's one check is
     the defect's Expected behavior, and the script printed REPRODUCED
-    before the fix, so the defect is not fixed, whatever the walk shows.
-    The written Steps are still walked, for their evidence, and a walk
-    that does not show the defect is named as disagreeing with the
-    replay.
+    before the fix. The written Steps are still walked, for their
+    evidence, and a walk that does not show the defect is named as
+    disagreeing with the replay. Only a check that compares what a page
+    helper collected (a pasted helper's list, such as `noticesSeen`'s)
+    needs the screen to back it then: read the page the replay kept as
+    its check judged it
+    (`<ticket folder>/repros/out/defect-<n>.replay-reproduced.aria.txt`,
+    its `.png` beside it), which counts only for what it shows (a notice
+    gone by then shows nothing), and walk the Steps once more reading
+    what the check asserts with a locator, the page text or the request
+    list. When neither shows the defect, the replay counts for nothing,
+    as one that did not judge, and the defect's runtime line and its
+    group's `Replay:` words say
+    `the replay printed REPRODUCED and the screen shows <what it shows>`.
   - `NOT REPRODUCED`: evidence, never the verdict. The written Steps are
     walked as before and decide, with the fix check.
   - A `NOTE: check "<label>" passed on a page that <path> answered <status>`

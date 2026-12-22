@@ -1438,9 +1438,10 @@ holds. An item whose code path runs through a dirty file of the working
 tree says so on its Runtime line. A defect whose group the chain left
 `not reproduced`, `blocked` or `needs a decision`, or with no claim at
 all, is walked like the rest. The symptom persists when the walk shows it or the defect's
-replay printed REPRODUCED (6.7): a REPRODUCED the walk does not confirm
-still persists, and the Runtime line says that the walk disagrees with
-the replay. A NOT REPRODUCED is evidence only, and the walk decides; a
+replay printed REPRODUCED (6.7), the Runtime line then saying that the
+walk disagrees with the replay; a REPRODUCED whose check compares what a
+page helper collected persists only when the look at the screen 6.7 asks
+for shows it. A NOT REPRODUCED is evidence only, and the walk decides; a
 replay that did not judge counts for nothing either way. Then combine
 with the fix check. Rows match top to bottom; the first that fits wins:
 
@@ -2075,7 +2076,7 @@ In this shape, every section in this order:
 **Filed defects:**
 
 1. 🔴 <headline as filed> : FIXED
-   - Runtime: <what you did, what you saw, as which user>. <When the replays ran: `Replay: REPRODUCED / NOT REPRODUCED / SCRIPT ERROR (<its DETAIL>) / NOT RUN (<its DETAIL>) / did not judge (cut at 570 s; <what its header says it writes> stays) / no replay (<NO REPLAY / NO SCRIPT / why none ran>)`, then `the walk disagrees with the replay` when so.> <Only when a second run ran, or was not run for a real person's identity data: `Earlier script: <script>: reproduced / did not reproduce / broke on <what> / not run, it writes a real person's identity data` and `Clip: NOT REPRODUCED / REPRODUCED / SCRIPT ERROR (<what broke>) / NOT RUN (<why>) / not run, it writes a real person's identity data / not run, no clip runner here, <the mp4's path, or no video>`, then `the second run disagrees with the screen: <what the second walk showed>` when so. The same goes on any other verdict's first evidence line.>
+   - Runtime: <what you did, what you saw, as which user>. <When the replays ran: `Replay: REPRODUCED / NOT REPRODUCED / SCRIPT ERROR (<its DETAIL>) / NOT RUN (<its DETAIL>) / did not judge (cut at 570 s; <what its header says it writes> stays) / no replay (<NO REPLAY / NO SCRIPT / why none ran>)`, then `the walk disagrees with the replay` when so, or `the replay printed REPRODUCED and the screen shows <what it shows>`.> <Only when a second run ran, or was not run for a real person's identity data: `Earlier script: <script>: reproduced / did not reproduce / broke on <what> / not run, it writes a real person's identity data` and `Clip: NOT REPRODUCED / REPRODUCED / SCRIPT ERROR (<what broke>) / NOT RUN (<why>) / not run, it writes a real person's identity data / not run, no clip runner here, <the mp4's path, or no video>`, then `the second run disagrees with the screen: <what the second walk showed>` when so. The same goes on any other verdict's first evidence line.>
    - Fix check: <mechanism gone at file:line; variants covered>.
    - <Only for a variant the code check listed under "Variants not covered": `Variant <name>: not covered at <file:line>; at runtime <what you saw> / ⬜ <reason>`. One that still fails is the NOT FIXED line's expected/got instead.>
    - <Only when the round report's Fixed line leaves a surface of the headline out: `Not claimed in the report: <surface>, on a separate path the run could not exercise`.>
