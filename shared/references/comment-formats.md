@@ -1536,7 +1536,8 @@ a fixed one.
   command, `node "<this skill's folder>/scripts/replay.mjs" refresh "<ticket folder>"`
   (it installs the skill's copy again when the folder's is incomplete,
   judges by older rules or records no sha256 of its files, and never touches
-  a script or `groups.json`). When refresh exits 3 (`RESULT: NOT RUN`, the
+  a script or `groups.json`; a `RETIRED:` line it prints names a script
+  whose replay will not judge: go on). When refresh exits 3 (`RESULT: NOT RUN`, the
   copy could not be installed) or 64 (a link, or not a ticket folder), run
   no replay, and the final message says so in one line with its `DETAIL`
   or usage line. Otherwise run from the repo root

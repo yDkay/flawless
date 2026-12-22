@@ -428,7 +428,7 @@ export function buildModule(script, opts = {}) {
   const fakes = used.find((h) => FULFILL.test(inner(h)));
   if (fakes) return { code: 1, line: `FAKES AN ANSWER ${name}: ${fakes.file} calls route.fulfill, and a clip never fakes the app's answers: write that part in the script without it, then build again` };
   const taken = used.find((h) => retiredHelper(h.name, h.text));
-  if (taken) return { code: 1, line: `RETIRED ${name}: ${taken.file} is a helper Flawless took back, ${retiredHelper(taken.name, taken.text)}, so it is never pasted: ${taken.from === 'run' ? 'write that part in the script under another name, or build without --run once the kept library holds the new one' : "setup's warm-up fits the new one (kept-helpers.mjs warmup --again)"}, then build again` };
+  if (taken) return { code: 1, line: `RETIRED ${name}: ${taken.file} is a helper Flawless took back, ${retiredHelper(taken.name, taken.text)}, so it is never pasted: write that part in the script under another name, or ask the user to run /flawless:setup and say yes to Warm up again${taken.from === 'run' ? ', then build without --run' : ' (it fits the new one), then build again'}` };
   for (const h of used) {
     const mine = own.find((n) => pool.some((p) => p.name === n) && mentions(inner(h), n));
     if (mine) return { code: 1, line: `NAME CLASH ${name}: ${mine} is declared in ${name} and in ${pool.find((p) => p.name === mine).file}, which the pasted ${h.name} calls: rename yours` };

@@ -207,7 +207,7 @@ Name `--run` when you start from a run's script that holds `// ---- lib/` lines 
 
 - `built defect-3.mjs: helpers readRows, toCents from the kept library; syntax ok` (exit 0), or `helpers none`.
 - `SYNTAX ERROR defect-3.mjs: <message> at line <n> of defect-3.mjs` (exit 1): fix that line, build again.
-- `NAME CLASH`, `OFF` (a kept helper that failed the run's start check), `FAKES AN ANSWER` or `RETIRED` (a helper Flawless took back: setup's warm-up fits the new one) (exit 1): the line says what to change. The script is left as it was. A script built with a helper Flawless took back is a `SCRIPT ERROR` until it is built again, once setup's warm-up (`kept-helpers.mjs warmup --again`) has put the new one in the kept library.
+- `NAME CLASH`, `OFF` (a kept helper that failed the run's start check), `FAKES AN ANSWER` or `RETIRED` (a helper Flawless took back) (exit 1): the line says what to change. The script is left as it was. For `RETIRED`, write that part in the script under another name, or ask the user to run `/flawless:setup` and say yes to Warm up again (it fits the new one), then build again. A script an older build made with that helper is a `SCRIPT ERROR` until it is built again.
 
 The rules:
 

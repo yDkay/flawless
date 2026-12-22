@@ -761,7 +761,7 @@ async function recordRun(scriptArg, { demo = false, outDir: outOverride = null, 
   validateSpec(spec, demo);
   // A helper Flawless took back, pasted by an older build, would judge with its fault (refresh never touches a script).
   const taken = retiredInScript(readFileSync(scriptPath, 'utf8'));
-  if (taken.length) throw new ScriptError(`its pasted ${taken[0].name} is a helper Flawless took back, ${taken[0].why}: once setup's warm-up (kept-helpers.mjs warmup --again) has put the new one in the kept library, build the script again with page-script.mjs module, then run it again`);
+  if (taken.length) throw new ScriptError(`its pasted ${taken[0].name} is a helper Flawless took back, ${taken[0].why}: once the user has run /flawless:setup and said yes to Warm up again, build the script again with page-script.mjs module, then run it again`);
   const passMode = spec.kind === 'pass';
   const base = path.basename(scriptPath).replace(/\.[cm]?js$/, '');
   const ticket = spec.ticket || ticketFromPath(scriptPath);

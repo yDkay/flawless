@@ -59,7 +59,7 @@ changing one.
   The one exception is diagnosis the user asks for: one piece's entry
   point started for two minutes at most to read its error, then stopped;
   a run never offers it on its own. The other is `app.restart`, the
-  user's yes at setup: when nothing of the app answers, the session that
+  user's yes at setup: when its health checks fail, the session that
   owns a run starts it with the loader's `start`, in a process group of
   its own outside Claude Code's background commands, at most twice a
   run, and the final message names the command that stops it. That group

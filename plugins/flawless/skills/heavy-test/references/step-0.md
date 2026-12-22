@@ -222,7 +222,7 @@ here at the start. An unanswered question never holds a step (below).
   until this one merges, so name it in the start message. Record the
   outcome with `state.sh <state file> field MIGRATIONS '<applied
   names>; failed: <name or none>; not applied (environment): <the
-  loader's line, or none>; breaks other branches: <names or none>'`
+  loader's line, or none>; breaks other branches: <names or none>; settled: <names or none>'`
   (rewritten after the retry before step 2) for the final message (`references/phase-4-report.md`, On
   your behalf). Never a question.
 - The stack: run the ground check now (`references/stack.md`). When it

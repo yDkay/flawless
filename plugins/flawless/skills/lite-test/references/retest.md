@@ -368,7 +368,7 @@ uncommitted edits R1 named.
   anew in another package or layer, or a core file back to the base and
   the behavior rebuilt elsewhere; code moved as it was is not a
   replacement);
-  `MIGRATIONS: <each migration or seed the delta adds> | none`;
+  `MIGRATIONS: <each migration or seed the delta adds or changes> | none`;
   `DEPENDENCIES: <each dependency manifest or lockfile the delta changes> | none`;
   then `FILE:`.
 
@@ -500,12 +500,12 @@ it to the dispatches below.
   or lockfile, pause: the user installs and restarts the app
   (`app.start`), since lite never runs an install; go on when they say
   it is done.
-- **Migrations.** A migration the delta adds is applied as
-  `stack.md`'s Migrations says, never a question; a seed is never run
-  (the items that need it are ⬜ with `seed <name> not applied`). A
-  migration file the delta changed that the database already recorded
-  stays as it was applied: never re-applied or undone, and the items on
-  its tables say so.
+- **Migrations.** When the branch adds any migration, `migrate` runs as
+  `stack.md`'s Migrations says, never a question, also when the delta
+  only changed one: the database keeps the text it applied, never
+  re-applied or undone, and the `note:` it prints decides the items that
+  need it. A seed is never run (the items that need it are ⬜ with
+  `seed <name> not applied`).
 - **The reload.** After a fast-forward this run made, the app must be
   proven to serve the new code before any browser opens: a re-test on
   the old code would grade the fix on code that does not have it, and
@@ -600,11 +600,12 @@ line and the final message's To do saying the branch moved to `<sha>` and recomm
 
 Per open defect, from the code line, its replay, and the runtime line
 together. A defect still happens when a walk shows it (the item's ❌) or
-its replay printed REPRODUCED (`comment-formats.md` 6.7), its line then
-naming the replay and the walks disagreeing; one whose check compares
-what a page helper collected only when the look at the screen 6.7 asks
-for shows it (its second walk a re-dispatch in mode `retest` under the
-next `t<k>`, given the kept page). A NOT REPRODUCED never makes a defect fixed on its own, and
+its replay printed REPRODUCED (`comment-formats.md` 6.7); when no walk
+shows it, its line names the replay and the walks disagreeing. A
+REPRODUCED whose check compares what a page helper collected counts
+only when the look at the screen 6.7 asks for shows it (its second walk
+a re-dispatch in mode `retest` under the next `t<k>`, given the kept
+page). A NOT REPRODUCED never makes a defect fixed on its own, and
 a replay that did not judge counts for nothing either way.
 
 - **FIXED**: ADDRESSED (or PATCHED) and the defect no longer happens (the

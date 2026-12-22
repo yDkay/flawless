@@ -1670,14 +1670,17 @@ export function warmup(opts = {}) {
   if (!top) { try { top = execFileSync('git', ['-C', opts.cwd || '.', 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch { top = null; } }
   const stop = notesStop(notes, top);
   const notWritten = stop && `screens: not written: ${stop.line}, and the map holds what the test users saw, so it stays out of tracked files`;
+  // The offer says when a yes also replaces a helper Flawless took back.
+  const taken = have.filter((k) => retiredHelper(k.name, k.decl)).map((k) => k.name);
+  const replaces = taken.length ? `; a yes also replaces ${taken.join(', ')}, which Flawless took back` : '';
   if (opts.dryRun) {
-    say(alone ? `warm-up: runs by itself: ${library} holds no helper yet` : `warm-up: offered: ${library} holds ${plural(have.length, 'helper')}, so it runs only on a yes (warmup --again)`);
+    say(alone ? `warm-up: runs by itself: ${library} holds no helper yet` : `warm-up: offered: ${library} holds ${plural(have.length, 'helper')}, so it runs only on a yes (warmup --again)${replaces}`);
     const n = screensIn(notes);
     say(!notes ? 'screens: no notes.md, so there is no map to write' : stop ? notWritten : n === null ? `screens: ${notes} has no Screens heading yet` : `screens: ${notes} maps ${plural(n, 'screen')}`);
     return lines;
   }
   if (!alone && !opts.again) {
-    say(`warm-up: offered: ${library} already holds ${plural(have.length, 'helper')}; it runs only on a yes (warmup --again)`);
+    say(`warm-up: offered: ${library} already holds ${plural(have.length, 'helper')}; it runs only on a yes (warmup --again)${replaces}`);
     return lines;
   }
   say(alone ? `warm-up: ${library} holds no helper yet, so the warm-up runs` : `warm-up: run again on a yes; ${library} holds ${plural(have.length, 'helper')}, which stay as they are`);
@@ -2456,6 +2459,7 @@ m.warmup({ cwd: ${JSON.stringify(wrepo)}, root: ${JSON.stringify(wrepo)}, librar
     write(path.join(tmp, 'seed-retired', 'watchNotices.js'), retiredText);
     expect('lint: a helper Flawless took back is bad, and says how to get the new one', lint([path.join(tmp, 'seed-retired')]).lines[0], /^BAD watchNotices\.js: Flawless took this helper back, the 1\.0\.0 version, .*\(kept-helpers\.mjs warmup --again\)$/);
     write(path.join(wlib, 'watchNotices.js'), retiredText);
+    expect('warm-up --dry-run: the offer says a yes also replaces a helper Flawless took back', warmup({ ...wopts, dryRun: true })[0], /^warm-up: offered: .*; a yes also replaces watchNotices, which Flawless took back$/);
     const wRetired = warmup({ ...wopts, again: true });
     const droppedOld = path.join(whome, 'helpers', 'page-dropped', 'watchNotices-retired.js');
     expect('warm-up --again: a helper Flawless took back is replaced, the old file moved aside', [wRetired.find((l) => l.startsWith('replaced watchNotices: ')), fs.existsSync(droppedOld) && fs.readFileSync(droppedOld, 'utf8') === retiredText], [`replaced watchNotices: Flawless took back the 1.0.0 version, which recorded a notice that stays on the page only with its first text (a status going from "Saving…" to "Saved" gave "Saving…" alone), and recorded hidden text; the old file is ${droppedOld}`, true]);
