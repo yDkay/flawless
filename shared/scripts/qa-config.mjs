@@ -1532,9 +1532,9 @@ async function cmdSmoke(cfg, root, userArg) {
     if (late) return late;
     if (notReady) {
       // A lost session's sign-in page never shows a signed-in signal: it is named as a sign-in, not as a page never ready.
-      const signedOut = await lostSession(browser, rawPage, cfg, ready);
-      if (signedOut) { console.error(`smoke failed: ${who}: ${signedOut}`); return 2; }
       const why = failedRequests.length ? `; first failed requests: ${failedRequests.join(', ')}` : '';
+      const signedOut = await lostSession(browser, rawPage, cfg, ready);
+      if (signedOut) { console.error(`smoke failed: ${who}: ${signedOut}; after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`); return 2; }
       console.error(`smoke failed: ${who}: the page at ${rawPage.url()} was not ready after ${Math.round(ready.timeoutMs / 1000)} s: ${notReady}${why}`);
       return 3;
     }

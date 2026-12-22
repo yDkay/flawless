@@ -72,6 +72,9 @@ addEventListener('hashchange', draw); draw();</script></body>`);
     if (u.pathname === '/restores') return send(200, `${form(password)}<script>location.replace('#/login'); fetch('/whoami' + location.search).then((r) => r.text()).then((who) => { if (who) { location.replace('#/home'); document.body.innerHTML = '<main><h1>/home</h1></main>'; } });</script>`);
     // The same, asking who the user is only 1.5 s after the page first went quiet; and one that restores with no request.
     if (u.pathname === '/late') return send(200, `${form(password)}<script>location.replace('#/login'); setTimeout(() => fetch('/whoami?ms=2500').then((r) => r.text()).then((who) => { if (who) { location.replace('#/home'); document.body.innerHTML = '<main><h1>/home</h1></main>'; } }), 1500);</script>`);
+    // The session endpoint fails: the app shows its sign-in form to everyone.
+    if (u.pathname === '/me') return send(500, 'db down');
+    if (u.pathname === '/down') return send(200, `${form(password)}<script>location.replace('#/login'); fetch('/me');</script>`);
     if (u.pathname === '/timer') return send(200, `${form(password)}<script>location.replace('#/login'); setTimeout(() => { if (${signed}) { location.replace('#/home'); document.body.innerHTML = '<main><h1>/home</h1></main>'; } }, 4000);</script>`);
     // A shell that shows the ready signal, then moves on.
     if ((m = /^\/shell-(500|login)$/.exec(u.pathname))) return send(200, `${page('Shell', true)}<script>setTimeout(() => { if (${m[1] === '500' || !signed}) location.replace('${m[1] === '500' ? '/ready/500' : '/login'}'); }, 250)</script>`);
@@ -204,10 +207,10 @@ try {
   const routes = { holds: '/dash', home: '/home', start: '/start', account: '/account', today: '/today', shop: '/shop', busy: '/busy', 'lost-dash': '/dash', 'lost-place': '/in-place', 'lost-link': '/by-link', 'lost-text': '/by-text', public: '/public',
     'hash-held': '/#/dashboard', 'lost-hash': '/#/dashboard', 'lost-memory': '/#/dashboard', 'bang-held': '/bang#!/dashboard', 'lost-bang': '/bang#!/dashboard', 'root-held': '/', 'lost-root': '/', 'hash-old': '/#/old', 'hash-tabs': '/#/tabs', 'hash-slash': '/#/home/', anchor: '/dash#part',
     'shell-500': '/shell-500', 'shell-held': '/shell-login', 'hash-restores': '/restores#/home', 'slow-restores': '/restores?ms=2500#/home', 'lost-restores': '/restores#/home', 'lost-shell': '/shell-login',
-    'signal-held': '/dash', 'lost-signal': '/dash', 'signal-restores': '/restores?ms=6000#/home', 'late-restore': '/late#/home', 'timer-restore': '/timer#/home' };
+    'signal-held': '/dash', 'lost-signal': '/dash', 'signal-restores': '/restores?ms=6000#/home', 'late-restore': '/late#/home', 'timer-restore': '/timer#/home', 'down-me': '/down#/home' };
   // A ready signal only a signed-in user sees, as setup advises: a lost session's sign-in page never shows it.
   const home = 'h1:text-is("/home")';
-  const waits = { 'signal-held': 'a[href="/out"]', 'lost-signal': 'a[href="/out"]', 'signal-restores': home, 'late-restore': home, 'timer-restore': home };
+  const waits = { 'signal-held': 'a[href="/out"]', 'lost-signal': 'a[href="/out"]', 'signal-restores': home, 'late-restore': home, 'timer-restore': home, 'down-me': home };
   writeFileSync(path.join(home2, 'signs-in', 'qa.config.mjs'), `export default {
   project: 'signs-in',
   match: { path: ${JSON.stringify(checkout)} },
@@ -247,6 +250,7 @@ try {
     ['a session restored for 6 s on the sign-in route, then the signal, passes', 'signal-restores', 0, /^ok: (?!.*note:)/m],
     ['a session restored on the sign-in route by a request made after the page first went quiet passes', 'late-restore', 0, /^ok: (?!.*note:)/m],
     ['a session restored on the sign-in route with no request, 4 s after load, passes', 'timer-restore', 0, /^ok: (?!.*note:)/m],
+    ['a sign-in page everyone gets as the session endpoint fails gives 2, its line keeping the wait and the failed requests', 'down-me', 2, /^smoke failed: down-me: the sign-in did not hold: .*; after 15 s: "h1:text-is\("\/home"\)" never appeared; first failed requests: 500 \/me$/m],
     ['a page that shows the ready signal and moves on to a 500 during the look gives 2', 'shell-500', 2, /answered 500 \(after a redirect to \/ready\/500\)/],
   ];
   const vars = { ...env, QA_HOME: home2 };
